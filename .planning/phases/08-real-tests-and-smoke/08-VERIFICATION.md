@@ -4,7 +4,7 @@ verified: 2026-12-05T08:37:45Z
 status: human_needed
 score: 4/5 must-haves verified
 covered_files: [.planning/phases/08-real-tests-and-smoke/08-01-PLAN.md, tests/test_smoke_e2e.py, pytest.ini]
-covered_digest: "v4:sha256:5c0eae205345a2a9d562626962db6930d6b1f871614578a52e10189782a1ee2b"
+covered_digest: "v4:sha256:d8089a93a2f6564f584158c4f88a593db2a62a3deb6b20f358f1ee6eb6d41c90"
 behavior_unverified: 1
 overrides_applied: 0
 behavior_unverified_items:
