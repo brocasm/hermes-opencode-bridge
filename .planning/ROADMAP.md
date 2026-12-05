@@ -80,7 +80,10 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Launch tool spawns an OpenCode session via `herdr` CLI specifying agent/model/reasoning effort
   2. Launched session is reachable — session appears via `session.list`
-**Plans**: TBD
+**Plans**: 1 plan
+
+Plans:
+- [ ] 06-01-PLAN.md — launch_session tool + schema + herdr subprocess + tests + README/smoke
 
 ### Phase 7: GSD Workflow Piloting
 **Mode:** mvp
