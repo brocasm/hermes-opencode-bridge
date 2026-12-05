@@ -26,7 +26,7 @@ def test_register_exposes_tool():
             calls.append(kwargs)
 
     mod.register(FakeCtx())
-    assert len(calls) == 4
+    assert len(calls) == 5
     assert calls[0]["name"] == "health_check"
     assert callable(calls[0]["handler"])
     assert calls[1]["name"] == "list_sessions"
@@ -35,3 +35,19 @@ def test_register_exposes_tool():
     assert callable(calls[2]["handler"])
     assert calls[3]["name"] == "answer_form"
     assert callable(calls[3]["handler"])
+
+
+def test_register_exposes_subscribe_events():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("h_init2", PLUGIN_DIR / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    calls = []
+
+    class FakeCtx:
+        def register_tool(self, **kwargs):
+            calls.append(kwargs)
+
+    mod.register(FakeCtx())
+    assert calls[4]["name"] == "subscribe_events"
+    assert callable(calls[4]["handler"])
