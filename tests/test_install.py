@@ -1,0 +1,31 @@
+import sys
+from pathlib import Path
+
+PLUGIN_DIR = Path.home() / ".hermes" / "plugins" / "hermes-opencode-bridge"
+sys.path.insert(0, str(PLUGIN_DIR))
+
+
+def test_plugin_yaml_exists():
+    p = PLUGIN_DIR / "plugin.yaml"
+    assert p.exists()
+    text = p.read_text()
+    assert "hermes-opencode-bridge" in text
+
+
+def test_register_exposes_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("h_init", PLUGIN_DIR / "__init__.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert callable(mod.register)
+
+    calls = []
+
+    class FakeCtx:
+        def register_tool(self, **kwargs):
+            calls.append(kwargs)
+
+    mod.register(FakeCtx())
+    assert len(calls) == 1
+    assert calls[0]["name"] == "health_check"
+    assert callable(calls[0]["handler"])
