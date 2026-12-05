@@ -4,7 +4,7 @@ verified: 2026-12-05T08:29:46Z
 status: passed
 score: 5/5
 covered_files: [.planning/phases/07-gsd-workflow-piloting/07-01-PLAN.md, tests/test_pilot_workflow.py]
-covered_digest: "v4:sha256:02ede1ffe2959e56801db8aa703ea6869ecd08e601565bef6f21ba794cb1e909"
+covered_digest: "v4:sha256:276b173a75a67ec27adac220c3e28bab8a4cbb131b99eb9ded62aec1fac75cc2"
 behavior_unverified: 0
 overrides_applied: 0
 ---
