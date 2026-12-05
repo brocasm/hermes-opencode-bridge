@@ -53,7 +53,7 @@ live smoke now passes end-to-end (TEST-01 + TEST-02).
   `127.0.0.1`) → `~/.config/opencode/service.json` fallback (no port; 4096).
   Password from the same files; masked in every `__repr__`; never logged.
 - **schemas.py**: `LAUNCH_SESSION_SCHEMA` gains `initial_prompt` (string,
-  optional).
+  optional) and `cwd` (string, optional).
 
 ### Repo side (tests + planning)
 
@@ -96,19 +96,31 @@ live smoke now passes end-to-end (TEST-01 + TEST-02).
   not `id`; replies map `key → value`.
 - Local model latency: assistant firstToken ~84s (34K cache reads) → the form
   can appear ~90s+ after the prompt; smoke window set to 150s.
-- TUI cwd = herdr server cwd; `herdr workspace create --cwd` exists but is not
-  used by launch_session (out of scope).
+- TUI cwd = herdr server cwd; `herdr workspace create --cwd` exists. **Added to
+  `launch_session` as an optional `cwd` param** (validated: must be an existing
+  directory) — the smoke test passes `cwd=tmp_path` so the agent works in a
+  clean throwaway dir instead of inheriting the herdr server's project context
+  (observed live: in the repo cwd the agent drifted into investigating the
+  codebase instead of asking the question; clean cwd + prescriptive prompt is
+  the reliable combination).
 
 ## Verification
 
-- **Offline suite**: `python3 -m pytest -q` → **62 passed, 8 skipped** (live
-  opt-ins skipped; ≥59 required).
+- **Offline suite**: `python3 -m pytest -q` → **64 passed, 8 skipped** (final
+  state incl. the two `cwd` tests; live opt-ins skipped; ≥59 required).
 - **Live smoke**: `HERMES_REAL_SMOKE=1 HERDR_ENV=1 python3 -m pytest
-  tests/test_smoke_e2e.py -v` → **1 passed in 149.51s** — full chain: launch →
-  session_id resolved → TEST-01 (session listed via API) → TEST-02 (question-tool
-  form detected, replied ok) → workspace closed → no leftover.
-- **No leftover workspaces**: `herdr workspace list` after the run shows only
-  the user's 8 real workspaces (no `hermes-smoke-*`).
+  tests/test_smoke_e2e.py -v` → **PASSED twice** (113.32s by the parallel
+  executor; 149.51s by Hermes) — full chain: launch → session_id resolved →
+  TEST-01 (session listed via API) → TEST-02 (question-tool form detected,
+  replied ok) → workspace closed → no leftover.
+- **Form reply verified separately** on a live probe session: form detected
+  (`frm_...`, question kind), reply POST accepted (`replied: true`).
+- **No leftover workspaces**: `herdr workspace list` after the runs shows only
+  the user's 8 real workspaces (no `hermes-smoke-*`/probe labels; probe
+  workspaces wQ/wW closed by the executor that created them). One transient
+  observation: a smoke workspace briefly reappeared in `workspace list` right
+  after a verified close (herdr close race) and was gone seconds later — final
+  state clean.
 
 ## Deviations from plan
 
@@ -139,3 +151,24 @@ live smoke now passes end-to-end (TEST-01 + TEST-02).
   separate, out-of-scope improvement.
 - Committed on `main` per explicit user instruction (repo convention: prior
   quick/phase commits also landed on main).
+
+## Addendum — parallel-executor outcome (final state)
+
+This quick task was executed concurrently by two sessions (the Hermes pilot
+that authored the bug report, and a GSD plan executor). The two work streams
+converged on the same design and merged cleanly:
+
+- **Shared**: envelope parsing helpers, `initial_prompt` flow, discovery
+  resolution order, workspace-close cleanup, explicit question prompt, single
+  long form window (no nudge retry — a second prompt would queue behind the
+  blocked question tool).
+- **Executor-only additions** (present in this final state): optional `cwd`
+  param on `launch_session` (+ schema + 2 offline tests + smoke `cwd=tmp_path`),
+  `config.resolve_service()` path-injection for testability, masked `repr()` on
+  all config models, `note` field guidance on bare-TUI launches, and the
+  REQUIREMENTS.md live-verification traceability refinement committed with this
+  addendum.
+- Final offline suite on the committed state: **64 passed / 8 skipped**.
+- Plugin files (outside the repo) at final state: `tools.py`, `config.py`,
+  `client.py`, `schemas.py`, `README.md` — all consistent with the committed
+  tests.

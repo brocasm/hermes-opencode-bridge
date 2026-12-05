@@ -24,8 +24,8 @@
 - [x] **LAUNCH-04**: If an expected step is missing/stuck, delegate a new OpenCode session via herdr
 
 ### Testing
-- [x] **TEST-01**: Real tests against the actual local installation (throwaway dir or container), not mocks for core flows
-- [x] **TEST-02**: Smoke test: launch a session, list sessions, detect+reply to a form
+- [x] **TEST-01**: Real tests against the actual local installation (throwaway dir or container), not mocks for core flows — **live-verified 2026-12-05** (quick 261205): herdr launch + `list_sessions` against the real installation; offline suite 64 passed / 8 skipped
+- [x] **TEST-02**: Smoke test: launch a session, list sessions, detect+reply to a form — **live-verified 2026-12-05** (quick 261205): pending form from the real `question` tool detected and reply accepted end-to-end
 
 ## v2 Requirements
 
@@ -54,5 +54,5 @@
 | LAUNCH-02 | Phase 7 | Complete |
 | LAUNCH-03 | Phase 7 | Complete |
 | LAUNCH-04 | Phase 7 | Complete |
-| TEST-01 | Phase 8 | Complete |
-| TEST-02 | Phase 8 | Complete |
+| TEST-01 | Phase 8 | Complete (live-verified 2026-12-05, quick 261205) |
+| TEST-02 | Phase 8 | Complete (live-verified 2026-12-05, quick 261205) |
