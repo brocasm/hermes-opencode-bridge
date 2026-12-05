@@ -26,7 +26,7 @@
     {
       "number": "5",
       "name": "Event Subscription",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "6",
@@ -46,8 +46,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 5)",
-    "reason": "Phase 5 of 8 — needs a plan"
+    "label": "Advance to the next step (plan phase 6)",
+    "reason": "Phase 6 of 8 — needs a plan"
   },
-  "updated_at": "2026-12-05T07:58:07.123Z"
+  "updated_at": "2026-12-05T08:05:52.571Z"
 }

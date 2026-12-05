@@ -15,7 +15,7 @@
 - [x] **SESS-01**: List OpenCode sessions via `GET /api/session` and report agent/model/outcome
 - [x] **SESS-02**: Detect pending ask-user questions via `session.form.list`
 - [x] **SESS-03**: Answer/escalate ask-user questions: reason via OpenViking + active projects, reply via `session.form.reply` `{answer: {field_key: value}}`, escalate to user with sourced recommendation when confidence low
-- [ ] **SESS-04**: Pilot launched sessions via `event.subscribe` (SSE) — observe session.created/status/idle/execution events
+- [x] **SESS-04**: Pilot launched sessions via `event.subscribe` (SSE) — observe session.created/status/idle/execution events
 
 ### Launch & GSD piloting
 - [ ] **LAUNCH-01**: Launch new OpenCode sessions/agents via herdr CLI (TUI) — not pure REST API (bug #6573)
@@ -49,7 +49,7 @@
 | SESS-01 | Phase 2 | Complete |
 | SESS-02 | Phase 3 | Complete |
 | SESS-03 | Phase 4 | Complete |
-| SESS-04 | Phase 5 | Pending |
+| SESS-04 | Phase 5 | Complete |
 | LAUNCH-01 | Phase 6 | Pending |
 | LAUNCH-02 | Phase 7 | Pending |
 | LAUNCH-03 | Phase 7 | Pending |
