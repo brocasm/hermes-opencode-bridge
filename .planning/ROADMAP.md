@@ -11,7 +11,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 - [x] **Phase 3: Ask-User Detection** - Detect pending ask-user questions via session.form.list (completed 2026-12-05)
 - [x] **Phase 4: Ask-User Answering** - OpenViking-guided reasoning + session.form.reply, with escalation (completed 2026-12-05)
 - [x] **Phase 5: Event Subscription** - Pilot launched sessions via event.subscribe (SSE) (completed 2026-12-05)
-- [ ] **Phase 6: Launch via herdr** - Launch new OpenCode sessions/agents via herdr CLI (TUI)
+- [x] **Phase 6: Launch via herdr** - Launch new OpenCode sessions/agents via herdr CLI (TUI) (completed 2026-12-05)
 - [ ] **Phase 7: GSD Workflow Piloting** - Launch GSD workflows, verify step launched, delegate if stuck
 - [ ] **Phase 8: Real Tests & Smoke** - Real tests against local installation + smoke test launch/list/form-reply
 
@@ -80,10 +80,10 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Launch tool spawns an OpenCode session via `herdr` CLI specifying agent/model/reasoning effort
   2. Launched session is reachable — session appears via `session.list`
-**Plans**: 1 plan
+**Plans**: 1/1 plans complete
 
 Plans:
-- [ ] 06-01-PLAN.md — launch_session tool + schema + herdr subprocess + tests + README/smoke
+- [x] 06-01-PLAN.md — launch_session tool + schema + herdr subprocess + tests + README/smoke
 
 ### Phase 7: GSD Workflow Piloting
 **Mode:** mvp
@@ -115,6 +115,6 @@ Plans:
 | 3. Ask-User Detection | 1/1 | Complete    | 2026-12-05 |
 | 4. Ask-User Answering | 1/1 | Complete    | 2026-12-05 |
 | 5. Event Subscription | 1/1 | Complete    | 2026-12-05 |
-| 6. Launch via herdr | 0/TBD | Not started | - |
+| 6. Launch via herdr | 1/1 | Complete    | 2026-12-05 |
 | 7. GSD Workflow Piloting | 0/TBD | Not started | - |
 | 8. Real Tests & Smoke | 0/TBD | Not started | - |

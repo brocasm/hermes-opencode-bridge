@@ -31,7 +31,7 @@
     {
       "number": "6",
       "name": "Launch via herdr",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "7",
@@ -46,8 +46,8 @@
   ],
   "next": {
     "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 6)",
-    "reason": "Phase 6 of 8 — needs a plan"
+    "label": "Advance to the next step (plan phase 7)",
+    "reason": "Phase 7 of 8 — needs a plan"
   },
-  "updated_at": "2026-12-05T08:05:52.571Z"
+  "updated_at": "2026-12-05T08:22:35.534Z"
 }

@@ -18,7 +18,7 @@
 - [x] **SESS-04**: Pilot launched sessions via `event.subscribe` (SSE) — observe session.created/status/idle/execution events
 
 ### Launch & GSD piloting
-- [ ] **LAUNCH-01**: Launch new OpenCode sessions/agents via herdr CLI (TUI) — not pure REST API (bug #6573)
+- [x] **LAUNCH-01**: Launch new OpenCode sessions/agents via herdr CLI (TUI) — not pure REST API (bug #6573)
 - [ ] **LAUNCH-02**: Launch GSD workflows (e.g. `gsd-*` commands) via herdr-launched session; never send slash commands as prompt text
 - [ ] **LAUNCH-03**: Verify the expected step actually launched (session.outcome / events / explicit state)
 - [ ] **LAUNCH-04**: If an expected step is missing/stuck, delegate a new OpenCode session via herdr
@@ -50,7 +50,7 @@
 | SESS-02 | Phase 3 | Complete |
 | SESS-03 | Phase 4 | Complete |
 | SESS-04 | Phase 5 | Complete |
-| LAUNCH-01 | Phase 6 | Pending |
+| LAUNCH-01 | Phase 6 | Complete |
 | LAUNCH-02 | Phase 7 | Pending |
 | LAUNCH-03 | Phase 7 | Pending |
 | LAUNCH-04 | Phase 7 | Pending |
