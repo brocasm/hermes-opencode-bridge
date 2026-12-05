@@ -121,9 +121,9 @@ N/A.
 | A1 | OpenViking is invoked by the orchestrator, not the plugin, rather than being imported inside the plugin | Architecture | Medium — if plugin is expected to call OpenViking directly, design changes |
 | A2 | Handler returns an `escalate` contract instead of posting when confidence low | Escalation | Low — matches CONTEXT.md |
 
-## Open Questions
-1. Should the plugin itself perform the OpenViking search, or stay a thin HTTP client? → Confirm at plan time; CONTEXT.md says "reasoning via OpenViking-guided search" without specifying boundary.
-2. How does the orchestrator know confidence? → likely caller-supplied `confidence`/`escalate` flag; confirm.
+## Open Questions (RESOLVED)
+1. Should the plugin itself perform the OpenViking search, or stay a thin HTTP client? → RESOLVED: plugin stays thin HTTP client; OpenViking-guided reasoning happens orchestrator-side (caller supplies recommendation/escalate).
+2. How does the orchestrator know confidence? → RESOLVED: caller-supplied escalate/recommendation flag (orchestrator-side reasoning)
 
 ## Validation Architecture
 
