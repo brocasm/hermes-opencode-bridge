@@ -12,7 +12,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 - [x] **Phase 4: Ask-User Answering** - OpenViking-guided reasoning + session.form.reply, with escalation (completed 2026-12-05)
 - [x] **Phase 5: Event Subscription** - Pilot launched sessions via event.subscribe (SSE) (completed 2026-12-05)
 - [x] **Phase 6: Launch via herdr** - Launch new OpenCode sessions/agents via herdr CLI (TUI) (completed 2026-12-05)
-- [ ] **Phase 7: GSD Workflow Piloting** - Launch GSD workflows, verify step launched, delegate if stuck
+- [x] **Phase 7: GSD Workflow Piloting** - Launch GSD workflows, verify step launched, delegate if stuck (completed 2026-12-05)
 - [ ] **Phase 8: Real Tests & Smoke** - Real tests against local installation + smoke test launch/list/form-reply
 
 ## Phase Details
@@ -116,5 +116,5 @@ Plans:
 | 4. Ask-User Answering | 1/1 | Complete    | 2026-12-05 |
 | 5. Event Subscription | 1/1 | Complete    | 2026-12-05 |
 | 6. Launch via herdr | 1/1 | Complete    | 2026-12-05 |
-| 7. GSD Workflow Piloting | 0/TBD | Not started | - |
+| 7. GSD Workflow Piloting | 1/1 | Complete    | 2026-12-05 |
 | 8. Real Tests & Smoke | 0/TBD | Not started | - |

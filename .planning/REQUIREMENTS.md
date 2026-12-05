@@ -19,9 +19,9 @@
 
 ### Launch & GSD piloting
 - [x] **LAUNCH-01**: Launch new OpenCode sessions/agents via herdr CLI (TUI) — not pure REST API (bug #6573)
-- [ ] **LAUNCH-02**: Launch GSD workflows (e.g. `gsd-*` commands) via herdr-launched session; never send slash commands as prompt text
-- [ ] **LAUNCH-03**: Verify the expected step actually launched (session.outcome / events / explicit state)
-- [ ] **LAUNCH-04**: If an expected step is missing/stuck, delegate a new OpenCode session via herdr
+- [x] **LAUNCH-02**: Launch GSD workflows (e.g. `gsd-*` commands) via herdr-launched session; never send slash commands as prompt text
+- [x] **LAUNCH-03**: Verify the expected step actually launched (session.outcome / events / explicit state)
+- [x] **LAUNCH-04**: If an expected step is missing/stuck, delegate a new OpenCode session via herdr
 
 ### Testing
 - [ ] **TEST-01**: Real tests against the actual local installation (throwaway dir or container), not mocks for core flows
@@ -51,8 +51,8 @@
 | SESS-03 | Phase 4 | Complete |
 | SESS-04 | Phase 5 | Complete |
 | LAUNCH-01 | Phase 6 | Complete |
-| LAUNCH-02 | Phase 7 | Pending |
-| LAUNCH-03 | Phase 7 | Pending |
-| LAUNCH-04 | Phase 7 | Pending |
+| LAUNCH-02 | Phase 7 | Complete |
+| LAUNCH-03 | Phase 7 | Complete |
+| LAUNCH-04 | Phase 7 | Complete |
 | TEST-01 | Phase 8 | Pending |
 | TEST-02 | Phase 8 | Pending |
