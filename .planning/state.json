@@ -1,0 +1,53 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": null,
+  "phases": [
+    {
+      "number": "1",
+      "name": "Plugin Foundation",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "Session Listing",
+      "status": "complete"
+    },
+    {
+      "number": "3",
+      "name": "Ask-User Detection",
+      "status": "complete"
+    },
+    {
+      "number": "4",
+      "name": "Ask-User Answering",
+      "status": "pending"
+    },
+    {
+      "number": "5",
+      "name": "Event Subscription",
+      "status": "pending"
+    },
+    {
+      "number": "6",
+      "name": "Launch via herdr",
+      "status": "pending"
+    },
+    {
+      "number": "7",
+      "name": "GSD Workflow Piloting",
+      "status": "pending"
+    },
+    {
+      "number": "8",
+      "name": "Real Tests & Smoke",
+      "status": "pending"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step (plan phase 4)",
+    "reason": "Phase 4 of 8 — needs a plan"
+  },
+  "updated_at": "2026-12-05T07:50:33.829Z"
+}

@@ -1,0 +1,13 @@
+# q07 — Résolution de commandes GSD : Hermes ou OpenCode ?
+
+- Date: 2026-12-04
+- Origine (Mathieu): pour savoir au niveau de la résolution des commandes GSD (`/gsd-capture`, `/gsd-phase-plan`, etc.) — est-ce que c'est Hermes qui résout la commande et lance une nouvelle session avec un prompt ? Ou est-ce qu'on donne la commande + arguments additionnels à OpenCode dans la session ouverte, et c'est OpenCode qui résout la commande ? Mathieu réfléchit à ça ; « ça peut changer la donne » — plus une question d'implémentation, mais à garder à l'esprit.
+- Options: (A) Hermes résout et pilote — Hermes ouvre une session, envoie le prompt `/gsd-...` avec les arguments additionnels ; (B) Hermes ouvre une session avec commande + args, OpenCode résout lui-même ; (C) mix.
+- Risque identifié par Mathieu (2026-12-04): quand on lance une session en passant directement la commande slash GSD (ex: /gsd-capture) en prompt initial, OpenCode peut ne pas la reconnaître comme une commande — test empirique à lancer. Si ça ne marche pas, il faudra encapsuler la commande avec le nom complet de l'agent qui va l'ouvrir.
+- Résultats empiriques (2026-12-04, service local v2.4.3, répertoire jetable):
+  1. `/compact` envoyé en prompt initial → session créée avec title "Compact request", exec OK, outcome succeeded (39400 in, 328 out). Slash command natif résolu correctement.
+  2. `/gsd-capture` envoyé en prompt initial dans un répertoire jetable → session créée, outcome succeeded, 0 fichiers .planning créés dans le répertoire. Slash command GSD traité sans déclencher le workflow GSD (probablement traité comme texte ou commande native). Pas de preuve que OpenCode résout `/gsd-capture` comme un workflow GSD actif.
+- Résultats empiriques (2026-12-04, service local v2.4.3, répertoire jetable):
+  - Tentative 1 (session.prompt + text `/gsd-capture`) : aucun workflow GSD déclenché (0 fichiers .planning).
+  - **Tentative 2 — API session.command** : `opencode api command.list` montre les commandes GSD (gsd-help, gsd-capture, gsd-plan-phase, ...). `session.command --param sessionID=... --data '{"name":"gsd-help","text":""}'` → succès, session ran, title "GSD help default tier", outcome succeeded, tokens consommés. Hermes pilote le lancement via l'API, pas en passant la commande en prompt.
+- Statut: tranché — Hermes résout et pilote GSD via `session.command` (nom de commande + text), et non via le prompt initial. — natif résolu OK ; slash GSD non confirmé (test suggère qu'il n'est pas résolu comme workflow GSD). Hermes devrait lancer GSD via sa propre résolution + un prompt explicite ou via l'agent GSD dédié plutôt que de passer la commande slash en prompt.

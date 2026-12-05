@@ -8,7 +8,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 
 - [x] **Phase 1: Plugin Foundation** - plugin.yaml manifest, config loading from service.json, httpx Basic-auth client (completed 2026-12-05)
 - [x] **Phase 2: Session Listing** - List OpenCode sessions via HTTP API and report agent/model/outcome (completed 2026-12-05)
-- [ ] **Phase 3: Ask-User Detection** - Detect pending ask-user questions via session.form.list
+- [x] **Phase 3: Ask-User Detection** - Detect pending ask-user questions via session.form.list (completed 2026-12-05)
 - [ ] **Phase 4: Ask-User Answering** - OpenViking-guided reasoning + session.form.reply, with escalation
 - [ ] **Phase 5: Event Subscription** - Pilot launched sessions via event.subscribe (SSE)
 - [ ] **Phase 6: Launch via herdr** - Launch new OpenCode sessions/agents via herdr CLI (TUI)
@@ -46,10 +46,10 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 **Success Criteria** (what must be TRUE):
   1. `list_pending_forms` returns pending ask-user questions via `session.form.list` for a given session
   2. A session with no pending questions reports zero forms
-**Plans**: 1 plan
+**Plans**: 1/1 plans complete
 
 Plans:
-- [ ] 03-01-PLAN.md — list_pending_forms tool + tests + live smoke
+- [x] 03-01-PLAN.md — list_pending_forms tool + tests + live smoke
 
 ### Phase 4: Ask-User Answering
 **Mode:** mvp
@@ -109,7 +109,7 @@ Plans:
 |-------|----------------|--------|-----------|
 | 1. Plugin Foundation | 1/1 | Complete    | 2026-12-05 |
 | 2. Session Listing | 1/1 | Complete    | 2026-12-05 |
-| 3. Ask-User Detection | 0/TBD | Not started | - |
+| 3. Ask-User Detection | 1/1 | Complete    | 2026-12-05 |
 | 4. Ask-User Answering | 0/TBD | Not started | - |
 | 5. Event Subscription | 0/TBD | Not started | - |
 | 6. Launch via herdr | 0/TBD | Not started | - |
