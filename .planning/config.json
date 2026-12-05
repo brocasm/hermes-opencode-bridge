@@ -104,7 +104,7 @@
     "gsd-roadmapper": "omniroute/combo-reasoning",
     "gsd-framework-selector": "omniroute/combo-reasoning",
     "gsd-ai-researcher": "omniroute/combo-reasoning",
-    "gsd-debugger": "omniroute/combo-reasoning",
+    "gsd-debugger": "omniroute/combo-review",
     "gsd-plan-checker": "omniroute/combo-review",
     "gsd-executor": "cachyos/inkling-2-mini",
     "gsd-code-reviewer": "omniroute/combo-review",
