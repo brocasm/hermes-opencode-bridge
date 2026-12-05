@@ -2,11 +2,11 @@
 gsd_state_version: "1.0"
 current_phase: 8
 current_phase_name: Real Tests & Smoke
-status: planning
-stopped_at: Phase 7 complete, ready to plan Phase 8
-last_updated: "2026-12-05T08:30:14.795Z"
+status: verified
+stopped_at: Phase 8 live E2E smoke passed; verification 5/5; awaiting phase-complete / ship decision
+last_updated: "2026-12-05T14:10:03Z"
 last_activity: 2026-12-05
-last_activity_desc: Phase 7 complete, transitioned to Phase 8
+last_activity_desc: Phase 8 live smoke verified 5/5 (E2E + herdr smokes passed)
 state_head: a1aa19bec36ad9c48240f50e6f3c170ad336e5c6
 progress:
   total_phases: 8
@@ -28,9 +28,9 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 8 of 8 (Real Tests & Smoke)
-Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-05 — Phase 7 complete, transitioned to Phase 8
+Plan: 08-01 executed
+Status: Verified live — 5/5 truths (E2E smoke + herdr smokes passed 2026-12-05)
+Last activity: 2026-12-05 — live E2E smoke passed; VERIFICATION.md updated to 5/5
 
 Progress: [█████████░] 88%
 
@@ -81,5 +81,5 @@ None yet.
 ## Session Continuity
 
 Last session: 2026-12-05
-Stopped at: Phase 7 complete, ready to plan Phase 8
+Stopped at: Phase 8 verified live 5/5 — awaiting phase-complete / ship / complete-milestone decision
 Resume file: None
