@@ -26,10 +26,12 @@ def test_register_exposes_tool():
             calls.append(kwargs)
 
     mod.register(FakeCtx())
-    assert len(calls) == 3
+    assert len(calls) == 4
     assert calls[0]["name"] == "health_check"
     assert callable(calls[0]["handler"])
     assert calls[1]["name"] == "list_sessions"
     assert callable(calls[1]["handler"])
     assert calls[2]["name"] == "list_pending_forms"
     assert callable(calls[2]["handler"])
+    assert calls[3]["name"] == "answer_form"
+    assert callable(calls[3]["handler"])
