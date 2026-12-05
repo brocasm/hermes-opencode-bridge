@@ -41,4 +41,18 @@
 
 ## Traceability
 
-<!-- Filled by roadmapper -->
+| Requirement | Phase | Status |
+|-------------|-------|--------|
+| FOUND-01 | Phase 1 | Pending |
+| FOUND-02 | Phase 1 | Pending |
+| FOUND-03 | Phase 1 | Pending |
+| SESS-01 | Phase 2 | Pending |
+| SESS-02 | Phase 3 | Pending |
+| SESS-03 | Phase 4 | Pending |
+| SESS-04 | Phase 5 | Pending |
+| LAUNCH-01 | Phase 6 | Pending |
+| LAUNCH-02 | Phase 7 | Pending |
+| LAUNCH-03 | Phase 7 | Pending |
+| LAUNCH-04 | Phase 7 | Pending |
+| TEST-01 | Phase 8 | Pending |
+| TEST-02 | Phase 8 | Pending |
