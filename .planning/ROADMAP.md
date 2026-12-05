@@ -104,7 +104,8 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Test suite runs against the actual local OpenCode installation (throwaway dir or container), not mocks for core flows
   2. Smoke test launches a session, lists sessions, and detects+replies to a form end-to-end
-**Plans**: TBD
+**Plans**: 1 plan
+- [ ] 08-01-PLAN.md — opt-in smoke e2e test + offline-green suite + README/markers
 
 ## Progress
 
