@@ -41,13 +41,13 @@
     {
       "number": "8",
       "name": "Real Tests & Smoke",
-      "status": "pending"
+      "status": "complete"
     }
   ],
   "next": {
-    "command": "/gsd-progress --next",
-    "label": "Advance to the next step (plan phase 8)",
-    "reason": "Phase 8 of 8 — needs a plan"
+    "command": "/gsd-new-milestone",
+    "label": "Start a new milestone",
+    "reason": "All phases complete — start a new milestone"
   },
-  "updated_at": "2026-12-05T08:30:14.805Z"
+  "updated_at": "2026-12-05T14:31:40.460Z"
 }

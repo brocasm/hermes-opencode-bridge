@@ -13,7 +13,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 - [x] **Phase 5: Event Subscription** - Pilot launched sessions via event.subscribe (SSE) (completed 2026-12-05)
 - [x] **Phase 6: Launch via herdr** - Launch new OpenCode sessions/agents via herdr CLI (TUI) (completed 2026-12-05)
 - [x] **Phase 7: GSD Workflow Piloting** - Launch GSD workflows, verify step launched, delegate if stuck (completed 2026-12-05)
-- [ ] **Phase 8: Real Tests & Smoke** - Real tests against local installation + smoke test launch/list/form-reply
+- [x] **Phase 8: Real Tests & Smoke** - Real tests against local installation + smoke test launch/list/form-reply (completed 2026-12-05)
 
 ## Phase Details
 
@@ -104,8 +104,8 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Test suite runs against the actual local OpenCode installation (throwaway dir or container), not mocks for core flows
   2. Smoke test launches a session, lists sessions, and detects+replies to a form end-to-end
-**Plans**: 1 plan
-- [ ] 08-01-PLAN.md — opt-in smoke e2e test + offline-green suite + README/markers
+**Plans**: 1/1 plans complete
+- [x] 08-01-PLAN.md — opt-in smoke e2e test + offline-green suite + README/markers
 
 ## Progress
 
@@ -118,4 +118,4 @@ Plans:
 | 5. Event Subscription | 1/1 | Complete    | 2026-12-05 |
 | 6. Launch via herdr | 1/1 | Complete    | 2026-12-05 |
 | 7. GSD Workflow Piloting | 1/1 | Complete    | 2026-12-05 |
-| 8. Real Tests & Smoke | 0/TBD | Not started | - |
+| 8. Real Tests & Smoke | 1/1 | Complete    | 2026-12-05 |
