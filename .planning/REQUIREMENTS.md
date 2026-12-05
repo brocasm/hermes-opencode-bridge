@@ -14,7 +14,7 @@
 ### Session piloting
 - [x] **SESS-01**: List OpenCode sessions via `GET /api/session` and report agent/model/outcome
 - [x] **SESS-02**: Detect pending ask-user questions via `session.form.list`
-- [ ] **SESS-03**: Answer/escalate ask-user questions: reason via OpenViking + active projects, reply via `session.form.reply` `{answer: {field_key: value}}`, escalate to user with sourced recommendation when confidence low
+- [x] **SESS-03**: Answer/escalate ask-user questions: reason via OpenViking + active projects, reply via `session.form.reply` `{answer: {field_key: value}}`, escalate to user with sourced recommendation when confidence low
 - [ ] **SESS-04**: Pilot launched sessions via `event.subscribe` (SSE) — observe session.created/status/idle/execution events
 
 ### Launch & GSD piloting
@@ -48,7 +48,7 @@
 | FOUND-03 | Phase 1 | Complete |
 | SESS-01 | Phase 2 | Complete |
 | SESS-02 | Phase 3 | Complete |
-| SESS-03 | Phase 4 | Pending |
+| SESS-03 | Phase 4 | Complete |
 | SESS-04 | Phase 5 | Pending |
 | LAUNCH-01 | Phase 6 | Pending |
 | LAUNCH-02 | Phase 7 | Pending |
