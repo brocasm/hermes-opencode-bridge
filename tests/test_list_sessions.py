@@ -66,3 +66,22 @@ def test_http_error(monkeypatch):
 def test_live_list_sessions():
     out = json.loads(tools.list_sessions())
     assert out["status"] == "ok"
+
+
+def test_malformed_item_skipped(monkeypatch):
+    _mock_client(monkeypatch, {"data": [
+        {"id": "ses_ok"},
+        {"agent": "no-id"},
+        42,
+    ]})
+    out = json.loads(tools.list_sessions())
+    assert out["status"] == "ok"
+    assert out["count"] == 1
+    assert out["skipped"] == 2
+    assert out["sessions"][0]["id"] == "ses_ok"
+
+
+def test_skipped_zero_when_all_valid(monkeypatch):
+    _mock_client(monkeypatch, [{"id": "ses_1"}])
+    out = json.loads(tools.list_sessions())
+    assert out["skipped"] == 0
