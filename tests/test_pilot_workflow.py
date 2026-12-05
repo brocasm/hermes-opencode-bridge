@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import pytest
 import tools
 
@@ -40,10 +41,13 @@ def test_stuck_with_delegate(monkeypatch):
     assert out["delegated"] is True
     assert out["new_session"]["session_id"] == "new_1"
     assert len(calls) == 1
-    args = calls[0]["agent_args"]
-    assert args[0] == "--prompt"
-    assert "/" not in args[1].split()[0] or not args[1].startswith("/")
-    assert not any(a.startswith("/") for a in args[1:])
+    # regression: the workflow prompt goes through `initial_prompt` (sent via
+    # `herdr agent prompt` once the TUI is ready), NEVER through agent start
+    # args — --prompt in agent_args breaks herdr's readiness gate (live 2026-12-05).
+    prompt = calls[0].get("initial_prompt")
+    assert isinstance(prompt, str) and "pilot-x" in prompt
+    assert not calls[0].get("agent_args")
+    assert not str(prompt).startswith("/")  # never a literal slash command
 
 
 def test_stuck_no_delegate(monkeypatch):
@@ -70,5 +74,12 @@ def test_max_wait_clamped(monkeypatch):
 
 @pytest.mark.skipif(os.environ.get("HERMES_PILOT_SMOKE") != "1", reason="live smoke opt-in (HERMES_PILOT_SMOKE=1)")
 def test_live_smoke():
-    out = json.loads(tools.launch_session({"agent_name": "smoke-pilot", "agent_args": ["--prompt", "Run smoke"]}))
-    assert out["status"] in ("ok", "error")
+    out = json.loads(tools.launch_session({"agent_name": "smoke-pilot", "initial_prompt": "Run smoke"}))
+    workspace_id = out.get("workspace_id") if isinstance(out, dict) else None
+    try:
+        assert out["status"] in ("ok", "error")
+    finally:
+        # `herdr agent terminate` does not exist — close the workspace instead
+        if workspace_id:
+            subprocess.run(["herdr", "workspace", "close", workspace_id],
+                           capture_output=True, text=True, timeout=30)
