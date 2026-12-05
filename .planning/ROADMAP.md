@@ -7,7 +7,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 ## Phases
 
 - [x] **Phase 1: Plugin Foundation** - plugin.yaml manifest, config loading from service.json, httpx Basic-auth client (completed 2026-12-05)
-- [ ] **Phase 2: Session Listing** - List OpenCode sessions via HTTP API and report agent/model/outcome
+- [x] **Phase 2: Session Listing** - List OpenCode sessions via HTTP API and report agent/model/outcome (completed 2026-12-05)
 - [ ] **Phase 3: Ask-User Detection** - Detect pending ask-user questions via session.form.list
 - [ ] **Phase 4: Ask-User Answering** - OpenViking-guided reasoning + session.form.reply, with escalation
 - [ ] **Phase 5: Event Subscription** - Pilot launched sessions via event.subscribe (SSE)
@@ -105,7 +105,7 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 1. Plugin Foundation | 1/1 | Complete    | 2026-12-05 |
-| 2. Session Listing | 0/TBD | Not started | - |
+| 2. Session Listing | 1/1 | Complete    | 2026-12-05 |
 | 3. Ask-User Detection | 0/TBD | Not started | - |
 | 4. Ask-User Answering | 0/TBD | Not started | - |
 | 5. Event Subscription | 0/TBD | Not started | - |

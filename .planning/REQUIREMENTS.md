@@ -12,7 +12,7 @@
 - [x] **FOUND-03**: HTTP client (httpx) with Basic auth against `opencode serve` under `/api` prefix
 
 ### Session piloting
-- [ ] **SESS-01**: List OpenCode sessions via `GET /api/session` and report agent/model/outcome
+- [x] **SESS-01**: List OpenCode sessions via `GET /api/session` and report agent/model/outcome
 - [ ] **SESS-02**: Detect pending ask-user questions via `session.form.list`
 - [ ] **SESS-03**: Answer/escalate ask-user questions: reason via OpenViking + active projects, reply via `session.form.reply` `{answer: {field_key: value}}`, escalate to user with sourced recommendation when confidence low
 - [ ] **SESS-04**: Pilot launched sessions via `event.subscribe` (SSE) — observe session.created/status/idle/execution events
@@ -46,7 +46,7 @@
 | FOUND-01 | Phase 1 | Complete |
 | FOUND-02 | Phase 1 | Complete |
 | FOUND-03 | Phase 1 | Complete |
-| SESS-01 | Phase 2 | Pending |
+| SESS-01 | Phase 2 | Complete |
 | SESS-02 | Phase 3 | Pending |
 | SESS-03 | Phase 4 | Pending |
 | SESS-04 | Phase 5 | Pending |
