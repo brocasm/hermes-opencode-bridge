@@ -46,7 +46,10 @@ A Python plugin for Hermes Agent that lets Hermes orchestrate OpenCode sessions 
 **Success Criteria** (what must be TRUE):
   1. `list_pending_forms` returns pending ask-user questions via `session.form.list` for a given session
   2. A session with no pending questions reports zero forms
-**Plans**: TBD
+**Plans**: 1 plan
+
+Plans:
+- [ ] 03-01-PLAN.md — list_pending_forms tool + tests + live smoke
 
 ### Phase 4: Ask-User Answering
 **Mode:** mvp
