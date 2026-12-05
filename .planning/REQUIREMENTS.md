@@ -7,9 +7,9 @@
 ## v1 Requirements
 
 ### Plugin foundation
-- [ ] **FOUND-01**: Plugin installs via `plugin.yaml` manifest and registers tools/hooks via `register(ctx)` under `~/.hermes/plugins/hermes-opencode-bridge/`
-- [ ] **FOUND-02**: Runtime config loading from `~/.config/opencode/service.json` (username/password) — never hardcoded
-- [ ] **FOUND-03**: HTTP client (httpx) with Basic auth against `opencode serve` under `/api` prefix
+- [x] **FOUND-01**: Plugin installs via `plugin.yaml` manifest and registers tools/hooks via `register(ctx)` under `~/.hermes/plugins/hermes-opencode-bridge/`
+- [x] **FOUND-02**: Runtime config loading from `~/.config/opencode/service.json` (username/password) — never hardcoded
+- [x] **FOUND-03**: HTTP client (httpx) with Basic auth against `opencode serve` under `/api` prefix
 
 ### Session piloting
 - [ ] **SESS-01**: List OpenCode sessions via `GET /api/session` and report agent/model/outcome
@@ -43,9 +43,9 @@
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| FOUND-01 | Phase 1 | Pending |
-| FOUND-02 | Phase 1 | Pending |
-| FOUND-03 | Phase 1 | Pending |
+| FOUND-01 | Phase 1 | Complete |
+| FOUND-02 | Phase 1 | Complete |
+| FOUND-03 | Phase 1 | Complete |
 | SESS-01 | Phase 2 | Pending |
 | SESS-02 | Phase 3 | Pending |
 | SESS-03 | Phase 4 | Pending |
