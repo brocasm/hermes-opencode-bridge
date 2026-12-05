@@ -4,7 +4,7 @@ verified: 2026-12-05T08:21:07Z
 status: passed
 score: 6/6
 covered_files: [.planning/phases/06-launch-via-herdr/06-01-PLAN.md, .planning/phases/06-launch-via-herdr/06-01-SUMMARY.md, tests/test_launch_session.py]
-covered_digest: "v4:sha256:a118c6ca6bf44e51ca95cfdff2588b8ecd92691447800eddcd1a548a5b451040"
+covered_digest: "v4:sha256:36383032f1bb3a58ce16ccd4e41199dbb470c3845a32fee641f94bbf7ab955e3"
 behavior_unverified: 0
 overrides_applied: 0
 ---
