@@ -1,0 +1,4 @@
+name: hermes-opencode-bridge
+version: 0.1.0
+description: Hermes Agent plugin that orchestrates OpenCode v2 HTTP API (list sessions, form replies, GSD workflows) without tmux
+author: prod

@@ -1,0 +1,538 @@
+"""Tool handlers for hermes-opencode-bridge."""
+import json
+
+import httpx
+
+try:
+    from . import client as _client
+except ImportError:
+    import client as _client
+
+
+def health_check(params: dict | None = None, **kwargs) -> str:
+    try:
+        with _client.build_client() as c:
+            resp = c.get("/session")
+            resp.raise_for_status()
+            data = resp.json()
+            items = data.get("data", []) if isinstance(data, dict) else data
+            count = len(items) if isinstance(items, list) else None
+            return json.dumps({"status": "ok", "session_count": count})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+try:
+    from . import schemas as _schemas
+except ImportError:
+    import schemas as _schemas
+
+
+def _flatten(raw: dict) -> dict:
+    model = raw.get("model") or {}
+    time = raw.get("time") or {}
+    return {
+        "id": raw.get("id"),
+        "agent": raw.get("agent"),
+        "model_id": model.get("id") if isinstance(model, dict) else None,
+        "provider_id": model.get("providerID") if isinstance(model, dict) else None,
+        "outcome": raw.get("outcome"),
+        "title": raw.get("title"),
+        "created_ms": time.get("created") if isinstance(time, dict) else None,
+        "updated_ms": time.get("updated") if isinstance(time, dict) else None,
+    }
+
+
+def list_sessions(params: dict | None = None, **kwargs) -> str:
+    try:
+        with _client.build_client() as c:
+            resp = c.get("/session")
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            sessions = []
+            skipped = 0
+            for item in items or []:
+                try:
+                    sessions.append(_schemas.SessionModel.model_validate(_flatten(item)))
+                except Exception:
+                    skipped += 1
+                    continue
+            return json.dumps({
+                "status": "ok",
+                "count": len(sessions),
+                "skipped": skipped,
+                "sessions": [s.model_dump() for s in sessions],
+                "empty": len(sessions) == 0,
+            })
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def list_pending_forms(params: dict | None = None, **kwargs) -> str:
+    params = params or {}
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not session_id:
+        return json.dumps({"status": "error", "detail": "session_id is required"})
+    try:
+        with _client.build_client() as c:
+            resp = c.get(f"/session/{session_id}/form")
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            forms = []
+            skipped = 0
+            for raw in items or []:
+                try:
+                    forms.append(_schemas.FormModel.model_validate({
+                        "id": raw.get("id"),
+                        "session_id": raw.get("sessionID") or session_id,
+                        "title": raw.get("title", ""),
+                        "metadata": raw.get("metadata"),
+                        "fields": raw.get("fields") or [],
+                    }))
+                except Exception:
+                    skipped += 1
+                    continue
+            return json.dumps({
+                "status": "ok",
+                "count": len(forms),
+                "skipped": skipped,
+                "forms": [f.model_dump() for f in forms],
+                "empty": len(forms) == 0,
+            })
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def answer_form(params: dict | None = None, **kwargs) -> str:
+    params = params or {}
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    form_id = params.get("form_id") or kwargs.get("form_id")
+    answers = params.get("answers") if "answers" in params else kwargs.get("answers")
+    escalate = params.get("escalate", kwargs.get("escalate", False))
+    recommendation = params.get("recommendation") or kwargs.get("recommendation") or ""
+    reason = params.get("reason") or kwargs.get("reason") or ""
+    if not session_id or not form_id:
+        return json.dumps({"status": "error", "detail": "session_id and form_id are required"})
+    if escalate or not answers:
+        return json.dumps({
+            "status": "escalate",
+            "session_id": session_id,
+            "form_id": form_id,
+            "recommendation": recommendation,
+            "reason": reason or "low confidence — orchestrator must decide",
+        })
+    try:
+        with _client.build_client() as c:
+            resp = c.post(f"/session/{session_id}/form/{form_id}/reply", json={"answer": answers})
+            resp.raise_for_status()
+            return json.dumps({"status": "ok", "session_id": session_id, "form_id": form_id, "replied": True})
+    except httpx.HTTPStatusError as e:
+        detail = ""
+        try:
+            detail = e.response.text[:200]
+        except Exception:
+            detail = str(e)
+        return json.dumps({"status": "error", "detail": f"rejected: {detail}", "http_status": e.response.status_code})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def subscribe_events(params: dict | None = None, **kwargs) -> str:
+    import time
+    import httpx
+
+    params = params or {}
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not session_id:
+        return json.dumps({"status": "error", "detail": "session_id is required"})
+    try:
+        max_events = int(params.get("max_events", 20) or 20)
+        max_events = max(1, min(100, max_events))
+    except Exception:
+        max_events = 20
+    try:
+        max_wait = float(params.get("max_wait_seconds", 5.0) or 5.0)
+        max_wait = max(0.5, min(60.0, max_wait))
+    except Exception:
+        max_wait = 5.0
+    event_types = params.get("event_types") or kwargs.get("event_types")
+    query = {}
+    if event_types:
+        query["types"] = ",".join(event_types)
+
+    events = []
+    try:
+        with _client.build_client() as c:
+            with c.stream("GET", "/event", params=query,
+                          timeout=httpx.Timeout(connect=5.0, read=None, write=None, pool=5.0)) as resp:
+                resp.raise_for_status()
+                deadline = time.time() + max_wait
+                for line in resp.iter_lines():
+                    if len(events) >= max_events or time.time() >= deadline:
+                        break
+                    if not line:
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if not line.startswith("data: "):
+                        continue
+                    try:
+                        ev = json.loads(line[6:])
+                    except Exception:
+                        continue
+                    data = ev.get("data") if isinstance(ev, dict) else None
+                    if not isinstance(data, dict):
+                        continue
+                    if data.get("sessionID") != session_id:
+                        continue
+                    events.append(ev)
+        truncated = len(events) >= max_events
+        return json.dumps({"status": "ok", "count": len(events), "events": events, "truncated": truncated})
+    except Exception as e:
+        out = {"status": "error", "detail": str(e)}
+        if events:
+            out["events"] = events
+        return json.dumps(out)
+
+
+import re
+import shutil
+import subprocess
+import time
+
+_AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def _envelope_result(stdout: str) -> dict:
+    """Parse a herdr RPC envelope and return its ``result`` payload.
+
+    herdr 0.9.5 wraps every response as ``{"id": "cli:<cmd>", "result": {...},
+    "type": ...}``. Resource ids live inside ``result.*`` — the top-level ``id``
+    is the CLI command name and must never be used as a resource id
+    (see .planning/bugs/2026-12-05-live-smoke-herdr-envelope.md).
+    """
+    env = json.loads(stdout)
+    if not isinstance(env, dict) or not isinstance(env.get("result"), dict):
+        raise RuntimeError("response envelope has no result object")
+    return env["result"]
+
+
+def _herdr_result(argv: list[str], timeout: float = 30.0) -> dict:
+    """Run a herdr CLI command and return its envelope ``result`` payload."""
+    r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()
+        raise RuntimeError(f"exit {r.returncode}: {detail}")
+    if not r.stdout.strip():
+        raise RuntimeError("empty output")
+    return _envelope_result(r.stdout)
+
+
+def _session_id_from_agent(agent: dict) -> str | None:
+    """Extract the OpenCode session id from an herdr agent payload.
+
+    ``agent_session`` is null immediately after start and populated seconds
+    later; it arrives as a typed value ``{"value": "ses_..."}`` (a bare string
+    is tolerated defensively).
+    """
+    if not isinstance(agent, dict):
+        return None
+    sess = agent.get("agent_session")
+    if isinstance(sess, dict):
+        val = sess.get("value")
+        return str(val) if val else None
+    if isinstance(sess, str) and sess:
+        return sess
+    return None
+
+
+def launch_session(params: dict | None = None, **kwargs) -> str:
+    import os
+    params = params or {}
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    if not agent_name:
+        return json.dumps({"status": "error", "detail": "agent_name is required"})
+    if not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error", "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+
+    agent_args = params.get("agent_args", kwargs.get("agent_args", []))
+    if not isinstance(agent_args, list) or not all(isinstance(a, str) for a in agent_args):
+        return json.dumps({"status": "error", "detail": "agent_args must be a list of strings"})
+
+    # initial_prompt: sent via `herdr agent prompt` once the TUI is
+    # interactive-ready — NEVER through agent start args (passing --prompt to
+    # `herdr agent start` breaks herdr's readiness gate and times out
+    # systematically; confirmed live 2026-12-05). The OpenCode session only
+    # comes into existence after the first prompt lands, so the session-id
+    # poll runs only after that prompt.
+    initial_prompt = params.get("initial_prompt", kwargs.get("initial_prompt"))
+    if initial_prompt is not None and not isinstance(initial_prompt, str):
+        return json.dumps({"status": "error", "detail": "initial_prompt must be a string"})
+
+    # cwd: workspace working directory (herdr workspace create --cwd). Without
+    # it the workspace inherits the herdr server cwd — which drags the agent
+    # into whatever project lives there.
+    cwd = params.get("cwd", kwargs.get("cwd"))
+    if cwd is not None and (not isinstance(cwd, str) or not os.path.isdir(cwd)):
+        return json.dumps({"status": "error", "detail": "cwd must be an existing directory"})
+
+    try:
+        timeout = int(params.get("readiness_timeout", 30000) or 30000)
+        timeout = max(1000, min(300000, timeout))
+    except Exception:
+        timeout = 30000
+
+    if shutil.which("herdr") is None:
+        return json.dumps({"status": "error", "detail": "herdr not on PATH"})
+    if os.environ.get("HERDR_ENV") != "1":
+        return json.dumps({"status": "error", "detail": "HERDR_ENV not set (expected 1)"})
+
+    model = params.get("model") or kwargs.get("model")
+    reasoning_effort = params.get("reasoning_effort") or kwargs.get("reasoning_effort")
+    explicit = []
+    if model:
+        explicit += ["--model", str(model)]
+    if reasoning_effort:
+        explicit += ["--reasoning-effort", str(reasoning_effort)]
+
+    try:
+        # 1. workspace create — a fresh workspace already has 1 tab + 1 pane,
+        #    so no separate `tab create` step is needed. Ids come from
+        #    result.workspace.workspace_id / result.tab.tab_id / result.root_pane.pane_id.
+        try:
+            ws_argv = ["herdr", "workspace", "create", "--label", f"hermes-{agent_name}", "--no-focus"]
+            if cwd:
+                ws_argv += ["--cwd", cwd]
+            result = _herdr_result(ws_argv)
+        except subprocess.TimeoutExpired:
+            return json.dumps({"status": "error", "detail": "workspace create timed out"})
+        except json.JSONDecodeError:
+            return json.dumps({"status": "error", "detail": "workspace create returned non-JSON output"})
+        except RuntimeError as e:
+            return json.dumps({"status": "error", "detail": f"workspace create failed ({e})"})
+        workspace = result.get("workspace") if isinstance(result.get("workspace"), dict) else {}
+        tab = result.get("tab") if isinstance(result.get("tab"), dict) else {}
+        root_pane = result.get("root_pane") if isinstance(result.get("root_pane"), dict) else {}
+        ws_id = workspace.get("workspace_id")
+        tab_id = tab.get("tab_id")
+        pane_id = root_pane.get("pane_id")
+        if not ws_id:
+            return json.dumps({"status": "error",
+                               "detail": "workspace create envelope missing result.workspace.workspace_id"})
+        if not pane_id:
+            # fallback: pane list → result.panes[0].pane_id
+            try:
+                pr = _herdr_result(["herdr", "pane", "list", "--workspace", ws_id])
+                panes = pr.get("panes")
+                if isinstance(panes, list) and panes and isinstance(panes[0], dict):
+                    pane_id = panes[0].get("pane_id")
+            except Exception:
+                pane_id = None
+        if not pane_id:
+            return json.dumps({"status": "error", "detail": "no pane available", "workspace_id": ws_id})
+
+        # 2. agent start on the root pane → result.agent.{name, pane_id, interactive_ready, ...}
+        agent_argv = ["herdr", "agent", "start", agent_name, "--kind", "opencode", "--pane", pane_id,
+                      "--timeout", str(timeout), "--"] + explicit + agent_args
+        try:
+            r = subprocess.run(agent_argv, capture_output=True, text=True,
+                                timeout=timeout / 1000.0 + 10)
+        except subprocess.TimeoutExpired:
+            return json.dumps({"status": "error", "detail": "agent start timed out", "workspace_id": ws_id})
+        if r.returncode != 0:
+            return json.dumps({"status": "error", "detail": f"agent start failed (exit {r.returncode}): {r.stderr.strip()}",
+                               "exit_code": r.returncode, "stderr": r.stderr, "workspace_id": ws_id})
+        agent_info: dict = {}
+        try:
+            agent_result = _envelope_result(r.stdout) if r.stdout.strip() else {}
+            if isinstance(agent_result.get("agent"), dict):
+                agent_info = agent_result["agent"]
+        except Exception:
+            agent_info = {}
+
+        # 3. defensive readiness wait: the start response should already carry
+        #    interactive_ready=true (herdr's gate waits for it), but confirm
+        #    via `agent get` if it doesn't.
+        if not agent_info.get("interactive_ready"):
+            ready_deadline = time.time() + timeout / 1000.0
+            while time.time() < ready_deadline:
+                try:
+                    gr = _herdr_result(["herdr", "agent", "get", agent_name])
+                    gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+                    if gagent:
+                        agent_info = gagent
+                    if agent_info.get("interactive_ready"):
+                        break
+                except Exception:
+                    pass
+                if time.time() >= ready_deadline:
+                    break
+                time.sleep(2.0)
+
+        # 4. session id: the start response usually does NOT carry it
+        #    (agent_session is null on a pristine TUI and only populates after
+        #    the first prompt). With initial_prompt: send it via
+        #    `herdr agent prompt`, THEN poll `agent get` until
+        #    result.agent.agent_session.value is non-null (bounded deadline).
+        session_id = _session_id_from_agent(agent_info)
+        note = None
+        if initial_prompt:
+            try:
+                _herdr_result(["herdr", "agent", "prompt", agent_name, initial_prompt],
+                              timeout=60.0)
+            except Exception as e:
+                return json.dumps({"status": "error",
+                                   "detail": f"initial prompt delivery failed ({e})",
+                                   "workspace_id": ws_id})
+            poll_deadline = time.time() + timeout / 1000.0
+            while not session_id:
+                try:
+                    gr = _herdr_result(["herdr", "agent", "get", agent_name])
+                    gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+                    session_id = _session_id_from_agent(gagent)
+                except Exception:
+                    pass
+                if session_id or time.time() >= poll_deadline:
+                    break
+                time.sleep(2.0)
+            if not session_id:
+                note = ("no OpenCode session id within the readiness window — the session "
+                        "is created only once the first prompt is processed; re-poll "
+                        f"`herdr agent get {agent_name}` later")
+        elif not session_id:
+            note = ("bare TUI: no OpenCode session exists until the first prompt — send one "
+                    "via `herdr agent prompt <name>` and read agent_session.value from "
+                    f"`herdr agent get {agent_name}`")
+
+        out = {"status": "ok", "agent_name": agent_name, "workspace_id": ws_id,
+               "tab_id": tab_id, "pane_id": pane_id, "session_id": session_id,
+               "agent_id": session_id,
+               "interactive_ready": bool(agent_info.get("interactive_ready")),
+               "agent_status": agent_info.get("agent_status"),
+               "session_pending": session_id is None}
+        if note:
+            out["note"] = note
+        return json.dumps(out)
+    except subprocess.TimeoutExpired:
+        return json.dumps({"status": "error", "detail": "agent start timed out"})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+_PILOT_EVENT_TYPES = [
+    "session.status",
+    "session.execution.succeeded",
+    "session.execution.failed",
+    "session.execution.interrupted",
+]
+
+
+def _resolve_session_id(params: dict) -> tuple[str | None, str | None]:
+    session_id = params.get("session_id") or None
+    if session_id:
+        return session_id, None
+    agent_name = params.get("agent_name") or None
+    if not agent_name:
+        return None, "session_id or agent_name is required"
+    try:
+        out = json.loads(list_sessions())
+    except Exception as e:
+        return None, f"list_sessions failed: {e}"
+    if out.get("status") != "ok":
+        return None, out.get("detail") or "list_sessions failed"
+    sessions = out.get("sessions") or []
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        if s.get("agent") == agent_name or s.get("id") == agent_name:
+            return s.get("id"), None
+    return None, f"session not found for agent_name {agent_name!r}"
+
+
+def pilot_workflow(params: dict | None = None, **kwargs) -> str:
+    params = params or {}
+    workflow_name = params.get("workflow_name") or kwargs.get("workflow_name")
+    if not workflow_name:
+        return json.dumps({"status": "error", "detail": "workflow_name is required"})
+    try:
+        max_wait = float(params.get("max_wait_seconds", 30) or 30)
+        max_wait = max(0.5, min(60.0, max_wait))
+    except Exception:
+        max_wait = 30.0
+    session_id, err = _resolve_session_id(params)
+    if not session_id:
+        return json.dumps({"status": "error", "detail": err or "session not found"})
+    try:
+        sub = json.loads(subscribe_events({"session_id": session_id, "max_wait_seconds": max_wait, "event_types": _PILOT_EVENT_TYPES}))
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"subscribe_events parse failure: {e}"})
+    if sub.get("status") == "error" and not sub.get("events"):
+        return json.dumps({"status": "error", "detail": sub.get("detail") or "subscribe_events failed"})
+    events = sub.get("events") or []
+    terminal = [e for e in events if isinstance(e, dict) and str(e.get("type", "")).startswith("session.execution.")]
+    if terminal or len(events) > 0:
+        return json.dumps({"status": "launched", "session_id": session_id, "events": events, "terminal_events": terminal})
+    delegate = bool(params.get("delegate_on_stuck", kwargs.get("delegate_on_stuck", False)))
+    response = {"status": "stuck", "session_id": session_id, "events": events, "delegated": False}
+    if delegate:
+        try:
+            new_sess = json.loads(delegate_new_session({"workflow_name": workflow_name, "workflow_prompt": f"Run {workflow_name}"}))
+            response["delegated"] = True
+            response["new_session"] = new_sess
+        except Exception as e:
+            response["delegated"] = False
+            response["delegate_error"] = str(e)
+    return json.dumps(response)
+
+
+def _slugify(name: str) -> str:
+    s = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+    s = re.sub(r"^[^a-z]+", "", s)
+    s = (s or "wf")[:32]
+    s = s.lstrip("-") or "wf"
+    if not re.match(r"^[a-z]", s):
+        s = "w" + s
+    return s
+
+
+def delegate_new_session(params: dict | None = None, **kwargs) -> str:
+    params = params or {}
+    workflow_name = params.get("workflow_name") or kwargs.get("workflow_name")
+    if not workflow_name:
+        return json.dumps({"status": "error", "detail": "workflow_name is required"})
+    workflow_prompt = params.get("workflow_prompt") or kwargs.get("workflow_prompt") or f"Run {workflow_name}"
+    workflow_prompt = str(workflow_prompt).lstrip("/")
+    new_agent_name = params.get("new_agent_name") or kwargs.get("new_agent_name")
+    if not new_agent_name:
+        suffix = str(int(time.time() * 1000))[-6:]
+        base = _slugify(workflow_name)[:25]
+        new_agent_name = f"{base}-{suffix}"[:32]
+        if not _AGENT_NAME_RE.match(new_agent_name):
+            new_agent_name = "wf-" + str(int(time.time() * 1000))[-6:]
+    if not _AGENT_NAME_RE.match(new_agent_name):
+        return json.dumps({"status": "error", "detail": "new_agent_name invalid"})
+    # initial_prompt (NOT agent_args --prompt): passing --prompt through
+    # `herdr agent start` breaks herdr's readiness gate (confirmed live
+    # 2026-12-05); launch_session sends it via `herdr agent prompt` once the
+    # TUI is interactive-ready.
+    model = params.get("model") or kwargs.get("model")
+    reasoning_effort = params.get("reasoning_effort") or kwargs.get("reasoning_effort")
+    launch_params = {"agent_name": new_agent_name, "initial_prompt": workflow_prompt}
+    if model:
+        launch_params["model"] = model
+    if reasoning_effort:
+        launch_params["reasoning_effort"] = reasoning_effort
+    try:
+        return launch_session(launch_params)
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
