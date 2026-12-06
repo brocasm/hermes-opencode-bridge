@@ -67,7 +67,7 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 - Optional `event_types` passed as comma-joined `types=` query param.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
-> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For event-driven wake use `watch_session` (background `herdr agent wait` + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
+> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (detached OpenCode SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
 
 ## launch_session
 
@@ -108,23 +108,27 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 
 ## watch_session
 
-`watch_session(agent_name?|session_id?, until?, timeout_ms?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a herdr-launched agent finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
+`watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
 
-1. `launch_session(...)` → `agent_name`
-2. `watch_session({agent_name})` → `{"status":"armed","agent_name","session_id","until","timeout_ms","handle","pid","command"}`
+1. `launch_session(...)` → `{agent_name, session_id}`
+2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","handle","pid","command"}`
 3. Run `command` as a background process with notify-on-complete → the Hermes gateway wakes Hermes when the waiter exits.
 
 ### Parameters
-- `agent_name` (string, optional): herdr agent name from `launch_session`. When only `session_id` is given, it is resolved to the agent name via `herdr agent list` (`agent_session.value` == session id).
-- `until` (array of strings, default `["done", "blocked"]`): statuses to wait for; each becomes a repeat `--until` flag. Valid: `idle | working | blocked | done | unknown`.
+- `session_id` (string, optional; **preferred**): OpenCode session id (`ses_...`). In the default `opencode` mode the waiter watches this session directly — no herdr involved.
+- `agent_name` (string, optional): agent label from `launch_session`. Resolved to a session id via the OpenCode session list (`list_sessions`, agent/id match); herdr `agent list` is only a fallback. Required only for `watch_mode="herdr"`.
+- `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = detached python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
+- `until` (array of strings, default `["done", "blocked"]`): statuses to wait for. Valid: `idle | working | blocked | done | unknown`. In herdr mode each becomes a repeat `--until` flag.
 - `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout.
 
-### Behavior
-Spawns `herdr agent wait <agent> --until <s1> --until <s2> ... --timeout <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. The waiter exits 0 when the agent reaches one of `until`; exits non-zero on timeout/error. There is no cancel tool — the waiter self-terminates.
+### Behavior (default: opencode mode)
+Spawns `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. (By file path, not `-m`, so the armed command works from any cwd.) The waiter (`plugin/watcher.py`) consumes `GET /event` SSE filtered to the session and exits 0 on a terminal event (`session.execution.*`) or when the API fallback check sees the session done (`time.idle` after `time.busy`) / a pending form (blocked). **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. If the SSE stream drops it reconnects after an API check; persistent failure exits non-zero. There is no cancel tool — the waiter self-terminates.
+
+> **Why not herdr?** herdr is only a *launch* workaround (OpenCode #6573 shell-tool freeze with REST-only creation). Watching is an OpenCode-native concern — once OpenCode is patched and launching goes fully REST-native, this watcher keeps working unchanged. `watch_mode="herdr"` remains as an explicit compatibility fallback.
 
 On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pending_forms(session_id)` → `answer_form(...)`, then re-arm `watch_session`. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
 
-> **Syntax pitfall:** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
+> **Syntax pitfall (herdr mode only):** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
 
 ## oneshot_session
 
@@ -148,7 +152,7 @@ New sessions are launched through herdr TUIs, not via the OpenCode REST API alon
 - **Shell tools freezing (subagent hang bug, upstream OpenCode #6573).** Sessions created REST-only (no interactive TUI driving them) can hang: shell tool calls in subagents freeze and the session never completes. Driving the agent through a herdr TUI pane avoids this class of hang — the agent runs as a real interactive terminal process.
 - **Readiness/session-id discovery.** A fresh TUI + `herdr agent prompt` gives a reliable readiness gate (`interactive_ready`) and surfaces the OpenCode session id via `herdr agent get` (`agent_session.value`) only after the first prompt is processed — REST-only creation offers no equivalent signal.
 
-Everything else (listing, forms, events, messages) goes through the OpenCode HTTP API directly; herdr is used only for launch, status (`agent get/list`), wake (`agent wait`), and workspace lifecycle (create/close).
+Everything else (listing, forms, events, messages, **wake**) goes through the OpenCode HTTP API directly: `watch_session`'s default waiter consumes the OpenCode SSE stream (`GET /event`) — herdr is used only for launch, status (`agent get/list`), optional wake fallback (`watch_mode="herdr"`), and workspace lifecycle (create/close). The bridge is designed herdr-agnostic: once upstream #6573 is fixed, `HERMES_LAUNCH_MODE=api` removes herdr from launching too, and nothing else depends on it.
 
 Since issue #4, the launch transport is switchable per deployment: `HERMES_LAUNCH_MODE=api` launches REST-natively (see *Launch mode* under `launch_session` above) — default remains herdr until the upstream hang is fixed.
 

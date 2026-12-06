@@ -1,5 +1,7 @@
 """Tool handlers for hermes-opencode-bridge."""
 import json
+import sys
+from pathlib import Path
 
 import httpx
 
@@ -290,31 +292,71 @@ _WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown")
 _WATCH_DEFAULT_STATUSES = ["done", "blocked"]
 
 
+def _watch_resolve_session_id(agent_name, session_id):
+    """Resolve (session_id, agent_name) for watch_session. OpenCode-first.
+
+    Returns (session_id, agent_name, error_detail). ``session_id`` wins when
+    given (OpenCode-native path). ``agent_name`` alone is resolved through
+    the OpenCode session list first — herdr is only consulted as a fallback
+    when the caller explicitly asks for the herdr waiter (or when no
+    OpenCode session matches the label).
+    """
+    if session_id and not str(session_id).startswith("ses_"):
+        return None, agent_name, (
+            f"{session_id!r} does not look like an OpenCode session id "
+            "(a herdr workspace id like w14 or a pane id is not one); pass a "
+            "ses_... session id or an agent_name instead")
+    if session_id:
+        return session_id, agent_name, None
+    # agent_name only: OpenCode session list first (herdr-agnostic).
+    try:
+        listed = json.loads(list_sessions())
+    except Exception:
+        listed = {}
+    if listed.get("status") == "ok":
+        for s in listed.get("sessions") or []:
+            if isinstance(s, dict) and (s.get("agent") == agent_name or s.get("id") == agent_name):
+                return s.get("id") or session_id, agent_name, None
+    # Last resort: herdr agent list (legacy/manual agents). Only reached when
+    # the OpenCode list does not know the label.
+    try:
+        agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+    except Exception:
+        agents = {}
+    for ag in agents.get("agents") or []:
+        if isinstance(ag, dict) and ag.get("name") == agent_name:
+            return _session_id_from_agent(ag) or session_id, agent_name, None
+    return session_id, agent_name, None
+
+
 def watch_session(params: dict | None = None, **kwargs) -> str:
-    """Arm a wake waiter on a herdr agent (issue #3, Option B — preferred).
+    """Arm a wake waiter on an OpenCode session (default) or herdr agent.
 
-    ``launch_session`` is fire-and-forget: it returns once the agent is
-    interactive-ready and registers no wake hook, so Hermes (the orchestrator)
-    is NOT woken automatically when the agent reaches ``done`` or ``blocked``
-    (pending form/question). Pair ``launch_session`` with this tool:
+    ``launch_session`` is fire-and-forget: it registers no wake hook, so
+    Hermes (the orchestrator) is NOT woken automatically when the agent
+    reaches ``done`` or ``blocked`` (pending form/question). Pair
+    ``launch_session`` with this tool:
 
-    1. ``launch_session(...)`` → ``agent_name``
-    2. ``watch_session({agent_name})`` → ``{agent_name, handle, pid, command}``
+    1. ``launch_session(...)`` → ``{agent_name, session_id}``
+    2. ``watch_session({session_id})`` → ``{handle, pid, command, watch_mode}``
     3. Run ``command`` as a background process with notify-on-complete (the
        Hermes gateway mechanism) → Hermes wakes when the waiter exits.
-    4. On a ``blocked`` wake the agent is usually waiting on an ask-user form:
-       ``list_pending_forms({session_id})`` → ``answer_form(...)``, then re-arm
-       this watch. On a ``done`` wake, read the outcome via ``list_sessions``
-       / the session messages — or use ``oneshot_session`` when the answer is
-       wanted inside a single tool call.
+    4. On a ``blocked`` wake the agent is usually waiting on an ask-user
+       form: ``list_pending_forms({session_id})`` → ``answer_form(...)``,
+       then re-arm this watch. On a ``done`` wake, read the outcome via
+       ``list_sessions`` / the session messages — or use
+       ``oneshot_session`` when the answer is wanted in one tool call.
 
-    The waiter is a plain ``herdr agent wait`` subprocess: exits 0 when the
-    agent reaches one of ``until`` (repeat-flag syntax), exits non-zero on
-    timeout or error. It is detached (``start_new_session=True``,
-    stdio → DEVNULL) so it survives the tool call and never inherits a pipe
-    that could block the Hermes kernel. ``handle`` is an opaque token
-    (``wait-<pid>``) the caller keeps to correlate the wake; there is no
-    cancel tool — the waiter self-terminates on ``until`` match or timeout.
+    OpenCode-native by default and token-free while waiting: a detached
+    ``python <plugin>/tools.py watch`` subprocess (plugin/watcher.py)
+    consumes the OpenCode SSE stream (``GET /event``, filtered to the
+    session) and only
+    falls back to API polling if the stream drops — zero LLM tokens either
+    way; the LLM runs only at the wake. herdr is a *launch* workaround
+    (OpenCode #6573 shell-tool freeze); the watcher does not depend on it.
+    Pass ``watch_mode="herdr"`` for the legacy ``herdr agent wait`` waiter
+    (requires an agent_name; herdr only). There is no cancel tool — the
+    waiter self-terminates on an ``until`` match, timeout, or error.
     """
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -325,37 +367,11 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     if agent_name and not _AGENT_NAME_RE.match(agent_name):
         return json.dumps({"status": "error",
                            "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
-    if session_id:
-        # herdr wait targets the AGENT NAME; map the OpenCode session id to it
-        # via `herdr agent list` (agent_session.value == session id).
-        try:
-            listed = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
-        except Exception as e:
-            return json.dumps({"status": "error",
-                               "detail": f"herdr agent list failed ({e}); "
-                                         "pass agent_name instead of session_id"})
-        agents = listed.get("agents") if isinstance(listed.get("agents"), list) else []
-        matched = None
-        for ag in agents:
-            if not isinstance(ag, dict):
-                continue
-            if _session_id_from_agent(ag) == session_id and ag.get("name"):
-                matched = ag["name"]
-                break
-        if not matched:
-            hint = ""
-            if not session_id.startswith("ses_"):
-                hint = (" (this does not look like an OpenCode session id — a herdr "
-                        "workspace id like w14 or a pane id is not one; pass the agent's "
-                        "agent_name instead, see herdr agent list)")
-            return json.dumps({"status": "error",
-                               "detail": (f"no herdr agent found for session_id {session_id!r}; "
-                                          "pass agent_name or launch_session first" + hint)})
-        if agent_name and agent_name != matched:
-            return json.dumps({"status": "error",
-                               "detail": (f"agent_name {agent_name!r} does not match "
-                                          f"session_id's agent {matched!r}")})
-        agent_name = matched
+
+    watch_mode = str(params.get("watch_mode", kwargs.get("watch_mode", "opencode")) or "opencode").lower()
+    if watch_mode not in ("opencode", "herdr"):
+        return json.dumps({"status": "error",
+                           "detail": "watch_mode must be 'opencode' (default) or 'herdr'"})
 
     until = params.get("until", kwargs.get("until"))
     if until is None:
@@ -379,33 +395,62 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     except Exception:
         timeout_ms = 1800000
 
-    if shutil.which("herdr") is None:
-        return json.dumps({"status": "error", "detail": "herdr not on PATH"})
-    reachable, probe_detail = _herdr_reachable()
-    if not reachable:
-        return json.dumps({"status": "error", "detail": probe_detail})
+    if watch_mode == "herdr":
+        if not agent_name:
+            return json.dumps({"status": "error",
+                               "detail": "watch_mode='herdr' requires agent_name "
+                                         "(herdr wait targets the agent name)"})
+        if shutil.which("herdr") is None:
+            return json.dumps({"status": "error", "detail": "herdr not on PATH"})
+        reachable, probe_detail = _herdr_reachable()
+        if not reachable:
+            return json.dumps({"status": "error", "detail": probe_detail})
+        argv = ["herdr", "agent", "wait", agent_name]
+        for status in until:
+            argv += ["--until", status]
+        argv += ["--timeout", str(timeout_ms)]
+    else:
+        if session_id and not str(session_id).startswith("ses_"):
+            return json.dumps({"status": "error",
+                               "detail": (f"{session_id!r} does not look like an OpenCode "
+                                          "session id (a herdr workspace id like w14 is not "
+                                          "one); pass a ses_... id or an agent_name")})
+        resolved_id, agent_name_out, err = _watch_resolve_session_id(agent_name, session_id)
+        if err:
+            return json.dumps({"status": "error", "detail": err})
+        if not resolved_id:
+            return json.dumps({"status": "error",
+                               "detail": (f"no OpenCode session found for agent_name "
+                                          f"{agent_name!r} (pass session_id, or watch_mode='herdr')")})
+        session_id, agent_name = resolved_id, agent_name_out
+        # Run the waiter by FILE PATH, not `-m tools`: the armed command must
+        # work from any cwd (the gateway runs it outside the plugin dir),
+        # where `tools` is not importable. Executing tools.py directly puts
+        # the plugin dir on sys.path[0] so `import watcher` resolves.
+        argv = [sys.executable, str(Path(__file__).resolve()), "watch",
+                "--session-id", session_id,
+                "--until", ",".join(until),
+                "--timeout-ms", str(timeout_ms)]
 
-    argv = ["herdr", "agent", "wait", agent_name]
-    for status in until:
-        argv += ["--until", status]
-    argv += ["--timeout", str(timeout_ms)]
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True)
     except OSError as e:
-        return json.dumps({"status": "error", "detail": f"failed to arm herdr wait: {e}"})
+        return json.dumps({"status": "error", "detail": f"failed to arm wake waiter: {e}"})
     return json.dumps({
         "status": "armed",
         "agent_name": agent_name,
         "session_id": session_id,
+        "watch_mode": watch_mode,
         "until": until,
         "timeout_ms": timeout_ms,
         "handle": f"wait-{proc.pid}",
         "pid": proc.pid,
         "command": argv,
-        "note": ("background waiter armed; pair with notify-on-complete so the "
-                 "gateway wakes Hermes when it exits (done/blocked or timeout)"),
+        "note": ("background waiter armed (token-free while waiting); pair with "
+                 "notify-on-complete so the gateway wakes Hermes when it exits "
+                 "(done/blocked, timeout, or error)"),
     })
 
 
@@ -1048,3 +1093,23 @@ def delegate_new_session(params: dict | None = None, **kwargs) -> str:
         return launch_session(launch_params)
     except Exception as e:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def _watch_main(argv=None) -> int:
+    """Entry point for the detached OpenCode wake waiter subprocess.
+
+    ``python <plugin>/tools.py watch --session-id <id> --until done,blocked
+    --timeout-ms <ms>`` — armed by watch_session (opencode mode); the
+    waiter itself lives in plugin/watcher.py (SSE + API fallback,
+    token-free). Exits 0 on an ``until`` match, 2 on timeout, 3 on error.
+    Invoked by file path (not ``-m``) so it works from any cwd.
+    """
+    try:
+        from . import watcher as _watcher
+    except ImportError:
+        import watcher as _watcher
+    return _watcher.main(list(argv) if argv is not None else sys.argv[2:])
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "watch":
+    sys.exit(_watch_main())

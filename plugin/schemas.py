@@ -64,7 +64,7 @@ SUBSCRIBE_EVENTS_SCHEMA = {
         "event_types": {"type": "array", "items": {"type": "string"}, "description": "filter event types; passed as comma-joined types query param"},
     },
     "required": ["session_id"],
-    "description": "ONE-SHOT bounded poll of the OpenCode SSE event stream, filtered to a session: collects up to max_events within max_wait_seconds then returns. It does NOT register a wake — nothing re-invokes it between turns. For event-driven wake on done/blocked use watch_session (background herdr agent-wait paired with notify-on-complete, issue #2/#3).",
+    "description": "ONE-SHOT bounded poll of the OpenCode SSE event stream, filtered to a session: collects up to max_events within max_wait_seconds then returns. It does NOT register a wake — nothing re-invokes it between turns. For an event-driven wake on done/blocked use watch_session (detached OpenCode SSE waiter paired with notify-on-complete, issues #2/#3).",
 }
 
 class EventModel(BaseModel):
@@ -91,13 +91,14 @@ LAUNCH_SESSION_SCHEMA = {
 WATCH_SESSION_SCHEMA = {
     "type": "object",
     "properties": {
-        "agent_name": {"type": "string", "description": "herdr agent name (^[a-z][a-z0-9_-]{0,31}$) — from launch_session, or any herdr agent started outside the bridge"},
-        "session_id": {"type": "string", "description": "OpenCode session id (ses_...; resolved to the herdr agent name via herdr agent list when agent_name is omitted)"},
-        "until": {"type": "array", "items": {"type": "string"}, "default": ["done", "blocked"], "description": "Statuses to wait for (idle|working|blocked|done|unknown); each is passed as a repeat --until flag"},
+        "agent_name": {"type": "string", "description": "Agent label (^[a-z][a-z0-9_-]{0,31}$) — from launch_session; resolved to an OpenCode session id via the session list (herdr as fallback). Ignored for routing when session_id is given, except in herdr watch_mode."},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_...) — preferred; watches the session directly via the OpenCode event stream"},
+        "watch_mode": {"type": "string", "default": "opencode", "description": "'opencode' (default): detached python waiter consuming the OpenCode SSE stream (GET /event) filtered to the session + API-poll fallback — token-free, no herdr. 'herdr': legacy `herdr agent wait` waiter (requires agent_name)."},
+        "until": {"type": "array", "items": {"type": "string"}, "default": ["done", "blocked"], "description": "Statuses to wait for (idle|working|blocked|done|unknown); in herdr mode each becomes a repeat --until flag"},
         "timeout_ms": {"type": "integer", "default": 1800000, "description": "Waiter timeout in ms (clamp 1000..86400000); the waiter exits non-zero on timeout"},
     },
     "required": [],
-    "description": "Arm a background herdr agent-wait wake: spawns `herdr agent wait <agent> --until <each> --timeout <ms>` detached and returns {handle, pid, command}. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked — launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
+    "description": "Arm a background wake waiter detached and return {handle, pid, command, watch_mode}. Default (opencode mode): a token-free python waiter on the OpenCode SSE stream — herdr is only a launch workaround and is not needed to watch. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked; launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
 }
 
 ONESHOT_SESSION_SCHEMA = {

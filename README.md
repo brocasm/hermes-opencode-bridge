@@ -34,13 +34,13 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 4. **answer_form** — submit answers to pending forms via `session.form.reply`
 5. **subscribe_events** — one-shot bounded SSE poll (NOT a wake; for wake-on-done/blocked use watch_session)
 6. **launch_session** — spawn herdr workspace + OpenCode agent with optional initial prompt
-7. **watch_session** — arm a background `herdr agent wait` wake (done/blocked) so the gateway wakes Hermes without user intervention (issues #2/#3). On a blocked wake, check `list_pending_forms` and`answer_form`.
+7. **watch_session** — arm a token-free background wake waiter (done/blocked) so the gateway wakes Hermes without user intervention (issues #2/#3). Default `watch_mode=opencode`: detached python waiter on the OpenCode SSE stream (+ API-poll fallback) — herdr-agnostic, token-free while waiting; `watch_mode=herdr` keeps the legacy `herdr agent wait` path. On a blocked wake, check `list_pending_forms` and `answer_form`.
 8. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close workspace (on timeout the workspace stays open for inspection)
 9. **pilot_workflow** / **delegate_new_session** — GSD workflow orchestration
 
 ## Test gates
 
-- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 96 passed, 11 skipped.
+- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 100 passed, 12 skipped.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
