@@ -67,7 +67,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ### Pending Todos
 
-None yet.
+- [2026-12-06] [tooling] Resume HERDR OpenCode session by session ID — [todo file](.planning/todos/pending/2026-12-06-resume-herdr-opencode-session-by-session-id.md) — Needs TBD — define before implementation:.
 
 ### Blockers/Concerns
 
