@@ -4,7 +4,12 @@ import sys
 from pathlib import Path
 import pytest
 
-PLUGIN_DIR = Path.home() / ".hermes" / "plugins" / "hermes-opencode-bridge"
+# Plugin source lives in the repo (plugin/) and is the source of truth; the
+# installed copy under ~/.hermes/plugins is a deployment of it. Import
+# repo-first so tests always exercise the committed code.
+REPO_PLUGIN_DIR = Path(__file__).resolve().parents[1] / "plugin"
+INSTALLED_PLUGIN_DIR = Path.home() / ".hermes" / "plugins" / "hermes-opencode-bridge"
+PLUGIN_DIR = REPO_PLUGIN_DIR if REPO_PLUGIN_DIR.is_dir() else INSTALLED_PLUGIN_DIR
 sys.path.insert(0, str(PLUGIN_DIR))
 
 import tools  # noqa: E402
@@ -441,6 +446,9 @@ def test_watch_session_arms_opencode_waiter_by_default(monkeypatch):
     """Default watch_mode is opencode: detached `python <plugin>/tools.py
     watch` subprocess on the session id — no herdr involved anywhere."""
     captured = _capture_popen(monkeypatch)
+    # IN-05: explicit session_id gets a best-effort existence probe; an
+    # inconclusive probe (transient/unreachable) must fail-open and arm.
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
     out = json.loads(tools.watch_session({"session_id": "ses_abc123"}))
     assert out["status"] == "armed", out
     assert out["watch_mode"] == "opencode"
@@ -527,6 +535,8 @@ def test_watch_session_invalid_until_rejected(monkeypatch):
         out = json.loads(tools.watch_session({"agent_name": "a", "until": bad}))
         assert out["status"] == "error"
     # plain string is coerced to a single-status list (convenience)
+    # IN-05: explicit session_id probe is inconclusive here (no API mock) -> fail-open arm.
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
     out = json.loads(tools.watch_session({"session_id": "ses_x", "until": "done"}))
     assert out["status"] == "armed" and out["until"] == ["done"]
 

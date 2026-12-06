@@ -22,6 +22,7 @@ REST-native and this watcher keeps working unchanged.
 """
 import argparse
 import json
+import re
 import sys
 import time
 
@@ -45,8 +46,22 @@ POLL_INTERVAL_S = 2.0
 SSE_READ_TIMEOUT_S = 10.0
 MAX_CONSECUTIVE_ERRORS = 15
 
+# Defense in depth (WR-01): session_id is interpolated into REST paths.
+# The detached waiter is spawned with a validated id, but reject any
+# path-steering value here too so a direct invocation can't build a bad URL.
+_GENERIC_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_session_id_generic(session_id) -> str | None:
+    if not isinstance(session_id, str) or not _GENERIC_ID_RE.match(session_id):
+        return f"session_id {session_id!r} has invalid format"
+    return None
+
 
 def _session_payload(client, session_id):
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        raise ValueError(bad)
     resp = client.get(f"/session/{session_id}")
     resp.raise_for_status()
     payload = resp.json()
@@ -63,6 +78,9 @@ def _session_done(session):
 
 
 def _has_pending_form(client, session_id):
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return False
     try:
         resp = client.get(f"/session/{session_id}/form")
         resp.raise_for_status()
@@ -106,6 +124,9 @@ def run(session_id, until, timeout_ms):
     """Block until the session matches an `until` state, timeout, or error.
 
     Returns (exit_code, matched_status|None, detail)."""
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return 3, None, bad
     until = list(until or ["done", "blocked"])
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
     types = list(TERMINAL_EVENTS) + ["session.status", "session.updated",
@@ -143,6 +164,9 @@ def run(session_id, until, timeout_ms):
                 matched = _check_api(client, session_id, until)
                 if matched:
                     return 0, matched, "api check after SSE close"
+                # IN-04: clean close with no match — back off before
+                # reconnecting (mirror the error path), clamped to deadline.
+                time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
             except Exception:
                 errors += 1
                 if errors > MAX_CONSECUTIVE_ERRORS:

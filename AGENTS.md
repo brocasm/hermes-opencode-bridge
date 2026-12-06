@@ -117,3 +117,9 @@ Do not make direct repo edits outside a GSD workflow unless the user explicitly 
 > Profile not yet configured. Run `/gsd-profile-user` to generate your developer profile.
 > This section is managed by `generate-claude-profile` -- do not edit manually.
 <!-- GSD:profile-end -->
+
+## Branching & .planning/ convention
+
+- Work happens on the `dev` branch; `.planning/` (GSD artifacts) is versioned only on `dev`.
+- `main` carries shipped code only: `.planning/` is untracked there (removed from the index; `.gitignore` contains `.planning/` on `main`).
+- Do not commit `.planning/config.json` model changes or `.bak` backups without an explicit user decision.

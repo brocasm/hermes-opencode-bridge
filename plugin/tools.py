@@ -1,6 +1,11 @@
 """Tool handlers for hermes-opencode-bridge."""
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -11,6 +16,41 @@ try:
 except ImportError:
     import client as _client
     import config as _config
+
+
+# --- Identifier validation (WR-01) -----------------------------------------
+# session_id/form_id are interpolated into REST paths; reject anything that
+# is not a well-formed id (no `/`, `..`, whitespace, or query/fragment chars)
+# before it can steer a request to an unintended local API endpoint.
+#
+# Public tool boundaries use the STRICT `ses_...` rule (OpenCode session ids).
+# Internal helpers that touch server-returned ids / test fakes (e.g. "sess1")
+# use the GENERIC safe-segment rule: it still blocks path steering (`/`, `..`,
+# whitespace, `?`, `#`) without assuming the `ses_` prefix.
+_SESSION_ID_RE = re.compile(r"^ses_[A-Za-z0-9_-]+$")
+_GENERIC_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _validate_session_id(value) -> str | None:
+    """Return an error detail if `value` is not a well-formed OpenCode session id."""
+    if not isinstance(value, str) or not _SESSION_ID_RE.match(value):
+        return (f"session_id {value!r} has invalid format "
+                "(expected ses_<id>; a herdr workspace/tab/pane id is not one; "
+                "pass a ses_... id or agent_name)")
+    return None
+
+
+def _validate_form_id(value) -> str | None:
+    if not isinstance(value, str) or not _GENERIC_ID_RE.match(value):
+        return f"form_id {value!r} has invalid format"
+    return None
+
+
+def _validate_generic_id(value, name: str = "id") -> str | None:
+    """Generic safe-segment guard for internal ids (no path steering chars)."""
+    if not isinstance(value, str) or not _GENERIC_ID_RE.match(value):
+        return f"{name} {value!r} has invalid format"
+    return None
 
 
 def health_check(params: dict | None = None, **kwargs) -> str:
@@ -82,6 +122,9 @@ def list_pending_forms(params: dict | None = None, **kwargs) -> str:
     session_id = params.get("session_id") or kwargs.get("session_id")
     if not session_id:
         return json.dumps({"status": "error", "detail": "session_id is required"})
+    err = _validate_session_id(session_id)
+    if err:
+        return json.dumps({"status": "error", "detail": err})
     try:
         with _client.build_client() as c:
             resp = c.get(f"/session/{session_id}/form")
@@ -125,6 +168,9 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
     reason = params.get("reason") or kwargs.get("reason") or ""
     if not session_id or not form_id:
         return json.dumps({"status": "error", "detail": "session_id and form_id are required"})
+    err = _validate_session_id(session_id) or _validate_form_id(form_id)
+    if err:
+        return json.dumps({"status": "error", "detail": err})
     if escalate or not answers:
         return json.dumps({
             "status": "escalate",
@@ -152,13 +198,13 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
 
 
 def subscribe_events(params: dict | None = None, **kwargs) -> str:
-    import time
-    import httpx
-
     params = params or {}
     session_id = params.get("session_id") or kwargs.get("session_id")
     if not session_id:
         return json.dumps({"status": "error", "detail": "session_id is required"})
+    err = _validate_session_id(session_id)
+    if err:
+        return json.dumps({"status": "error", "detail": err})
     try:
         max_events = int(params.get("max_events", 20) or 20)
         max_events = max(1, min(100, max_events))
@@ -172,13 +218,20 @@ def subscribe_events(params: dict | None = None, **kwargs) -> str:
     event_types = params.get("event_types") or kwargs.get("event_types")
     query = {}
     if event_types:
+        if not isinstance(event_types, list) or not all(isinstance(t, str) for t in event_types):
+            return json.dumps({"status": "error",
+                               "detail": "event_types must be a list of strings"})
         query["types"] = ",".join(event_types)
 
     events = []
     try:
         with _client.build_client() as c:
+            # Finite read timeout (WR-02): a silent-but-open stream must not
+            # hang past max_wait — the read times out and we return what we
+            # collected (possibly nothing) instead of blocking forever.
             with c.stream("GET", "/event", params=query,
-                          timeout=httpx.Timeout(connect=5.0, read=None, write=None, pool=5.0)) as resp:
+                          timeout=httpx.Timeout(connect=5.0, read=max_wait,
+                                                write=5.0, pool=5.0)) as resp:
                 resp.raise_for_status()
                 deadline = time.time() + max_wait
                 for line in resp.iter_lines():
@@ -208,12 +261,6 @@ def subscribe_events(params: dict | None = None, **kwargs) -> str:
             out["events"] = events
         return json.dumps(out)
 
-
-import os
-import re
-import shutil
-import subprocess
-import time
 
 _AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
@@ -309,10 +356,16 @@ def _watch_resolve_session_id(agent_name, session_id):
     if session_id:
         return session_id, agent_name, None
     # agent_name only: OpenCode session list first (herdr-agnostic).
+    # Lookup failures are surfaced, not swallowed (WR-03): a connectivity/
+    # auth failure must not masquerade as "session not found".
+    lookup_errors = []
     try:
         listed = json.loads(list_sessions())
-    except Exception:
+    except Exception as e:
         listed = {}
+        lookup_errors.append(f"opencode list_sessions failed: {e}")
+    if listed.get("status") == "error":
+        lookup_errors.append(f"opencode list_sessions error: {listed.get('detail')}")
     if listed.get("status") == "ok":
         for s in listed.get("sessions") or []:
             if isinstance(s, dict) and (s.get("agent") == agent_name or s.get("id") == agent_name):
@@ -321,11 +374,16 @@ def _watch_resolve_session_id(agent_name, session_id):
     # the OpenCode list does not know the label.
     try:
         agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
-    except Exception:
+    except Exception as e:
         agents = {}
+        lookup_errors.append(f"herdr agent list failed: {e}")
     for ag in agents.get("agents") or []:
         if isinstance(ag, dict) and ag.get("name") == agent_name:
             return _session_id_from_agent(ag) or session_id, agent_name, None
+    if lookup_errors:
+        return None, agent_name, (
+            f"could not resolve agent_name {agent_name!r} "
+            f"({' ; '.join(lookup_errors)}); pass session_id directly")
     return session_id, agent_name, None
 
 
@@ -410,11 +468,11 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             argv += ["--until", status]
         argv += ["--timeout", str(timeout_ms)]
     else:
-        if session_id and not str(session_id).startswith("ses_"):
-            return json.dumps({"status": "error",
-                               "detail": (f"{session_id!r} does not look like an OpenCode "
-                                          "session id (a herdr workspace id like w14 is not "
-                                          "one); pass a ses_... id or an agent_name")})
+        explicit_session_id = session_id if (session_id and not agent_name) else None
+        if session_id:
+            err = _validate_session_id(session_id)
+            if err:
+                return json.dumps({"status": "error", "detail": err})
         resolved_id, agent_name_out, err = _watch_resolve_session_id(agent_name, session_id)
         if err:
             return json.dumps({"status": "error", "detail": err})
@@ -423,6 +481,15 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                                "detail": (f"no OpenCode session found for agent_name "
                                           f"{agent_name!r} (pass session_id, or watch_mode='herdr')")})
         session_id, agent_name = resolved_id, agent_name_out
+        # IN-05: best-effort existence precheck only for an explicit
+        # user-supplied session_id (not resolved via agent_name lookup).
+        # 404 => clear error, don't arm. Transient/inconclusive => arm anyway
+        # (fail-open); the watcher fails fast on an unknown session.
+        if explicit_session_id:
+            probe = _probe_session_exists(explicit_session_id)
+            if probe == "not_found":
+                return json.dumps({"status": "error",
+                                   "detail": f"session {explicit_session_id!r} not found (not arming watcher)"})
         # Run the waiter by FILE PATH, not `-m tools`: the armed command must
         # work from any cwd (the gateway runs it outside the plugin dir),
         # where `tools` is not importable. Executing tools.py directly puts
@@ -481,7 +548,15 @@ def _api_session_payload(agent_name: str, model: str | None) -> dict:
 
 
 def _get_session(session_id: str) -> dict | None:
-    """GET /session/{id} → session dict (``data`` unwrapped), or None."""
+    """GET /session/{id} → session dict (``data`` unwrapped), or None.
+
+    Uses the GENERIC safe-segment guard (not strict ``ses_``): this is an
+    internal helper that may see server-returned ids and test fakes; the
+    guard still blocks path steering before URL interpolation. Returns None
+    on invalid input (fail-safe, existing contract).
+    """
+    if _validate_generic_id(session_id, "session_id"):
+        return None
     try:
         with _client.build_client() as c:
             resp = c.get(f"/session/{session_id}")
@@ -491,6 +566,38 @@ def _get_session(session_id: str) -> dict | None:
             return sess if isinstance(sess, dict) else None
     except Exception:
         return None
+
+
+def _probe_session_exists(session_id: str) -> str:
+    """Best-effort existence probe for a user-supplied session id.
+
+    Returns one of: ``"exists"``, ``"not_found"``, ``"inconclusive"``.
+    - 404 => not_found (definitive; do not arm a watcher).
+    - any other HTTP error / connectivity / timeout / invalid payload => inconclusive
+      (fail-open so transient issues don't block arming; the watcher itself
+      fails fast on a truly unknown session).
+    Uses the strict public validator before touching the network/URL.
+    """
+    err = _validate_session_id(session_id)
+    if err:
+        # Caller should have validated already; treat as inconclusive to avoid
+        # masking the public validator's message path.
+        return "inconclusive"
+    try:
+        with _client.build_client() as c:
+            resp = c.get(f"/session/{session_id}")
+    except Exception:
+        return "inconclusive"
+    if resp.status_code == 404:
+        return "not_found"
+    if resp.status_code >= 400:
+        return "inconclusive"
+    try:
+        payload = resp.json()
+    except Exception:
+        return "inconclusive"
+    sess = payload.get("data", payload) if isinstance(payload, dict) else payload
+    return "exists" if isinstance(sess, dict) else "inconclusive"
 
 
 def _api_session_status(session: dict | None) -> str:
@@ -951,6 +1058,13 @@ def close_session(params: dict | None = None, **kwargs) -> str:
 
     target_name = agent_name
     if session_id and not target_name:
+        # session_id is matched only against herdr agent metadata (not
+        # interpolated into a URL). Apply the GENERIC safe-segment guard
+        # (rejects /, .., whitespace, ?/#) — not the strict ses_ prefix,
+        # since server-returned/fake ids may use other shapes.
+        err = _validate_generic_id(session_id, "session_id")
+        if err:
+            return json.dumps({"status": "error", "detail": err})
         try:
             agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
         except Exception as e:
@@ -1010,6 +1124,9 @@ _PILOT_EVENT_TYPES = [
 def _resolve_session_id(params: dict) -> tuple[str | None, str | None]:
     session_id = params.get("session_id") or None
     if session_id:
+        err = _validate_session_id(session_id)
+        if err:
+            return None, err
         return session_id, None
     agent_name = params.get("agent_name") or None
     if not agent_name:
@@ -1102,7 +1219,15 @@ def _extract_final_text(messages: list) -> str | None:
 
 
 def _last_assistant_text(session_id: str) -> str | None:
-    """Fetch GET /session/{id}/message and extract the final assistant text."""
+    """Fetch GET /session/{id}/message and extract the final assistant text.
+
+    Uses the GENERIC safe-segment guard (not strict ``ses_``): internal helper
+    fed server-returned ids / test fakes. Raises ValueError on invalid input;
+    oneshot callers already catch Exception.
+    """
+    bad = _validate_generic_id(session_id, "session_id")
+    if bad:
+        raise ValueError(bad)
     with _client.build_client() as c:
         resp = c.get(f"/session/{session_id}/message")
         resp.raise_for_status()

@@ -4,9 +4,10 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 
 ## Layout
 - `plugin.yaml` — manifest (name, version, description)
-- `__init__.py` — `register(ctx)` registering the `health_check` tool
+- `__init__.py` — `register(ctx)` registering 10 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
+- `watcher.py` — detached wake waiter (OpenCode SSE + API fallback)
 - `config.py` — pydantic config models + `resolve_service()` discovery (state file → config file → env port)
 - `client.py` — httpx `Client` (Basic auth `("opencode", password)`)
 
@@ -23,7 +24,16 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
      fallback using `DEFAULT_PORT` (4096).
 
 ## Tools
-- `health_check` — GET `/api/session`, returns `{"status": "ok", "session_count": N}` or `{"status": "error", "detail": ...}`.
+- `health_check` — GET `/api/session`, returns connectivity/session count.
+- `list_sessions` — list OpenCode sessions with agent/outcome metadata.
+- `list_pending_forms` — list pending ask-user forms for a session.
+- `answer_form` — reply to a pending form (or escalate without POSTing).
+- `subscribe_events` — bounded one-shot SSE poll (not a wake waiter).
+- `launch_session` — launch an agent (herdr default; REST-native in api mode).
+- `watch_session` — arm a token-free detached wake waiter (done/blocked).
+- `close_session` — close a finished bridge agent tab (OpenCode session untouched).
+- `oneshot_session` — launch, wait, extract final answer, close tab.
+- `pilot_workflow` — verify a GSD workflow launched / delegate if stuck.
 
 ## Threat note
 - service.json on disk is trusted (local file trust); password is never embedded in the plugin or repo.
@@ -185,7 +195,7 @@ Since issue #4, the launch transport is switchable per deployment: `HERMES_LAUNC
 ### Behavior
 Filters events via `subscribe_events` (types: `session.status`, `session.execution.{succeeded,failed,interrupted}`). Returns JSON: `{status:"launched", session_id, events, terminal_events}` when any events arrive; `{status:"stuck", session_id, events, delegated, new_session?}` when deadline elapses with no events; `{status:"error", detail}` when session not found or subscribe/parse failure.
 
-`delegate_new_session` (internal helper) derives a slugified `new_agent_name` (`^[a-z][a-z0-9_-]{0,31}$`, suffixed with short uniqueness tag) and calls `launch_session` with `agent_args=["--prompt", <plain-text workflow prompt>]` — the workflow name is NEVER interpolated as a slash command.
+`delegate_new_session` (internal helper) derives a slugified `new_agent_name` (`^[a-z][a-z0-9_-]{0,31}$`, suffixed with short uniqueness tag) and calls `launch_session` with `initial_prompt=<plain-text workflow prompt>` (the workflow name is NEVER interpolated as a slash command).
 
 ### Caveats
 - Live opencode launch flag (`--model`, `--reasoning-effort`, `--prompt` passthrough) is NOT fully verified — herdr/opencode launch not yet smoke-tested end-to-end.
