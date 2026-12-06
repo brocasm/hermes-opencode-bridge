@@ -29,6 +29,8 @@ Hermes orchestrates OpenCode sessions and GSD workflows end-to-end without manua
 - [ ] Wake delivery follows the agreed contract: notify-on-complete primary, explicit re-arm instruction, bounded loop watcher across blocked→done
 - [ ] Resume an existing OpenCode session in a herdr tab by session ID (HERDR mode); API-native mode unchanged
 
+- [ ] Prevent throwaway wrapper scripts: one generic dispatcher (`tools.py call <tool> --json ...`) + skill/README guardrail (no per-call scratch scripts; use Hermes tool or generic entrypoint)
+
 ### Out of Scope
 - Rewriting GSD phases or reimplementing GSD — OpenCode/GSD remains execution engine
 - Bypassing OpenCode's permission/consent system

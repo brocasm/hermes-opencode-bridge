@@ -64,6 +64,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 - [2026-12-06] [tooling] Subscribe to OpenCode events with session watcher and wake-up on fire — [todo file](.planning/todos/pending/2026-12-06-opencode-event-subscription-watch-and-wakeup.md) — Needs TBD — define before implementation:.
 - [2026-12-06] [tooling] Resume HERDR OpenCode session by session ID — [todo file](.planning/todos/pending/2026-12-06-resume-herdr-opencode-session-by-session-id.md) — Needs TBD — define before implementation:.
+- [2026-12-06] [tooling] Prevent throwaway wrapper scripts; add generic tool dispatcher — [todo file](.planning/todos/pending/2026-12-06-generic-tool-dispatcher-no-throwaway-wrappers.md) — Needs TBD — define before implementation:.
 
 ### Blockers/Concerns
 
