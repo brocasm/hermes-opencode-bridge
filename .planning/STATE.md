@@ -1,19 +1,16 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 8
-current_phase_name: Real Tests & Smoke
-status: completed
-stopped_at: Phase 8 complete — all phases complete
-last_updated: "2026-12-05T14:31:40.450Z"
-last_activity: 2026-12-05
-last_activity_desc: Phase 8 complete
-state_head: eb191523f93124a3720df4c1bb4fc0d99046b8f5
+milestone: v1.1
+milestone_name: Session Wake & Resume
+status: planning
+last_updated: "2026-12-06T20:28:45.181Z"
+last_activity: 2026-12-06
 progress:
-  total_phases: 8
-  completed_phases: 8
-  total_plans: 8
-  completed_plans: 8
-  percent: 100
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
@@ -27,12 +24,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 
 ## Current Position
 
-Phase: 8 of 8 (Real Tests & Smoke)
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-12-05 — Phase 8 complete
-
-Progress: [██████████] 100%
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-12-06 — Milestone v1.1 started
 
 ## Performance Metrics
 
