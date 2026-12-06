@@ -11,7 +11,7 @@ Launches and pilots OpenCode sessions from Hermes: session listing, ask-user for
 ## Architecture
 
 - **Transport**: HTTP API to OpenCode service (port auto-discovered from `~/.local/state/opencode/service.json`)
-- **Launch**: herdr TUI workspace + agent — a real interactive terminal process, which avoids the OpenCode subagent shell-tool freeze (upstream bug #6573) seen with REST-only session creation, and gives a reliable readiness gate + session-id discovery via `herdr agent get`. Detail: [plugin/README.md](plugin/README.md#why-herdr-for-launching-vs-the-opencode-api-directly). A config switch to fall back to REST-native launch is tracked as a follow-up issue (default stays herdr).
+- **Launch**: herdr TUI workspace + agent (default) — a real interactive terminal process, which avoids the OpenCode subagent shell-tool freeze (upstream bug #6573) seen with REST-only session creation, and gives a reliable readiness gate + session-id discovery via `herdr agent get`. `HERMES_LAUNCH_MODE=api` switches to REST-native launch (no herdr; same JSON contract) — see [plugin/README.md](plugin/README.md#launch-mode-herdr-default-vs-api-issue-4) for the verified api-mode caveats (existing-agent requirement, ignored directory knob).
 - **Pilotage**: REST endpoints (`session.list`, `session.form.*`, `event.subscribe`)
 - **Deployment**: plugin source in repo → installed copy at `~/.hermes/plugins/hermes-opencode-bridge/`
 
@@ -40,7 +40,7 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
 ## Test gates
 
-- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 83 passed, 10 skipped.
+- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 96 passed, 11 skipped.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
@@ -60,7 +60,7 @@ hermes-opencode-bridge/
 │   ├── config.py        # Configuration schema
 │   ├── schemas.py       # Pydantic models for tool args
 │   └── tools.py         # Tool implementations (~528 lines)
-├── tests/               # Offline test suite (83 passed, 10 skipped)
+├── tests/               # Offline test suite (96 passed, 11 skipped)
 ├── .planning/           # GSD planning artifacts (8 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live

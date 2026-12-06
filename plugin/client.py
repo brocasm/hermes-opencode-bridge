@@ -20,10 +20,10 @@ AUTH_USERNAME = "opencode"
 DEFAULT_PORT = _config.DEFAULT_PORT
 
 
-def build_client(port: int | None = None) -> httpx.Client:
+def build_client(port: int | None = None, timeout: float = 10.0) -> httpx.Client:
     svc = _config.resolve_service(env_port=port)
     return httpx.Client(
         base_url=f"http://{svc.host}:{svc.port}/api",
         auth=(AUTH_USERNAME, svc.password),
-        timeout=10.0,
+        timeout=timeout,
     )

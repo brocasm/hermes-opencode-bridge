@@ -88,7 +88,23 @@ Launches a new OpenCode agent via the herdr CLI (TUI mode). Registered as tool `
 - Probe failure → `{"status":"error","detail":"herdr server not reachable (tried: herdr agent list): ..."}` — never an env complaint.
 
 ### Behavior
-herdr 0.9.5 RPC envelope parsing: `workspace create` (a fresh workspace already has 1 tab + 1 pane; optional `--cwd`) → `agent start` on `result.root_pane.pane_id` → (optional) `agent prompt` with `initial_prompt` → poll `agent get` until `result.agent.agent_session.value` is non-null (the session id appears only after the first prompt is processed; the local model may need 60–90s). Returns JSON: `{"status":"ok","agent_name","workspace_id","tab_id","pane_id","session_id","agent_id","interactive_ready","agent_status","session_pending","note"?}` on success; `{"status":"error","detail",...,"workspace_id"?}` on any failure (never crashes; `workspace_id` on failure lets the caller close the orphan workspace). Never logs credentials.
+herdr 0.9.5 RPC envelope parsing: `workspace create` (a fresh workspace already has 1 tab + 1 pane; optional `--cwd`) → `agent start` on `result.root_pane.pane_id` → (optional) `agent prompt` with `initial_prompt` → poll `agent get` until `result.agent.agent_session.value` is non-null (the session id appears only after the first prompt is processed; the local model may need 60–90s). Returns JSON: `{"status":"ok","agent_name","workspace_id","tab_id","pane_id","session_id","agent_id","interactive_ready","agent_status","session_pending","launch_mode","note"?}` on success; `{"status":"error","detail",...,"workspace_id"?}` on any failure (never crashes; `workspace_id` on failure lets the caller close the orphan workspace). Never logs credentials.
+
+### Launch mode: herdr (default) vs api (issue #4)
+
+`HERMES_LAUNCH_MODE` selects how new sessions are launched:
+
+- **`herdr`** (default; unset/invalid → herdr): the TUI flow above. Avoids the OpenCode subagent shell-tool freeze (#6573) and gives a readiness gate + session-id discovery.
+- **`api`**: REST-native launch, no herdr at all — `POST /session {"agent", "model"?}` → `POST /session/{id}/prompt {"text": initial_prompt}`. Same JSON contract (`workspace_id`/`tab_id`/`pane_id` are `null`, `launch_mode: "api"`, `api_agent` names the agent actually used, `interactive_ready: true`). Live smoke: `HERMES_API_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_api_live_smoke -q` (works with herdr off PATH).
+
+Verified-live api-mode facts (2026-12-06) — read before relying on it:
+
+- The session `agent` must be an **existing** OpenCode agent (`HERMES_API_AGENT`, default `build`): an arbitrary label is accepted at creation but the first prompt ends `outcome: failed` with zero tokens. `agent_name` stays a bridge-level label; the response `note` says which agent was used.
+- `directory` in the POST body is **silently ignored** — the session inherits the opencode server cwd. `cwd`, `agent_args` and `reasoning_effort` are likewise ignored in api mode, but each is reported in the response `note` (never silently dropped).
+- `model` accepts `"<provider>/<id>"` (mapped to `{"id", "providerID"}`) or a bare id.
+- Completion signal: `GET /session/{id}` gains `time.idle` after `time.busy` when done (plus `outcome: succeeded`). `oneshot_session` in api mode polls exactly this (+ pending forms for `blocked`).
+
+`oneshot_session` honors the same mode: herdr → `agent wait`; api → poll loop above, no workspace to close (`workspace_closed: false`).
 
 ## watch_session
 
@@ -115,11 +131,11 @@ On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pen
 `oneshot_session(prompt, agent_name?, model?, reasoning_effort?, agent_args?, cwd?, timeout_ms?, keep_workspace?)` — runs a task fire-and-forget end-to-end inside ONE tool call and returns the agent's final answer. Registered as tool `oneshot_session`. Use this when you want the answer now; use `launch_session` + `watch_session` for interactive/long-lived agents.
 
 1. `launch_session({agent_name, initial_prompt: prompt, ...})` (agent_name auto-generated `oneshot-<6 digits>` when omitted; any launch failure is returned verbatim, including `workspace_id` for orphan cleanup).
-2. Blocking `herdr agent wait <agent> --until done --until blocked --timeout <ms>`.
-3. `herdr agent get` → final `agent_status`:
+2. Wait for completion — herdr mode: blocking `herdr agent wait <agent> --until done --until blocked --timeout <ms>`; api mode (`HERMES_LAUNCH_MODE=api`): poll `GET /session/{id}` (+ pending forms).
+3. Final status (`herdr agent get` in herdr mode; poll state in api mode):
    - `done` (or unknown after a successful wait) → answer extracted from `GET /session/{id}/message` (last finished assistant *text* part).
    - `blocked` → `result: null` + `pending_forms` (answer separately via `answer_form`).
-4. `herdr workspace close <workspace_id>` unless `keep_workspace: true`.
+4. `herdr workspace close <workspace_id>` unless `keep_workspace: true` (api mode: no workspace exists).
 
 Returns `{"status":"ok|blocked|timeout|error","result","agent_name","session_id","workspace_id","agent_status","workspace_closed","wait_exit_code","pending_forms"?,...}`. On `timeout` the workspace is **left open** for inspection (`herdr workspace close <id>` to clean up). Never crashes.
 
@@ -134,7 +150,7 @@ New sessions are launched through herdr TUIs, not via the OpenCode REST API alon
 
 Everything else (listing, forms, events, messages) goes through the OpenCode HTTP API directly; herdr is used only for launch, status (`agent get/list`), wake (`agent wait`), and workspace lifecycle (create/close).
 
-> **TODO (follow-up issue #4):** a configuration switch to enable/disable herdr for new sessions (REST-native launch) vs. the herdr default — default stays herdr until the upstream hang is fixed.
+Since issue #4, the launch transport is switchable per deployment: `HERMES_LAUNCH_MODE=api` launches REST-natively (see *Launch mode* under `launch_session` above) — default remains herdr until the upstream hang is fixed.
 
 ## pilot_workflow
 

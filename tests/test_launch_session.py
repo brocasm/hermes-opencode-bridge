@@ -653,6 +653,236 @@ def test_oneshot_live_smoke():
     assert out["workspace_closed"] is True
 
 
+# ---------------------------------------------------------------------------
+# launch mode api (issue #4): REST-native launch, no herdr involvement
+# ---------------------------------------------------------------------------
+
+
+class _FakeResp:
+    def __init__(self, body, status=200):
+        self._body = body
+        self.status_code = status
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import httpx
+            raise httpx.HTTPStatusError(
+                "err", request=httpx.Request("POST", "/"),
+                response=httpx.Response(self.status_code, text="bad"))
+
+    def json(self):
+        return self._body
+
+
+def _fake_api_client(monkeypatch, session_get=None, post_status=200):
+    """Fake OpenCode HTTP client for api-mode tests; records every call.
+
+    session_get: callable() -> dict for GET /session/{id} (oneshot poll),
+    or a fixed dict. Defaults to a finished session (busy+idle).
+    """
+    calls = []
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, path, json=None):
+            calls.append({"method": "POST", "path": path, "json": json})
+            if path == "/session":
+                return _FakeResp({"data": {"id": "ses_api1"}}, status=post_status)
+            return _FakeResp({"data": {}}, status=post_status)
+
+        def get(self, path):
+            calls.append({"method": "GET", "path": path})
+            if session_get is None:
+                body = {"data": {"id": "ses_api1",
+                                 "time": {"created": 100, "busy": 200, "idle": 300}}}
+            elif callable(session_get):
+                body = {"data": session_get()}
+            else:
+                body = {"data": session_get}
+            return _FakeResp(body)
+
+    monkeypatch.setattr(tools._client, "build_client", lambda *a, **kw: FakeClient())
+    return calls
+
+
+def _forbid_herdr(monkeypatch):
+    def boom(argv, **kwargs):
+        raise AssertionError(f"herdr CLI must not be called in api mode: {argv}")
+
+    monkeypatch.setattr(tools.subprocess, "run", boom)
+
+
+def test_api_launch_contract(monkeypatch):
+    """HERMES_LAUNCH_MODE=api → POST /session + /prompt, same JSON contract,
+    zero herdr calls (exercise the full launch, not just the helper)."""
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    calls = _fake_api_client(monkeypatch)
+    out = json.loads(tools.launch_session(
+        {"agent_name": "apiagent", "initial_prompt": "hello task",
+         "model": "omniroute/combo-free-distrib"}))
+    assert out["status"] == "ok", out
+    assert out["launch_mode"] == "api"
+    assert out["session_id"] == "ses_api1" and out["agent_id"] == "ses_api1"
+    assert out["workspace_id"] is None and out["tab_id"] is None and out["pane_id"] is None
+    assert out["session_pending"] is False and out["interactive_ready"] is True
+    posts = [c for c in calls if c["method"] == "POST"]
+    assert posts[0]["path"] == "/session"
+    # agent is the resolved OpenCode agent (default build), NOT the bridge
+    # label "apiagent" (unknown agents fail at first prompt — verified live)
+    assert posts[0]["json"] == {"agent": "build",
+                                "model": {"id": "combo-free-distrib",
+                                          "providerID": "omniroute"}}
+    assert out["api_agent"] == "build" and "api agent 'build'" in out.get("note", "")
+    assert posts[1]["path"] == "/session/ses_api1/prompt"
+    assert posts[1]["json"] == {"text": "hello task"}
+
+
+def test_api_launch_bare_and_model_only(monkeypatch):
+    """No prompt → idle session; bare model id (no provider) maps to id-only."""
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    calls = _fake_api_client(monkeypatch)
+    out = json.loads(tools.launch_session({"agent_name": "a", "model": "gpt-4"}))
+    assert out["status"] == "ok" and out["agent_status"] == "idle", out
+    assert calls[0]["json"] == {"agent": "build", "model": {"id": "gpt-4"}}
+    assert not any(c["path"].endswith("/prompt") for c in calls)
+
+
+def test_api_launch_ignored_params_noted(monkeypatch, tmp_path):
+    """cwd/agent_args/reasoning_effort are ignored in api mode — but noted,
+    never silently dropped (issue #4 contract)."""
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    _fake_api_client(monkeypatch)
+    out = json.loads(tools.launch_session(
+        {"agent_name": "a", "cwd": str(tmp_path),
+         "agent_args": ["--foo"], "reasoning_effort": "high"}))
+    assert out["status"] == "ok", out
+    note = out.get("note", "")
+    assert "cwd ignored" in note
+    assert "agent_args" in note and "reasoning_effort" in note
+
+
+def test_api_launch_http_error(monkeypatch):
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    _fake_api_client(monkeypatch, post_status=500)
+    out = json.loads(tools.launch_session({"agent_name": "a"}))
+    assert out["status"] == "error" and out["launch_mode"] == "api"
+    assert "500" in out["detail"]
+
+
+def test_api_launch_mode_invalid_falls_back_herdr(monkeypatch):
+    """Invalid HERMES_LAUNCH_MODE → herdr default + note (never a crash)."""
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "carrier-pigeon")
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory())
+    out = json.loads(tools.launch_session({"agent_name": "a", "initial_prompt": "go"}))
+    assert out["status"] == "ok" and out["launch_mode"] == "herdr", out
+    assert "HERMES_LAUNCH_MODE" in out.get("note", "")
+
+
+def test_api_oneshot_done_extracts_result(monkeypatch):
+    """Oneshot in api mode: poll session (idle set) → done → answer extracted,
+    no herdr wait/close calls."""
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    polls = {"n": 0}
+
+    def session_get():
+        polls["n"] += 1
+        if polls["n"] < 2:  # first poll: still busy
+            return {"id": "ses_api1", "time": {"created": 100, "busy": 200}}
+        return {"id": "ses_api1", "time": {"created": 100, "busy": 200, "idle": 300}}
+
+    _fake_api_client(monkeypatch, session_get=session_get)
+    monkeypatch.setattr(tools.time, "sleep", lambda s: None)  # no real waiting
+    monkeypatch.setattr(tools, "_last_assistant_text", lambda sid: "api answer")
+    out = json.loads(tools.oneshot_session({"prompt": "q", "agent_name": "osapi1",
+                                            "timeout_ms": 60000}))
+    assert out["status"] == "ok", out
+    assert out["result"] == "api answer"
+    assert out["launch_mode"] == "api" and out["agent_status"] == "done"
+    assert out["workspace_id"] is None and out["workspace_closed"] is False
+
+
+def test_api_oneshot_blocked_returns_pending_forms(monkeypatch):
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    _fake_api_client(monkeypatch, session_get={"id": "ses_api1",
+                                                "time": {"created": 100, "busy": 200}})
+    monkeypatch.setattr(tools.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tools, "_last_assistant_text",
+                        lambda sid: (_ for _ in ()).throw(AssertionError("must not read result on blocked")))
+    monkeypatch.setattr(tools, "list_pending_forms",
+                        lambda p: json.dumps({"status": "ok", "count": 1,
+                                              "forms": [{"id": "f9", "session_id": "ses_api1"}]}))
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "osapi2",
+                                            "timeout_ms": 60000}))
+    assert out["status"] == "blocked", out
+    assert out["result"] is None
+    assert out["pending_forms"] and out["pending_forms"][0]["id"] == "f9"
+
+
+def test_api_oneshot_timeout(monkeypatch):
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    _forbid_herdr(monkeypatch)
+    _fake_api_client(monkeypatch, session_get={"id": "ses_api1",
+                                                "time": {"created": 100, "busy": 200}})
+    monkeypatch.setattr(tools.time, "sleep", lambda s: None)
+    # freeze the clock: deadline never reached by the loop guard itself →
+    # instead bound via a tiny budget and count polls through sleep calls
+    sleeps = {"n": 0}
+    monkeypatch.setattr(tools.time, "sleep", lambda s: sleeps.__setitem__("n", sleeps["n"] + 1))
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "osapi3",
+                                            "timeout_ms": 1000}))
+    assert out["status"] == "timeout", out
+    assert "api mode" in out["detail"]
+    assert out["workspace_closed"] is False
+
+
+def test_herdr_mode_unchanged_by_default(monkeypatch):
+    """Regression: with no HERMES_LAUNCH_MODE, launch is herdr (workspace ws1)."""
+    monkeypatch.delenv("HERMES_LAUNCH_MODE", raising=False)
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory())
+    out = json.loads(tools.launch_session({"agent_name": "a", "initial_prompt": "go"}))
+    assert out["status"] == "ok" and out["launch_mode"] == "herdr"
+    assert out["workspace_id"] == "ws1"
+
+
+def test_api_live_smoke(monkeypatch):
+    """Opt-in: REAL api-mode round-trip (POST /session + /prompt + poll).
+    HERMES_API_SMOKE=1; herdr is never touched (works with herdr off PATH)."""
+    import os
+    if os.environ.get("HERMES_API_SMOKE") != "1":
+        pytest.skip("HERMES_API_SMOKE not set — opt-in live smoke")
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    launched = json.loads(tools.launch_session(
+        {"agent_name": "hermes-api-smoke",
+         "initial_prompt": "Reply with exactly: API-SMOKE-OK",
+         "model": "omniroute/combo-free-distrib"}))
+    assert launched["status"] == "ok" and launched["launch_mode"] == "api", launched
+    assert launched["session_id"] and launched["session_id"].startswith("ses_")
+    assert launched["workspace_id"] is None
+    # poll until the session stops being busy (same signals oneshot api uses)
+    import time as _time
+    deadline = _time.time() + 180
+    while _time.time() < deadline:
+        if tools._api_session_status(tools._get_session(launched["session_id"])) == "done":
+            break
+        result = tools._last_assistant_text(launched["session_id"])
+        if result and "API-SMOKE-OK" in result:
+            break
+        _time.sleep(2.0)
+    result = tools._last_assistant_text(launched["session_id"])
+    assert result and "API-SMOKE-OK" in result
+
+
 def test_watch_live_smoke():
     """Opt-in: arm a real waiter on a throwaway agent, verify `done` wakes it."""
     import os, shutil

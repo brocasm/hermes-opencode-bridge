@@ -24,6 +24,45 @@ STATE_SERVICE_JSON = Path.home() / ".local" / "state" / "opencode" / "service.js
 DEFAULT_PORT = 4096
 _WILDCARD_HOSTS = {"0.0.0.0", "::", "*", ""}
 
+LAUNCH_MODES = ("herdr", "api")
+DEFAULT_API_AGENT = "build"
+
+
+def resolve_api_agent() -> str:
+    """OpenCode agent name for api-mode launches (issue #4).
+
+    POST /session's ``agent`` must be an EXISTING OpenCode agent name
+    (verified live 2026-12-06: an arbitrary label like ``hermes-foo``
+    is accepted at creation but the first prompt ends with
+    ``outcome: failed`` and zero tokens — the server cannot run an
+    unknown agent). ``HERMES_API_AGENT`` overrides; default ``build``.
+    This is independent of the caller's logical ``agent_name`` (a
+    bridge-level label), which api mode cannot honor as an agent name.
+    """
+    raw = (os.environ.get("HERMES_API_AGENT") or "").strip()
+    return raw or DEFAULT_API_AGENT
+
+
+def resolve_launch_mode() -> tuple[str, str | None]:
+    """Resolve the session-launch mode (issue #4).
+
+    ``HERMES_LAUNCH_MODE=api`` selects the REST-native launch (no herdr);
+    anything else — unset, empty, or an invalid value — falls back to
+    ``"herdr"`` (the default: herdr TUI launch avoids the OpenCode
+    subagent shell-tool freeze seen with REST-only creation, upstream
+    bug #6573). Returns ``(mode, note)`` where ``note`` is set only when
+    the env value was present but invalid (so callers can surface it
+    instead of silently ignoring the operator's intent).
+    """
+    raw = os.environ.get("HERMES_LAUNCH_MODE")
+    if raw is None or raw.strip() == "":
+        return "herdr", None
+    mode = raw.strip().lower()
+    if mode in LAUNCH_MODES:
+        return mode, None
+    return "herdr", (f"HERMES_LAUNCH_MODE={raw!r} is not one of {LAUNCH_MODES}; "
+                     "falling back to 'herdr'")
+
 
 class ServiceConfig(BaseModel):
     hostname: str

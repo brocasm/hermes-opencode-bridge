@@ -82,6 +82,38 @@ def test_resolve_no_source_raises(tmp_path, monkeypatch):
                                config_path=tmp_path / "missing2.json")
 
 
+def test_launch_mode_default_herdr(monkeypatch):
+    monkeypatch.delenv("HERMES_LAUNCH_MODE", raising=False)
+    assert config.resolve_launch_mode() == ("herdr", None)
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "")
+    assert config.resolve_launch_mode() == ("herdr", None)
+
+
+def test_launch_mode_api(monkeypatch):
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "api")
+    assert config.resolve_launch_mode() == ("api", None)
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", " API ")
+    assert config.resolve_launch_mode() == ("api", None)
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "herdr")
+    assert config.resolve_launch_mode() == ("herdr", None)
+
+
+def test_resolve_api_agent(monkeypatch):
+    monkeypatch.delenv("HERMES_API_AGENT", raising=False)
+    assert config.resolve_api_agent() == "build"
+    monkeypatch.setenv("HERMES_API_AGENT", "plan")
+    assert config.resolve_api_agent() == "plan"
+    monkeypatch.setenv("HERMES_API_AGENT", "  ")
+    assert config.resolve_api_agent() == "build"
+
+
+def test_launch_mode_invalid_falls_back_with_note(monkeypatch):
+    monkeypatch.setenv("HERMES_LAUNCH_MODE", "banana")
+    mode, note = config.resolve_launch_mode()
+    assert mode == "herdr"
+    assert "banana" in note and "HERMES_LAUNCH_MODE" in note
+
+
 def test_password_never_in_repr():
     secret = "super-secret-pw"
     svc = config.ResolvedService(host="127.0.0.1", port=1, password=secret, source="test")

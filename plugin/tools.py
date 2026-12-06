@@ -5,8 +5,10 @@ import httpx
 
 try:
     from . import client as _client
+    from . import config as _config
 except ImportError:
     import client as _client
+    import config as _config
 
 
 def health_check(params: dict | None = None, **kwargs) -> str:
@@ -407,6 +409,123 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     })
 
 
+def _api_session_payload(agent_name: str, model: str | None) -> dict:
+    """POST /session body for api-mode launch (issue #4).
+
+    Verified live (2026-12-06): ``agent`` and ``model`` are honored;
+    ``directory`` is silently IGNORED (the session lands in the opencode
+    server cwd) — callers must not expect a per-session directory knob.
+    ``model`` accepts ``"<provider>/<id>"`` (the launch_session string
+    form) and maps to ``{"id": ..., "providerID": ...}``; a bare id
+    without provider maps to ``{"id": ...}`` only.
+
+    ``agent`` must be an EXISTING OpenCode agent (config.resolve_api_agent,
+    env ``HERMES_API_AGENT``, default ``build``): an arbitrary label is
+    accepted at creation but the first prompt fails with outcome=failed.
+    ``agent_name`` (the bridge's logical label) is NOT used as the agent.
+    """
+    payload: dict = {"agent": _config.resolve_api_agent()}
+    if model:
+        m = str(model)
+        if "/" in m:
+            provider, _, mid = m.partition("/")
+            payload["model"] = {"id": mid, "providerID": provider}
+        else:
+            payload["model"] = {"id": m}
+    return payload
+
+
+def _get_session(session_id: str) -> dict | None:
+    """GET /session/{id} → session dict (``data`` unwrapped), or None."""
+    try:
+        with _client.build_client() as c:
+            resp = c.get(f"/session/{session_id}")
+            resp.raise_for_status()
+            payload = resp.json()
+            sess = payload.get("data", payload) if isinstance(payload, dict) else payload
+            return sess if isinstance(sess, dict) else None
+    except Exception:
+        return None
+
+
+def _api_session_status(session: dict | None) -> str:
+    """Map an api-mode session payload to done|blocked|working|unknown.
+
+    Done = ``time.idle`` set after ``time.busy`` (verified live 2026-12-06:
+    a session that never ran has neither; a running one has ``busy``
+    without ``idle``; finished adds ``idle``). A pending ask-user form
+    means blocked. ``outcome`` is informational only.
+    """
+    if not isinstance(session, dict):
+        return "unknown"
+    t = session.get("time") if isinstance(session.get("time"), dict) else {}
+    if t.get("idle") and t.get("busy", 0) > t.get("created", 0):
+        return "done"
+    return "working"
+
+
+def _launch_session_api(agent_name: str, model: str | None,
+                        initial_prompt: str | None, note: str | None = None,
+                        timeout_s: float = 30.0) -> str:
+    """REST-native launch (issue #4): POST /session → POST /prompt.
+
+    Same JSON contract as herdr mode (workspace_id/tab_id/pane_id null,
+    ``launch_mode: "api"``, ``interactive_ready: true`` — the session
+    exists immediately, no readiness gate). Verified live 2026-12-06:
+    POST /session ``{"agent": ..., "model": {"id", "providerID"}}`` → 200
+    with session id; POST /session/{id}/prompt ``{"text": ...}`` → 200.
+    Never crashes.
+    """
+    try:
+        timeout_s = max(1.0, min(300.0, float(timeout_s or 30.0)))
+    except Exception:
+        timeout_s = 30.0
+    try:
+        with _client.build_client(timeout=timeout_s) as c:
+            resp = c.post("/session", json=_api_session_payload(agent_name, model))
+            resp.raise_for_status()
+            payload = resp.json()
+            sess = payload.get("data", payload) if isinstance(payload, dict) else payload
+            session_id = sess.get("id") if isinstance(sess, dict) else None
+            if not session_id:
+                return json.dumps({"status": "error",
+                                   "detail": f"session create returned no id: {str(payload)[:200]}",
+                                   "launch_mode": "api"})
+            if initial_prompt:
+                pr = c.post(f"/session/{session_id}/prompt",
+                            json={"text": initial_prompt})
+                pr.raise_for_status()
+            api_agent = _config.resolve_api_agent()
+            out = {"status": "ok", "agent_name": agent_name, "workspace_id": None,
+                   "tab_id": None, "pane_id": None, "session_id": session_id,
+                   "agent_id": session_id, "interactive_ready": True,
+                   "agent_status": "working" if initial_prompt else "idle",
+                   "session_pending": False, "launch_mode": "api",
+                   "api_agent": api_agent}
+            if api_agent != agent_name:
+                suffix = (f"api agent '{api_agent}' used (agent_name is a bridge "
+                          f"label, not an OpenCode agent; override with HERMES_API_AGENT)")
+                note = (note + "; " + suffix) if note else suffix
+            if note:
+                out["note"] = note
+            return json.dumps(out)
+    except httpx.HTTPStatusError as e:
+        detail = ""
+        try:
+            detail = e.response.text[:200]
+        except Exception:
+            detail = str(e)
+        return json.dumps({"status": "error",
+                           "detail": f"api launch failed ({e.response.status_code}): {detail}",
+                           "launch_mode": "api"})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": f"api launch failed: {e}",
+                           "launch_mode": "api"})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}",
+                           "launch_mode": "api"})
+
+
 def launch_session(params: dict | None = None, **kwargs) -> str:
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -442,14 +561,32 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
     except Exception:
         timeout = 30000
 
+    model = params.get("model") or kwargs.get("model")
+    reasoning_effort = params.get("reasoning_effort") or kwargs.get("reasoning_effort")
+
+    # Launch mode (issue #4): "herdr" (default) drives a herdr TUI workspace;
+    # "api" creates the session REST-natively (POST /session + /prompt) with
+    # no herdr involvement. The JSON contract is identical in both modes
+    # (workspace_id/tab_id/pane_id are null in api mode).
+    launch_mode, mode_note = _config.resolve_launch_mode()
+    if launch_mode == "api":
+        if cwd:
+            mode_note = (mode_note + "; " if mode_note else "") + \
+                "cwd ignored in api mode (POST /session has no directory knob; " \
+                "the session inherits the opencode server cwd)"
+        ignored = [name for name, val in (("agent_args", agent_args),
+                                           ("reasoning_effort", reasoning_effort)) if val]
+        if ignored:
+            mode_note = (mode_note + "; " if mode_note else "") + \
+                f"{', '.join(ignored)} ignored in api mode (no TUI agent start)"
+        return _launch_session_api(agent_name, model, initial_prompt,
+                                    note=mode_note, timeout_s=timeout / 1000.0)
+
     if shutil.which("herdr") is None:
         return json.dumps({"status": "error", "detail": "herdr not on PATH"})
     reachable, probe_detail = _herdr_reachable()
     if not reachable:
         return json.dumps({"status": "error", "detail": probe_detail})
-
-    model = params.get("model") or kwargs.get("model")
-    reasoning_effort = params.get("reasoning_effort") or kwargs.get("reasoning_effort")
     explicit = []
     if model:
         explicit += ["--model", str(model)]
@@ -570,9 +707,12 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
                "agent_id": session_id,
                "interactive_ready": bool(agent_info.get("interactive_ready")),
                "agent_status": agent_info.get("agent_status"),
-               "session_pending": session_id is None}
+               "session_pending": session_id is None,
+               "launch_mode": "herdr"}
         if note:
             out["note"] = note
+        elif mode_note:
+            out["note"] = mode_note
         return json.dumps(out)
     except subprocess.TimeoutExpired:
         return json.dumps({"status": "error", "detail": "agent start timed out"})
@@ -723,14 +863,16 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
     2. ``launch_session({agent_name, initial_prompt: prompt, ...})`` — any
        launch failure returns its JSON verbatim (incl. workspace_id so the
        caller can close an orphan).
-    3. Blocking ``herdr agent wait <agent> --until done --until blocked``
-       (repeat-flag syntax; bounded by timeout_ms).
-    4. ``agent get`` → final agent_status; when ``done`` the answer is
-       extracted from the OpenCode session messages
+    3. Wait for completion — herdr mode: blocking ``herdr agent wait
+       --until done --until blocked`` (repeat-flag syntax); api mode
+       (issue #4): poll ``GET /session/{id}`` + pending forms, no waiter.
+    4. Final status (``agent get`` in herdr mode); when ``done`` the answer
+       is extracted from the OpenCode session messages
        (``GET /session/{id}/message``, last finished assistant text).
        When ``blocked`` the answer is null and ``pending_forms`` lists any
        ask-user form awaiting ``answer_form``.
-    5. ``herdr workspace close <id>`` unless ``keep_workspace``.
+    5. ``herdr workspace close <id>`` unless ``keep_workspace`` (api mode:
+       no workspace exists, ``workspace_closed`` stays false).
 
     Returns JSON ``{status: ok|blocked|timeout|error, result, agent_name,
     session_id, workspace_id, agent_status, workspace_closed, ...}``.
@@ -772,9 +914,13 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
         return launched_raw  # verbatim: carries workspace_id for orphan cleanup
     workspace_id = launched.get("workspace_id")
     session_id = launched.get("session_id")
+    launch_mode = launched.get("launch_mode") or "herdr"
 
     out: dict = {"agent_name": agent_name, "session_id": session_id,
-                 "workspace_id": workspace_id, "result": None}
+                 "workspace_id": workspace_id, "result": None,
+                 "launch_mode": launch_mode}
+    if launched.get("note"):
+        out["launch_note"] = launched["note"]
 
     def _close_workspace() -> bool:
         if keep_workspace or not workspace_id:
@@ -785,31 +931,62 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
         except Exception:
             return False
 
-    wait_argv = ["herdr", "agent", "wait", agent_name,
-                 "--until", "done", "--until", "blocked",
-                 "--timeout", str(timeout_ms)]
-    exit_code, wait_status = _oneshot_wait(wait_argv, timeout_ms / 1000.0 + 30.0)
-    out["wait_exit_code"] = exit_code
+    if launch_mode == "api":
+        # No herdr waiter exists in api mode: poll the session until it
+        # stops being busy (time.idle set) or a pending form appears.
+        # Status then flows through the same blocked/done handling below.
+        deadline = time.time() + timeout_ms / 1000.0
+        agent_status = "working"
+        while time.time() < deadline:
+            sess = _get_session(session_id) if session_id else None
+            agent_status = _api_session_status(sess)
+            if agent_status == "done":
+                break
+            if session_id:
+                try:
+                    pend = json.loads(list_pending_forms({"session_id": session_id})).get("forms") or []
+                except Exception:
+                    pend = []
+                if pend:
+                    agent_status = "blocked"
+                    break
+            time.sleep(2.0)
+        else:
+            agent_status = "timeout"
+        out["agent_status"] = agent_status
+        if agent_status == "timeout":
+            out.update({"status": "timeout",
+                        "detail": (f"session {session_id} did not reach done/blocked within "
+                                   f"{timeout_ms} ms (api mode: no workspace to close; "
+                                   "the session stays alive)"),
+                        "workspace_closed": False})
+            return json.dumps(out)
+    else:
+        wait_argv = ["herdr", "agent", "wait", agent_name,
+                     "--until", "done", "--until", "blocked",
+                     "--timeout", str(timeout_ms)]
+        exit_code, wait_status = _oneshot_wait(wait_argv, timeout_ms / 1000.0 + 30.0)
+        out["wait_exit_code"] = exit_code
 
-    if wait_status == "timeout":
-        out.update({"status": "timeout",
-                    "detail": (f"agent {agent_name} did not reach done/blocked within "
-                               f"{timeout_ms} ms; workspace left open for inspection "
-                               f"(close manually with herdr workspace close {workspace_id})"),
-                    "workspace_closed": False})
-        return json.dumps(out)
-    if wait_status.startswith("error"):
-        out.update({"status": "error", "detail": wait_status,
-                    "workspace_closed": _close_workspace()})
-        return json.dumps(out)
+        if wait_status == "timeout":
+            out.update({"status": "timeout",
+                        "detail": (f"agent {agent_name} did not reach done/blocked within "
+                                   f"{timeout_ms} ms; workspace left open for inspection "
+                                   f"(close manually with herdr workspace close {workspace_id})"),
+                        "workspace_closed": False})
+            return json.dumps(out)
+        if wait_status.startswith("error"):
+            out.update({"status": "error", "detail": wait_status,
+                        "workspace_closed": _close_workspace()})
+            return json.dumps(out)
 
-    try:
-        gr = _herdr_result(["herdr", "agent", "get", agent_name], timeout=10.0)
-        gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
-        agent_status = gagent.get("agent_status")
-    except Exception:
-        agent_status = None
-    out["agent_status"] = agent_status
+        try:
+            gr = _herdr_result(["herdr", "agent", "get", agent_name], timeout=10.0)
+            gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+            agent_status = gagent.get("agent_status")
+        except Exception:
+            agent_status = None
+        out["agent_status"] = agent_status
 
     if agent_status == "blocked":
         pending: list = []

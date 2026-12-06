@@ -85,7 +85,7 @@ LAUNCH_SESSION_SCHEMA = {
         "cwd": {"type": "string", "description": "Optional workspace working directory (herdr workspace create --cwd, must exist). Without it the workspace inherits the herdr server cwd."},
     },
     "required": ["agent_name"],
-    "description": "Launch a new OpenCode agent via the herdr CLI (workspace create → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id). Reachability is probed via `herdr agent list` (HERDR_ENV=1 is an optional fast-path; the herdr server is needed, not a herdr pane). Fire-and-forget: pair with watch_session to be woken on done/blocked (issue #3).",
+    "description": "Launch a new OpenCode agent. Mode via HERMES_LAUNCH_MODE (issue #4): 'herdr' (default) = herdr CLI (workspace create → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id; reachability probed via `herdr agent list`, HERDR_ENV=1 optional fast-path). 'api' = REST-native (POST /session + /prompt, no herdr; workspace_id/tab_id/pane_id null, api_agent in response; cwd/agent_args/reasoning_effort ignored but noted). Same JSON contract in both modes (launch_mode field). Fire-and-forget in herdr mode: pair with watch_session to be woken on done/blocked (issue #3).",
 }
 
 WATCH_SESSION_SCHEMA = {
@@ -113,7 +113,7 @@ ONESHOT_SESSION_SCHEMA = {
         "keep_workspace": {"type": "boolean", "default": False, "description": "If true, do not close the herdr workspace after completion (debug/inspect the final pane output)"},
     },
     "required": ["prompt"],
-    "description": "Run a one-shot task end-to-end: launch_session(prompt) → blocking `herdr agent wait --until done --until blocked` → extract the agent's final answer from the OpenCode session messages → close the workspace → return {status: ok|blocked|timeout, result, agent_name, session_id, workspace_id, ...}. Use for fire-and-forget tasks where the answer is wanted in THIS tool call. For interactive/long-lived agents use launch_session + watch_session instead. If the agent blocks on a pending form, status=blocked and pending_forms lists it (answer separately via answer_form).",
+    "description": "Run a one-shot task end-to-end: launch_session(prompt) → wait for done/blocked (herdr: blocking `herdr agent wait --until done --until blocked`; api mode: poll GET /session/{id} + pending forms) → extract the agent's final answer from the OpenCode session messages → close the workspace (herdr mode only) → return {status: ok|blocked|timeout, result, agent_name, session_id, workspace_id, launch_mode, ...}. Use for fire-and-forget tasks where the answer is wanted in THIS tool call. For interactive/long-lived agents use launch_session + watch_session instead. If the agent blocks on a pending form, status=blocked and pending_forms lists it (answer separately via answer_form).",
 }
 
 PILOT_WORKFLOW_SCHEMA = {
