@@ -56,12 +56,13 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 ```
 hermes-opencode-bridge/
 ├── plugin/              # Plugin source (source of truth)
-│   ├── __init__.py      # Tool registration (9 tools)
+│   ├── __init__.py      # Tool registration (10 tools)
 │   ├── client.py        # HTTP client + service discovery
 │   ├── config.py        # Configuration schema
 │   ├── schemas.py       # Pydantic models for tool args
-│   └── tools.py         # Tool implementations (~528 lines)
-├── tests/               # Offline test suite (96 passed, 11 skipped)
+│   ├── tools.py         # Tool implementations (~1493 lines)
+│   └── watcher.py       # Detached wake waiter (SSE + API fallback)
+├── tests/               # Offline test suite (103 passed, 12 skipped)
 ├── .planning/           # GSD planning artifacts (8 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live
