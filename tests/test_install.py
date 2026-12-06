@@ -26,7 +26,7 @@ def test_register_exposes_tool():
             calls.append(kwargs)
 
     mod.register(FakeCtx())
-    assert len(calls) == 9
+    assert len(calls) == 10
     assert calls[0]["name"] == "health_check"
     assert callable(calls[0]["handler"])
     assert calls[1]["name"] == "list_sessions"
@@ -53,5 +53,7 @@ def test_register_exposes_subscribe_events():
     assert callable(calls[4]["handler"])
     assert calls[6]["name"] == "watch_session"
     assert callable(calls[6]["handler"])
-    assert calls[7]["name"] == "oneshot_session"
+    assert calls[7]["name"] == "close_session"
     assert callable(calls[7]["handler"])
+    assert calls[8]["name"] == "oneshot_session"
+    assert callable(calls[8]["handler"])

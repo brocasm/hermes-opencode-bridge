@@ -4,14 +4,14 @@ Python plugin for Hermes Agent that orchestrates OpenCode via HTTP API (no tmux)
 
 ## Overview
 
-Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, one-shot task execution, and GSD workflow piloting. Built as a Hermes plugin with 9 tools exposed via the `hermes_opencode_bridge` toolset.
+Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, one-shot task execution, and GSD workflow piloting. Built as a Hermes plugin with 10 tools exposed via the `hermes_opencode_bridge` toolset.
 
 **Status**: Milestone v1 complete (8/8 phases, 100%) — all requirements verified live 2026-12-05.
 
 ## Architecture
 
 - **Transport**: HTTP API to OpenCode service (port auto-discovered from `~/.local/state/opencode/service.json`)
-- **Launch**: herdr TUI workspace + agent (default) — a real interactive terminal process, which avoids the OpenCode subagent shell-tool freeze (upstream bug #6573) seen with REST-only session creation, and gives a reliable readiness gate + session-id discovery via `herdr agent get`. `HERMES_LAUNCH_MODE=api` switches to REST-native launch (no herdr; same JSON contract) — see [plugin/README.md](plugin/README.md#launch-mode-herdr-default-vs-api-issue-4) for the verified api-mode caveats (existing-agent requirement, ignored directory knob).
+- **Launch**: herdr TUI agent in a named tab of ONE shared bridge workspace `hermes-bridge` (default; tabs closed on completion/`close_session`, idle >24h GC'd, workspace never closed) — a real interactive terminal process, which avoids the OpenCode subagent shell-tool freeze (upstream bug #6573) seen with REST-only session creation, and gives a reliable readiness gate + session-id discovery via `herdr agent get`. `HERMES_LAUNCH_MODE=api` switches to REST-native launch (no herdr; same JSON contract) — see [plugin/README.md](plugin/README.md#launch-mode-herdr-default-vs-api-issue-4) for the verified api-mode caveats (existing-agent requirement, ignored directory knob).
 - **Pilotage**: REST endpoints (`session.list`, `session.form.*`, `event.subscribe`)
 - **Deployment**: plugin source in repo → installed copy at `~/.hermes/plugins/hermes-opencode-bridge/`
 
@@ -26,21 +26,22 @@ hermes plugins enable hermes-opencode-bridge   # tools load on the next session
 
 Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
-## Tools (9)
+## Tools (10)
 
 1. **health_check** — service connectivity + session count
 2. **list_sessions** — enumerate OpenCode sessions with agent/outcome metadata
 3. **list_pending_forms** — detect ask-user forms awaiting response
 4. **answer_form** — submit answers to pending forms via `session.form.reply`
 5. **subscribe_events** — one-shot bounded SSE poll (NOT a wake; for wake-on-done/blocked use watch_session)
-6. **launch_session** — spawn herdr workspace + OpenCode agent with optional initial prompt
+6. **launch_session** — spawn an OpenCode agent in a named tab of the shared `hermes-bridge` herdr workspace (api mode: REST-native) with optional initial prompt
 7. **watch_session** — arm a token-free background wake waiter (done/blocked) so the gateway wakes Hermes without user intervention (issues #2/#3). Default `watch_mode=opencode`: detached python waiter on the OpenCode SSE stream (+ API-poll fallback) — herdr-agnostic, token-free while waiting; `watch_mode=herdr` keeps the legacy `herdr agent wait` path. On a blocked wake, check `list_pending_forms` and `answer_form`.
-8. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close workspace (on timeout the workspace stays open for inspection)
-9. **pilot_workflow** / **delegate_new_session** — GSD workflow orchestration
+8. **close_session** — close a finished agent's tab in the shared bridge workspace (OpenCode session untouched; idle >24h tabs GC'd opportunistically)
+9. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close tab (on timeout the tab stays open for inspection)
+10. **pilot_workflow** — verify a piloted GSD workflow launched (delegate_new_session is an internal helper, not a registered tool) — GSD workflow orchestration
 
 ## Test gates
 
-- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 100 passed, 12 skipped.
+- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 103 passed, 12 skipped.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v

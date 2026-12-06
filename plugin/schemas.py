@@ -82,10 +82,20 @@ LAUNCH_SESSION_SCHEMA = {
         "agent_args": {"type": "array", "items": {"type": "string"}, "description": "Args passed verbatim after `--`"},
         "readiness_timeout": {"type": "integer", "default": 30000, "description": "Readiness timeout in ms (clamp 1000..300000)"},
         "initial_prompt": {"type": "string", "description": "Optional first prompt, sent via `herdr agent prompt` once the TUI is interactive-ready (NEVER through agent start args); the tool then polls agent get for the OpenCode session id. Omit for a bare TUI (no session exists until the first prompt)."},
-        "cwd": {"type": "string", "description": "Optional workspace working directory (herdr workspace create --cwd, must exist). Without it the workspace inherits the herdr server cwd."},
+        "cwd": {"type": "string", "description": "Optional agent working directory (herdr tab create --cwd in herdr mode, must exist). Without it the tab inherits the herdr server cwd."},
     },
     "required": ["agent_name"],
-    "description": "Launch a new OpenCode agent. Mode via HERMES_LAUNCH_MODE (issue #4): 'herdr' (default) = herdr CLI (workspace create → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id; reachability probed via `herdr agent list`, HERDR_ENV=1 optional fast-path). 'api' = REST-native (POST /session + /prompt, no herdr; workspace_id/tab_id/pane_id null, api_agent in response; cwd/agent_args/reasoning_effort ignored but noted). Same JSON contract in both modes (launch_mode field). Fire-and-forget in herdr mode: pair with watch_session to be woken on done/blocked (issue #3).",
+    "description": "Launch a new OpenCode agent. Mode via HERMES_LAUNCH_MODE (issue #4): 'herdr' (default) = herdr CLI — ONE shared bridge workspace (label hermes-bridge, auto-created, never closed) holding one named TAB per agent (tab label == agent_name) → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id; reachability probed via `herdr agent list`, HERDR_ENV=1 optional fast-path. Response carries bridge_workspace:true + tab_id; workspace_id is the SHARED bridge workspace — never close it, close the tab instead (close_session). 'api' = REST-native (POST /session + /prompt, no herdr; workspace_id/tab_id/pane_id null, api_agent in response; cwd/agent_args/reasoning_effort ignored but noted). Same JSON contract in both modes (launch_mode field). Fire-and-forget in herdr mode: pair with watch_session on done/blocked; close finished tabs with close_session (idle tabs >24h are GC'd).",
+}
+
+CLOSE_SESSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "agent_name": {"type": "string", "description": "Agent whose bridge tab to close (tab label == agent_name, ^[a-z][a-z0-9_-]{0,31}$)"},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_...); resolved to the agent via herdr agent list when agent_name is omitted"},
+    },
+    "required": [],
+    "description": "Close a finished agent's herdr TAB in the shared bridge workspace (never the workspace itself). The OpenCode session is not deleted (OpenCode config governs its lifetime). Also GCs bridge tabs idle >24h (HERMES_IDLE_TAB_TTL_MS). Returns {closed, agent_name, session_id, tab_id, gc_closed[]}.",
 }
 
 WATCH_SESSION_SCHEMA = {
@@ -111,10 +121,10 @@ ONESHOT_SESSION_SCHEMA = {
         "agent_args": {"type": "array", "items": {"type": "string"}, "description": "Args passed verbatim after `--`"},
         "cwd": {"type": "string", "description": "Optional workspace working directory (must exist)"},
         "timeout_ms": {"type": "integer", "default": 1800000, "description": "Total budget ms (clamp 1000..86400000): launch readiness + wait for done/blocked. On timeout the workspace is left open for inspection (status=timeout)."},
-        "keep_workspace": {"type": "boolean", "default": False, "description": "If true, do not close the herdr workspace after completion (debug/inspect the final pane output)"},
+        "keep_workspace": {"type": "boolean", "default": False, "description": "If true, do not close the agent's herdr TAB after completion (debug/inspect the final pane output). The shared bridge workspace is never closed either way."},
     },
     "required": ["prompt"],
-    "description": "Run a one-shot task end-to-end: launch_session(prompt) → wait for done/blocked (herdr: blocking `herdr agent wait --until done --until blocked`; api mode: poll GET /session/{id} + pending forms) → extract the agent's final answer from the OpenCode session messages → close the workspace (herdr mode only) → return {status: ok|blocked|timeout, result, agent_name, session_id, workspace_id, launch_mode, ...}. Use for fire-and-forget tasks where the answer is wanted in THIS tool call. For interactive/long-lived agents use launch_session + watch_session instead. If the agent blocks on a pending form, status=blocked and pending_forms lists it (answer separately via answer_form).",
+    "description": "Run a one-shot task end-to-end: launch_session(prompt) → wait for done/blocked (herdr: blocking `herdr agent wait --until done --until blocked`; api mode: poll GET /session/{id} + pending forms) → extract the agent's final answer from the OpenCode session messages → close the agent's TAB in the shared bridge workspace (herdr mode only; workspace_closed alias kept) → return {status: ok|blocked|timeout, result, agent_name, session_id, workspace_id, tab_id, tab_closed, launch_mode, ...}. Use for fire-and-forget tasks where the answer is wanted in THIS tool call. For interactive/long-lived agents use launch_session + watch_session instead. If the agent blocks on a pending form, status=blocked and pending_forms lists it (answer separately via answer_form).",
 }
 
 PILOT_WORKFLOW_SCHEMA = {

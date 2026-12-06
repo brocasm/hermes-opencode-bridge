@@ -80,7 +80,7 @@ Launches a new OpenCode agent via the herdr CLI (TUI mode). Registered as tool `
 - `agent_args` (array of strings, optional): passed verbatim after `--`. Explicit model/effort params are appended before caller args. Do NOT pass `--prompt` here — it breaks herdr's readiness gate (confirmed live 2026-12-05); use `initial_prompt` instead.
 - `readiness_timeout` (integer, ms, default 30000, clamp 1000..300000): mapped to `--timeout`; also bounds the session-id poll window.
 - `initial_prompt` (string, optional): first prompt, delivered via `herdr agent prompt` once the TUI is interactive-ready. The OpenCode session only comes into existence after the first prompt, so the session-id poll runs after delivery. Omit for a bare TUI (returns `session_pending: true` + guidance note).
-- `cwd` (string, optional): workspace working directory (`herdr workspace create --cwd`, must exist). Without it the workspace inherits the herdr server cwd.
+- `cwd` (string, optional): agent working directory (`herdr tab create --cwd`, must exist). Without it the tab inherits the herdr server cwd.
 
 ### Prerequisites
 - `herdr` on PATH (`shutil.which("herdr")`).
@@ -88,7 +88,11 @@ Launches a new OpenCode agent via the herdr CLI (TUI mode). Registered as tool `
 - Probe failure → `{"status":"error","detail":"herdr server not reachable (tried: herdr agent list): ..."}` — never an env complaint.
 
 ### Behavior
-herdr 0.9.5 RPC envelope parsing: `workspace create` (a fresh workspace already has 1 tab + 1 pane; optional `--cwd`) → `agent start` on `result.root_pane.pane_id` → (optional) `agent prompt` with `initial_prompt` → poll `agent get` until `result.agent.agent_session.value` is non-null (the session id appears only after the first prompt is processed; the local model may need 60–90s). Returns JSON: `{"status":"ok","agent_name","workspace_id","tab_id","pane_id","session_id","agent_id","interactive_ready","agent_status","session_pending","launch_mode","note"?}` on success; `{"status":"error","detail",...,"workspace_id"?}` on any failure (never crashes; `workspace_id` on failure lets the caller close the orphan workspace). Never logs credentials.
+herdr 0.9.5 RPC envelope parsing: ensure the **shared bridge workspace** (`hermes-bridge`, auto-created once, never closed — see below) → `tab create --workspace <id> --label <agent_name>` (optional `--cwd`) → `agent start` on `result.root_pane.pane_id` → (optional) `agent prompt` with `initial_prompt` → poll `agent get` until `result.agent.agent_session.value` is non-null (the session id appears only after the first prompt is processed; the local model may need 60–90s). Returns JSON: `{"status":"ok","agent_name","workspace_id","tab_id","pane_id","session_id","agent_id","bridge_workspace":true,"interactive_ready","agent_status","session_pending","launch_mode","note"?}` on success; `{"status":"error","detail",...,"workspace_id","tab_id"?}` on any failure (never crashes; close the orphan **tab** via `close_session` — never the shared workspace). Never logs credentials.
+
+### Bridge workspace topology (herdr mode)
+
+All herdr-launched agents live as **named tabs** (label == `agent_name`) inside ONE shared workspace `hermes-bridge` (`HERMES_BRIDGE_WORKSPACE` overrides the label). The workspace is ensured lazily (file-locked double-check, safe under parallel launches) and **never closed by the bridge** — finishing a task closes only its tab (`close_session`, or `oneshot_session` automatically). Tabs whose agent is `idle`/`done` and whose OpenCode session has not been updated for > 24h (`HERMES_IDLE_TAB_TTL_MS`) are garbage-collected opportunistically at each launch/close — token-free; only the herdr tab is closed, the OpenCode session's lifetime stays governed by OpenCode's own config.
 
 ### Launch mode: herdr (default) vs api (issue #4)
 
@@ -104,7 +108,7 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 - `model` accepts `"<provider>/<id>"` (mapped to `{"id", "providerID"}`) or a bare id.
 - Completion signal: `GET /session/{id}` gains `time.idle` after `time.busy` when done (plus `outcome: succeeded`). `oneshot_session` in api mode polls exactly this (+ pending forms for `blocked`).
 
-`oneshot_session` honors the same mode: herdr → `agent wait`; api → poll loop above, no workspace to close (`workspace_closed: false`).
+`oneshot_session` honors the same mode: herdr → `agent wait`, then closes its tab (`tab_closed`; `workspace_closed` kept as alias); api → poll loop above, no tab to close (`tab_closed: false`).
 
 ## watch_session
 
@@ -130,18 +134,29 @@ On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pen
 
 > **Syntax pitfall (herdr mode only):** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
 
+## close_session
+
+`close_session(agent_name?|session_id?)` — closure of a finished interactive agent: closes its **tab** in the shared `hermes-bridge` workspace (never the workspace itself). Registered as tool `close_session`. The OpenCode session is NOT deleted — its lifetime is governed by OpenCode's own config; this only removes the herdr TUI tab (and the agent process inside it). Also runs the idle-tab GC (>24h, `HERMES_IDLE_TAB_TTL_MS`) opportunistically.
+
+### Parameters
+- `agent_name` (string, optional): tab label == agent_name. 
+- `session_id` (string, optional): resolved to the agent via `herdr agent list` when `agent_name` is omitted.
+
+### Behavior
+`tab list --workspace <bridge>` → find label == agent_name → `tab close <tab_id>`. Returns `{"status":"ok","closed":bool,"agent_name","session_id","tab_id","gc_closed":[...],"note"?}` — `closed: false` when no matching bridge tab exists (already closed / not bridge-launched).
+
 ## oneshot_session
 
 `oneshot_session(prompt, agent_name?, model?, reasoning_effort?, agent_args?, cwd?, timeout_ms?, keep_workspace?)` — runs a task fire-and-forget end-to-end inside ONE tool call and returns the agent's final answer. Registered as tool `oneshot_session`. Use this when you want the answer now; use `launch_session` + `watch_session` for interactive/long-lived agents.
 
-1. `launch_session({agent_name, initial_prompt: prompt, ...})` (agent_name auto-generated `oneshot-<6 digits>` when omitted; any launch failure is returned verbatim, including `workspace_id` for orphan cleanup).
+1. `launch_session({agent_name, initial_prompt: prompt, ...})` (agent_name auto-generated `oneshot-<6 digits>` when omitted; any launch failure is returned verbatim, including `workspace_id`/`tab_id` for orphan cleanup).
 2. Wait for completion — herdr mode: blocking `herdr agent wait <agent> --until done --until blocked --timeout <ms>`; api mode (`HERMES_LAUNCH_MODE=api`): poll `GET /session/{id}` (+ pending forms).
 3. Final status (`herdr agent get` in herdr mode; poll state in api mode):
    - `done` (or unknown after a successful wait) → answer extracted from `GET /session/{id}/message` (last finished assistant *text* part).
    - `blocked` → `result: null` + `pending_forms` (answer separately via `answer_form`).
-4. `herdr workspace close <workspace_id>` unless `keep_workspace: true` (api mode: no workspace exists).
+4. `herdr tab close <tab_id>` (the agent's tab in the shared bridge workspace) unless `keep_workspace: true` (api mode: no tab exists).
 
-Returns `{"status":"ok|blocked|timeout|error","result","agent_name","session_id","workspace_id","agent_status","workspace_closed","wait_exit_code","pending_forms"?,...}`. On `timeout` the workspace is **left open** for inspection (`herdr workspace close <id>` to clean up). Never crashes.
+Returns `{"status":"ok|blocked|timeout|error","result","agent_name","session_id","workspace_id","tab_id","agent_status","tab_closed","workspace_closed","wait_exit_code","pending_forms"?,...}` (`workspace_closed` is a compat alias of `tab_closed`). On `timeout` the tab is **left open** for inspection (`herdr tab close <id>` to clean up). Never crashes.
 
 Live smoke: `HERMES_ONESHOT_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_oneshot_live_smoke -q` (opt-in; needs `herdr` on PATH).
 

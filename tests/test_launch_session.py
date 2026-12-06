@@ -23,15 +23,24 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
                       rc_agent=0, agent_stderr="", start_session=None,
                       get_session=_UNSET, root_pane_missing=False, panes_empty=False,
                       interactive_ready=True, rc_prompt=0, prompt_stderr="",
-                      get_status="done"):
+                      get_status="done", bridge_ws_exists=True):
     """Fake herdr CLI returning 0.9.5 RPC envelopes: {"id":"cli:<cmd>","result":{...},"type":...}.
 
-    Resource ids live inside result.* — never at the top level.
+    Resource ids live inside result.* — never at the top level. Models the
+    bridge topology: one shared workspace (label "hermes-bridge") holding one
+    named tab per agent. ``bridge_ws_exists`` toggles whether the ensure
+    step finds the workspace already created.
     """
     def fake_run(argv, **kwargs):
         step = argv[1] if len(argv) > 1 else ""
         sub = argv[2] if len(argv) > 2 else ""
-        if step == "workspace":
+        if step == "workspace" and sub == "list":
+            workspaces = ([{"workspace_id": ws_id, "label": "hermes-bridge"}]
+                          if bridge_ws_exists else [])
+            return FakeProcess(stdout=json.dumps({"id": "cli:workspace:list",
+                                                  "result": {"workspaces": workspaces},
+                                                  "type": "workspace_list"}), returncode=0)
+        if step == "workspace" and sub == "create":
             result = {
                 "workspace": {"workspace_id": ws_id},
                 "tab": {"tab_id": tab_id},
@@ -40,8 +49,23 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
                 result["root_pane"] = {"pane_id": pane_id}
             return FakeProcess(stdout=json.dumps({"id": "cli:workspace:create", "result": result,
                                                   "type": "workspace_created"}), returncode=0)
+        if step == "tab" and sub == "create":
+            result = {"tab": {"tab_id": tab_id}}
+            if not root_pane_missing:
+                result["root_pane"] = {"pane_id": pane_id}
+            return FakeProcess(stdout=json.dumps({"id": "cli:tab:create", "result": result,
+                                                  "type": "tab_created"}), returncode=0)
+        if step == "tab" and sub == "list":
+            return FakeProcess(stdout=json.dumps({"id": "cli:tab:list",
+                                                  "result": {"tabs": []},
+                                                  "type": "tab_list"}), returncode=0)
+        if step == "tab" and sub == "close":
+            return FakeProcess(stdout=json.dumps({"id": "cli:tab:close",
+                                                  "result": {"type": "ok"},
+                                                  "type": "tab_closed"}),
+                               returncode=0)
         if step == "pane":
-            panes = [] if panes_empty else [{"pane_id": pane_id}]
+            panes = [] if panes_empty else [{"pane_id": pane_id, "tab_id": tab_id}]
             return FakeProcess(stdout=json.dumps({"id": "cli:pane:list",
                                                   "result": {"panes": panes}, "type": "pane_list"}),
                                returncode=0)
@@ -115,8 +139,15 @@ def test_happy_path(monkeypatch):
     assert prompts and prompts[0][3] == "myagent" and prompts[0][4] == "do the thing"
     starts = [a for a in calls if a[1:3] == ["agent", "start"]]
     assert starts and not any("--prompt" in a for a in starts)
-    # regression: the separate `tab create` step is gone (fresh workspace has 1 tab + 1 pane)
-    assert not any(argv[1:3] == ["tab", "create"] for argv in calls)
+    # bridge topology: shared workspace reused, agent gets its own named tab
+    assert out["bridge_workspace"] is True
+    tab_creates = [a for a in calls if a[1:3] == ["tab", "create"]]
+    assert tab_creates, calls
+    assert tab_creates[0][tab_creates[0].index("--label") + 1] == "myagent"
+    assert tab_creates[0][tab_creates[0].index("--workspace") + 1] == "ws1"
+    # regression: the shared bridge workspace is never created per-agent nor closed
+    assert not any(a[1:3] == ["workspace", "create"] for a in calls)
+    assert not any(a[1:3] == ["workspace", "close"] for a in calls)
     # regression: no top-level "cli:*" envelope id may leak back into any CLI call
     assert not any(any(str(a).startswith("cli:") for a in argv[1:]) for argv in calls)
 
@@ -142,7 +173,7 @@ def test_initial_prompt_must_be_string(monkeypatch):
     assert "initial_prompt" in out["detail"]
 
 
-def test_cwd_passed_to_workspace_create(monkeypatch, tmp_path):
+def test_cwd_passed_to_tab_create(monkeypatch, tmp_path):
     calls = []
     def fake_run(argv, **kwargs):
         calls.append(argv)
@@ -150,9 +181,9 @@ def test_cwd_passed_to_workspace_create(monkeypatch, tmp_path):
     monkeypatch.setattr(tools.subprocess, "run", fake_run)
     out = json.loads(tools.launch_session({"agent_name": "a", "cwd": str(tmp_path)}))
     assert out["status"] == "ok"
-    ws_calls = [a for a in calls if a[1] == "workspace"]
-    assert ws_calls and "--cwd" in ws_calls[0]
-    assert ws_calls[0][ws_calls[0].index("--cwd") + 1] == str(tmp_path)
+    tab_calls = [a for a in calls if a[1:3] == ["tab", "create"]]
+    assert tab_calls and "--cwd" in tab_calls[0]
+    assert tab_calls[0][tab_calls[0].index("--cwd") + 1] == str(tmp_path)
 
 
 def test_invalid_cwd_rejected(monkeypatch):
@@ -246,14 +277,21 @@ def test_herdr_server_unreachable(monkeypatch):
 
 
 def test_herdr_env_fast_path_skips_probe(monkeypatch):
-    """HERDR_ENV=1 → probe skipped entirely (fast-path preserved, issue #3)."""
+    """HERDR_ENV=1 → reachability probe subprocess skipped (fast-path, issue #3).
+
+    `_herdr_reachable()` is still *called*, but with HERDR_ENV=1 it must
+    return via the fast-path without running `herdr agent list`. Verified
+    by forbidding `agent list` in the fake CLI while the GC is neutralised
+    (the GC would otherwise legitimately enumerate agents).
+    """
     monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setattr(tools, "_gc_idle_bridge_tabs", lambda *a, **k: [])
     def fake_run(argv, **kwargs):
-        assert argv[1:3] != ["agent", "list"], "probe must be skipped with HERDR_ENV=1"
+        assert argv[1:3] != ["agent", "list"], "probe ran despite HERDR_ENV=1"
         return _fake_run_factory()(argv, **kwargs)
     monkeypatch.setattr(tools.subprocess, "run", fake_run)
     out = json.loads(tools.launch_session({"agent_name": "a", "initial_prompt": "go"}))
-    assert out["status"] == "ok"
+    assert out["status"] == "ok", out
 
 
 def test_nonzero_agent_exit(monkeypatch):
@@ -545,7 +583,92 @@ def test_watch_session_agent_name_unresolved(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# oneshot_session: launch → blocking wait → read answer → close workspace
+# close_session + idle-tab GC: bridge tabs lifecycle (shared workspace)
+# ---------------------------------------------------------------------------
+
+
+def _fake_run_with_tabs(tabs, agents):
+    def fake_run(argv, **kwargs):
+        step = argv[1] if len(argv) > 1 else ""
+        sub = argv[2] if len(argv) > 2 else ""
+        if argv[1:3] == ["workspace", "list"]:
+            return FakeProcess(stdout=json.dumps({
+                "id": "cli:workspace:list",
+                "result": {"workspaces": [{"workspace_id": "wsB", "label": "hermes-bridge"}]},
+                "type": "workspace_list"}), returncode=0)
+        if argv[1:3] == ["tab", "list"]:
+            return FakeProcess(stdout=json.dumps({
+                "id": "cli:tab:list", "result": {"tabs": tabs},
+                "type": "tab_list"}), returncode=0)
+        if argv[1:3] == ["agent", "list"]:
+            return FakeProcess(stdout=json.dumps({
+                "id": "cli:agent:list", "result": {"agents": agents},
+                "type": "agent_list"}), returncode=0)
+        if argv[1:3] == ["tab", "close"]:
+            return FakeProcess(stdout=json.dumps({
+                "id": "cli:tab:close", "result": {"type": "ok"},
+                "type": "tab_closed"}), returncode=0)
+        return _fake_run_factory()(argv, **kwargs)
+    return fake_run
+
+
+def test_close_session_closes_named_tab(monkeypatch):
+    calls = []
+    base = _fake_run_with_tabs(
+        tabs=[{"tab_id": "wsB:t1", "label": "myagent"},
+              {"tab_id": "wsB:t2", "label": "other"}],
+        agents=[{"name": "myagent", "agent_status": "done",
+                 "agent_session": {"value": "ses_x"}}])
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return base(argv, **kwargs)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(tools, "_gc_idle_bridge_tabs", lambda *a, **k: [])
+    out = json.loads(tools.close_session({"agent_name": "myagent"}))
+    assert out["status"] == "ok" and out["closed"] is True, out
+    assert out["tab_id"] == "wsB:t1"
+    closes = [a for a in calls if a[1:3] == ["tab", "close"]]
+    assert closes and closes[0][3] == "wsB:t1"
+    assert not any(a[1:3] == ["workspace", "close"] for a in calls)
+
+
+def test_close_session_no_matching_tab(monkeypatch):
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_with_tabs(
+        tabs=[{"tab_id": "wsB:t1", "label": "someone-else"}], agents=[]))
+    monkeypatch.setattr(tools, "_gc_idle_bridge_tabs", lambda *a, **k: [])
+    out = json.loads(tools.close_session({"agent_name": "ghost"}))
+    assert out["status"] == "ok" and out["closed"] is False, out
+
+
+def test_gc_closes_long_idle_tab_keeps_working(monkeypatch):
+    import time as _time
+    now_ms = int(_time.time() * 1000)
+    old = now_ms - 25 * 60 * 60 * 1000   # > 24h since last update
+    recent = now_ms - 60 * 1000
+    tabs = [{"tab_id": "wsB:t1", "label": "stale-agent"},
+            {"tab_id": "wsB:t2", "label": "busy-agent"},
+            {"tab_id": "wsB:t3", "label": "fresh-agent"}]
+    agents = [
+        {"name": "stale-agent", "agent_status": "idle",
+         "agent_session": {"value": "ses_stale"}},
+        {"name": "busy-agent", "agent_status": "working",
+         "agent_session": {"value": "ses_busy"}},
+        {"name": "fresh-agent", "agent_status": "done",
+         "agent_session": {"value": "ses_fresh"}},
+    ]
+    sessions = {
+        "ses_stale": {"id": "ses_stale", "time": {"created": old - 1000, "updated": old, "busy": old - 500, "idle": old}},
+        "ses_busy": {"id": "ses_busy", "time": {"created": old, "updated": recent, "busy": recent}},
+        "ses_fresh": {"id": "ses_fresh", "time": {"created": recent - 1000, "updated": recent, "busy": recent - 500, "idle": recent}},
+    }
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_with_tabs(tabs, agents))
+    monkeypatch.setattr(tools, "_get_session", lambda sid: sessions.get(sid))
+    closed = tools._gc_idle_bridge_tabs()
+    assert closed == ["wsB:t1"], closed
+
+
+# ---------------------------------------------------------------------------
+# oneshot_session: launch → blocking wait → read answer → close tab
 # ---------------------------------------------------------------------------
 
 
@@ -588,12 +711,14 @@ def test_oneshot_ok_extracts_result_and_closes(monkeypatch):
     assert out["result"] == "the answer is 42"
     assert out["agent_name"] == "os1" and out["session_id"] == "sess1"
     assert out["workspace_id"] == "ws1" and out["agent_status"] == "done"
-    assert out["workspace_closed"] is True
+    assert out["tab_closed"] is True and out["workspace_closed"] is True  # alias kept
     waits = [a for a in calls if a[1:3] == ["agent", "wait"]]
     assert waits and waits[0][:4] == ["herdr", "agent", "wait", "os1"]
     assert waits[0][4:8] == ["--until", "done", "--until", "blocked"]  # repeat-flag syntax
-    closes = [a for a in calls if a[1:3] == ["workspace", "close"]]
-    assert closes and closes[0][3] == "ws1"
+    closes = [a for a in calls if a[1:3] == ["tab", "close"]]
+    assert closes and closes[0][3] == "tab1"
+    # regression: the shared bridge workspace is NEVER closed
+    assert not any(a[1:3] == ["workspace", "close"] for a in calls)
 
 
 def test_oneshot_blocked_returns_pending_forms(monkeypatch):
@@ -607,7 +732,7 @@ def test_oneshot_blocked_returns_pending_forms(monkeypatch):
     assert out["status"] == "blocked", out
     assert out["result"] is None
     assert out["pending_forms"] and out["pending_forms"][0]["id"] == "f1"
-    assert out["workspace_closed"] is True
+    assert out["tab_closed"] is True and out["workspace_closed"] is True
 
 
 def test_oneshot_timeout_leaves_workspace(monkeypatch):
@@ -623,8 +748,9 @@ def test_oneshot_timeout_leaves_workspace(monkeypatch):
     out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os3",
                                             "timeout_ms": 1000}))
     assert out["status"] == "timeout", out
-    assert out["workspace_closed"] is False
+    assert out["tab_closed"] is False and out["workspace_closed"] is False
     assert "inspect" in out["detail"] or "left open" in out["detail"]
+    assert not any(a[1:3] == ["tab", "close"] for a in calls)
     assert not any(a[1:3] == ["workspace", "close"] for a in calls)
 
 
@@ -639,7 +765,8 @@ def test_oneshot_keep_workspace(monkeypatch):
     monkeypatch.setattr(tools, "_last_assistant_text", lambda sid: "r")
     out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os4",
                                             "keep_workspace": True}))
-    assert out["status"] == "ok" and out["workspace_closed"] is False
+    assert out["status"] == "ok" and out["tab_closed"] is False and out["workspace_closed"] is False
+    assert not any(a[1:3] == ["tab", "close"] for a in calls)
     assert not any(a[1:3] == ["workspace", "close"] for a in calls)
 
 
@@ -667,7 +794,7 @@ def test_oneshot_launch_failure_passthrough(monkeypatch):
     assert out.get("workspace_id") == "ws1"  # orphan cleanup hint preserved verbatim
 
 
-def test_oneshot_wait_error_closes_workspace(monkeypatch):
+def test_oneshot_wait_error_closes_tab(monkeypatch):
     def fake_run(argv, **kwargs):
         if argv[1:3] == ["agent", "wait"]:
             return FakeProcess(stderr="socket died", returncode=3)
@@ -677,7 +804,7 @@ def test_oneshot_wait_error_closes_workspace(monkeypatch):
     out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os6"}))
     assert out["status"] == "error", out
     assert "exit 3" in out["detail"] and "socket died" in out["detail"]
-    assert out["workspace_closed"] is True
+    assert out["tab_closed"] is True and out["workspace_closed"] is True
 
 
 def test_oneshot_live_smoke():

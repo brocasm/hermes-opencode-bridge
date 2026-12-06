@@ -27,6 +27,27 @@ _WILDCARD_HOSTS = {"0.0.0.0", "::", "*", ""}
 LAUNCH_MODES = ("herdr", "api")
 DEFAULT_API_AGENT = "build"
 
+# herdr launch topology: ONE shared bridge workspace (label below) holding
+# one tab per launched agent (tab label == agent_name). The workspace is
+# never closed by the bridge; finished tasks close their tab. Tabs whose
+# agent has been idle/done longer than the TTL are garbage-collected (the
+# OpenCode session itself is governed by OpenCode's own config).
+BRIDGE_WORKSPACE_LABEL = "hermes-bridge"
+IDLE_TAB_TTL_MS = 24 * 60 * 60 * 1000
+
+
+def resolve_bridge_workspace_label() -> str:
+    raw = (os.environ.get("HERMES_BRIDGE_WORKSPACE") or "").strip()
+    return raw or BRIDGE_WORKSPACE_LABEL
+
+
+def resolve_idle_tab_ttl_ms() -> int:
+    raw = (os.environ.get("HERMES_IDLE_TAB_TTL_MS") or "").strip()
+    try:
+        return int(raw) if raw else IDLE_TAB_TTL_MS
+    except ValueError:
+        return IDLE_TAB_TTL_MS
+
 
 def resolve_api_agent() -> str:
     """OpenCode agent name for api-mode launches (issue #4).

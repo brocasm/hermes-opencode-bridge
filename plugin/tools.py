@@ -571,6 +571,154 @@ def _launch_session_api(agent_name: str, model: str | None,
                            "launch_mode": "api"})
 
 
+# ---------------------------------------------------------------------------
+# Bridge workspace topology (herdr mode): ONE shared workspace holds every
+# launched agent as a named tab; the workspace itself is never closed.
+# ---------------------------------------------------------------------------
+
+
+def _bridge_workspace_id() -> str | None:
+    """Id of the shared bridge workspace (exact label match), or None."""
+    try:
+        listed = _herdr_result(["herdr", "workspace", "list"], timeout=10.0)
+    except Exception:
+        return None
+    label = _config.resolve_bridge_workspace_label()
+    for ws in listed.get("workspaces") or []:
+        if isinstance(ws, dict) and ws.get("label") == label:
+            return ws.get("workspace_id")
+    return None
+
+
+def _ensure_bridge_workspace() -> str | None:
+    """Return the shared bridge workspace id, creating it on first use.
+
+    Serialised with a short file lock so two parallel launches cannot both
+    create it; after taking the lock we re-read the list (double-checked)
+    and only create when still absent.
+    """
+    import fcntl
+
+    ws_id = _bridge_workspace_id()
+    if ws_id:
+        return ws_id
+    label = _config.resolve_bridge_workspace_label()
+    lock_path = Path.home() / ".local" / "state" / "hermes-opencode-bridge.lock"
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_fd = open(lock_path, "a+")
+    except OSError:
+        lock_fd = None
+    try:
+        if lock_fd is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        ws_id = _bridge_workspace_id()  # re-check under the lock
+        if ws_id:
+            return ws_id
+        result = _herdr_result(
+            ["herdr", "workspace", "create", "--label", label, "--no-focus"],
+            timeout=30.0)
+        ws = result.get("workspace") if isinstance(result.get("workspace"), dict) else {}
+        return ws.get("workspace_id")
+    finally:
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                lock_fd.close()
+            except Exception:
+                pass
+
+
+def _create_bridge_tab(ws_id: str, agent_name: str, cwd: str | None) -> dict:
+    """Create the agent's tab (label == agent_name) in the bridge workspace.
+
+    Returns {tab_id, pane_id}. ``tab create`` returns result.tab and
+    result.root_pane (same envelope shape as workspace create).
+    """
+    argv = ["herdr", "tab", "create", "--workspace", ws_id,
+            "--label", agent_name, "--no-focus"]
+    if cwd:
+        argv += ["--cwd", cwd]
+    result = _herdr_result(argv, timeout=30.0)
+    tab = result.get("tab") if isinstance(result.get("tab"), dict) else {}
+    root_pane = result.get("root_pane") if isinstance(result.get("root_pane"), dict) else {}
+    pane_id = root_pane.get("pane_id")
+    if not pane_id:
+        pr = _herdr_result(["herdr", "pane", "list", "--workspace", ws_id], timeout=10.0)
+        for p in pr.get("panes") or []:
+            if isinstance(p, dict) and p.get("tab_id") == tab.get("tab_id"):
+                pane_id = p.get("pane_id")
+                break
+    return {"tab_id": tab.get("tab_id"), "pane_id": pane_id}
+
+
+def _close_tab(tab_id: str) -> bool:
+    if not tab_id:
+        return False
+    try:
+        _herdr_result(["herdr", "tab", "close", tab_id], timeout=15.0)
+        return True
+    except Exception:
+        return False
+
+
+def _gc_idle_bridge_tabs(ttl_ms: int | None = None) -> list[str]:
+    """Close bridge tabs idle longer than the TTL. Token-free (no LLM).
+
+    A tab is collectable when its label matches a known agent-name pattern,
+    its herdr agent status is idle/done, and its OpenCode session has not
+    been updated for > TTL (API ``time.updated``; the session itself stays
+    governed by OpenCode config — only the herdr tab is closed). Tabs with
+    unknown activity are left alone (fail-safe). Returns closed tab ids.
+    """
+    if ttl_ms is None:
+        ttl_ms = _config.resolve_idle_tab_ttl_ms()
+    ws_id = _bridge_workspace_id()
+    if not ws_id:
+        return []
+    try:
+        tabs = _herdr_result(["herdr", "tab", "list", "--workspace", ws_id], timeout=10.0)
+    except Exception:
+        return []
+    try:
+        agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+    except Exception:
+        agents = {}
+    by_name = {}
+    for ag in agents.get("agents") or []:
+        if isinstance(ag, dict) and ag.get("name"):
+            by_name[ag["name"]] = ag
+    closed = []
+    now_ms = time.time() * 1000.0
+    for tab in tabs.get("tabs") or []:
+        if not isinstance(tab, dict):
+            continue
+        label = tab.get("label")
+        if not label or not _AGENT_NAME_RE.match(str(label)):
+            continue  # not a bridge tab
+        ag = by_name.get(label)
+        if isinstance(ag, dict) and ag.get("agent_status") not in ("idle", "done", None):
+            continue  # still working/blocked/unknown → keep
+        if isinstance(ag, dict):
+            sid = _session_id_from_agent(ag)
+        else:
+            sid = None
+        if not sid:
+            continue  # no session to judge activity by → keep (fail-safe)
+        sess = _get_session(sid)
+        if not isinstance(sess, dict):
+            continue
+        t = sess.get("time") if isinstance(sess.get("time"), dict) else {}
+        updated = t.get("updated") or t.get("idle") or t.get("created") or 0
+        try:
+            updated = float(updated)
+        except Exception:
+            continue
+        if now_ms - updated > ttl_ms and _close_tab(tab.get("tab_id")):
+            closed.append(tab.get("tab_id"))
+    return closed
+
+
 def launch_session(params: dict | None = None, **kwargs) -> str:
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -638,41 +786,43 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
     if reasoning_effort:
         explicit += ["--reasoning-effort", str(reasoning_effort)]
 
+    # Opportunistic GC of long-idle bridge tabs (token-free, best-effort):
+    # runs before provisioning so stale tabs do not accumulate.
     try:
-        # 1. workspace create — a fresh workspace already has 1 tab + 1 pane,
-        #    so no separate `tab create` step is needed. Ids come from
-        #    result.workspace.workspace_id / result.tab.tab_id / result.root_pane.pane_id.
+        _gc_idle_bridge_tabs()
+    except Exception:
+        pass
+
+    try:
+        # 1. Bridge workspace (shared, never closed) + one named tab per
+        #    agent. The workspace is auto-created on first use; every launch
+        #    reuses it. `tab create` returns result.tab / result.root_pane.
         try:
-            ws_argv = ["herdr", "workspace", "create", "--label", f"hermes-{agent_name}", "--no-focus"]
-            if cwd:
-                ws_argv += ["--cwd", cwd]
-            result = _herdr_result(ws_argv)
+            ws_id = _ensure_bridge_workspace()
         except subprocess.TimeoutExpired:
-            return json.dumps({"status": "error", "detail": "workspace create timed out"})
-        except json.JSONDecodeError:
-            return json.dumps({"status": "error", "detail": "workspace create returned non-JSON output"})
-        except RuntimeError as e:
-            return json.dumps({"status": "error", "detail": f"workspace create failed ({e})"})
-        workspace = result.get("workspace") if isinstance(result.get("workspace"), dict) else {}
-        tab = result.get("tab") if isinstance(result.get("tab"), dict) else {}
-        root_pane = result.get("root_pane") if isinstance(result.get("root_pane"), dict) else {}
-        ws_id = workspace.get("workspace_id")
-        tab_id = tab.get("tab_id")
-        pane_id = root_pane.get("pane_id")
+            return json.dumps({"status": "error", "detail": "bridge workspace create timed out"})
+        except Exception as e:
+            return json.dumps({"status": "error", "detail": f"bridge workspace ensure failed ({e})"})
         if not ws_id:
             return json.dumps({"status": "error",
-                               "detail": "workspace create envelope missing result.workspace.workspace_id"})
+                               "detail": "bridge workspace ensure returned no workspace_id"})
+        try:
+            created = _create_bridge_tab(ws_id, agent_name, cwd)
+        except subprocess.TimeoutExpired:
+            return json.dumps({"status": "error", "detail": "bridge tab create timed out",
+                               "workspace_id": ws_id})
+        except json.JSONDecodeError:
+            return json.dumps({"status": "error", "detail": "bridge tab create returned non-JSON output",
+                               "workspace_id": ws_id})
+        except RuntimeError as e:
+            return json.dumps({"status": "error", "detail": f"bridge tab create failed ({e})",
+                               "workspace_id": ws_id})
+        tab_id = created.get("tab_id")
+        pane_id = created.get("pane_id")
         if not pane_id:
-            # fallback: pane list → result.panes[0].pane_id
-            try:
-                pr = _herdr_result(["herdr", "pane", "list", "--workspace", ws_id])
-                panes = pr.get("panes")
-                if isinstance(panes, list) and panes and isinstance(panes[0], dict):
-                    pane_id = panes[0].get("pane_id")
-            except Exception:
-                pane_id = None
-        if not pane_id:
-            return json.dumps({"status": "error", "detail": "no pane available", "workspace_id": ws_id})
+            return json.dumps({"status": "error", "detail": "no pane available",
+                               "workspace_id": ws_id, "tab_id": tab_id,
+                               "bridge_workspace": True})
 
         # 2. agent start on the root pane → result.agent.{name, pane_id, interactive_ready, ...}
         agent_argv = ["herdr", "agent", "start", agent_name, "--kind", "opencode", "--pane", pane_id,
@@ -681,10 +831,13 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
             r = subprocess.run(agent_argv, capture_output=True, text=True,
                                 timeout=timeout / 1000.0 + 10)
         except subprocess.TimeoutExpired:
-            return json.dumps({"status": "error", "detail": "agent start timed out", "workspace_id": ws_id})
+            return json.dumps({"status": "error", "detail": "agent start timed out",
+                               "workspace_id": ws_id, "tab_id": tab_id,
+                               "bridge_workspace": True})
         if r.returncode != 0:
-            return json.dumps({"status": "error", "detail": f"agent start failed (exit {r.returncode}): {r.stderr.strip()}",
-                               "exit_code": r.returncode, "stderr": r.stderr, "workspace_id": ws_id})
+            return json.dumps({"status": "error", "detail": f"agent start failed (exit {r.returncode}): {(r.stderr or '').strip()[:200]}",
+                               "exit_code": r.returncode, "workspace_id": ws_id,
+                               "tab_id": tab_id, "bridge_workspace": True})
         agent_info: dict = {}
         try:
             agent_result = _envelope_result(r.stdout) if r.stdout.strip() else {}
@@ -726,7 +879,8 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
             except Exception as e:
                 return json.dumps({"status": "error",
                                    "detail": f"initial prompt delivery failed ({e})",
-                                   "workspace_id": ws_id})
+                                   "workspace_id": ws_id, "tab_id": tab_id,
+                                   "bridge_workspace": True})
             poll_deadline = time.time() + timeout / 1000.0
             while not session_id:
                 try:
@@ -750,6 +904,7 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         out = {"status": "ok", "agent_name": agent_name, "workspace_id": ws_id,
                "tab_id": tab_id, "pane_id": pane_id, "session_id": session_id,
                "agent_id": session_id,
+               "bridge_workspace": True,
                "interactive_ready": bool(agent_info.get("interactive_ready")),
                "agent_status": agent_info.get("agent_status"),
                "session_pending": session_id is None,
@@ -763,6 +918,85 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": "agent start timed out"})
     except Exception as e:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def close_session(params: dict | None = None, **kwargs) -> str:
+    """Close a bridge agent's herdr tab (finished interactive sessions).
+
+    ``launch_session`` in herdr mode runs each agent in a named tab of the
+    shared ``hermes-bridge`` workspace; when the task is done, close that
+    tab to keep the workspace tidy. The OpenCode session itself is NOT
+    deleted — its lifetime is governed by OpenCode's own config; this only
+    removes the herdr TUI tab (and the running agent process inside it).
+    The shared bridge workspace is NEVER closed by this tool.
+
+    Accepts ``agent_name`` (tab label == agent name) and/or ``session_id``
+    (mapped to the agent via ``herdr agent list``). Also runs the idle-tab
+    GC (> TTL, default 24h) opportunistically. Returns
+    ``{status: ok|error, closed, agent_name?, session_id?, tab_id?,
+    gc_closed: [...]}`` — ``closed: false`` when no matching bridge tab was
+    found (already closed / never launched via the bridge).
+    """
+    params = params or {}
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not agent_name and not session_id:
+        return json.dumps({"status": "error",
+                           "detail": "agent_name or session_id is required"})
+    if agent_name and not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error",
+                           "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+    if shutil.which("herdr") is None:
+        return json.dumps({"status": "error", "detail": "herdr not on PATH"})
+
+    target_name = agent_name
+    if session_id and not target_name:
+        try:
+            agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+        except Exception as e:
+            return json.dumps({"status": "error",
+                               "detail": f"herdr agent list failed ({e}); "
+                                         "pass agent_name instead of session_id"})
+        for ag in agents.get("agents") or []:
+            if isinstance(ag, dict) and _session_id_from_agent(ag) == session_id and ag.get("name"):
+                target_name = ag["name"]
+                break
+        if not target_name:
+            return json.dumps({"status": "error",
+                               "detail": (f"no herdr agent found for session_id {session_id!r}; "
+                                          "pass agent_name or check `herdr agent list`")})
+
+    ws_id = _bridge_workspace_id()
+    closed = False
+    tab_id = None
+    if ws_id:
+        try:
+            tabs = _herdr_result(["herdr", "tab", "list", "--workspace", ws_id], timeout=10.0)
+        except Exception:
+            tabs = {}
+        for tab in tabs.get("tabs") or []:
+            if isinstance(tab, dict) and tab.get("label") == target_name:
+                tab_id = tab.get("tab_id")
+                closed = _close_tab(tab_id)
+                break
+
+    gc_closed = []
+    try:
+        gc_closed = _gc_idle_bridge_tabs()
+    except Exception:
+        gc_closed = []
+
+    return json.dumps({
+        "status": "ok",
+        "closed": closed,
+        "agent_name": target_name,
+        "session_id": session_id,
+        "tab_id": tab_id,
+        "gc_closed": gc_closed,
+        "note": (None if closed else
+                 "no matching bridge tab found (already closed, or the agent was not "
+                 "launched into the bridge workspace)"),
+    })
 
 
 _PILOT_EVENT_TYPES = [
@@ -916,12 +1150,14 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
        (``GET /session/{id}/message``, last finished assistant text).
        When ``blocked`` the answer is null and ``pending_forms`` lists any
        ask-user form awaiting ``answer_form``.
-    5. ``herdr workspace close <id>`` unless ``keep_workspace`` (api mode:
-       no workspace exists, ``workspace_closed`` stays false).
+    5. ``herdr tab close <tab>`` (the agent's tab in the shared bridge
+       workspace — the workspace itself is never closed) unless
+       ``keep_workspace`` (api mode: no tab exists; ``tab_closed`` and its
+       alias ``workspace_closed`` stay false).
 
     Returns JSON ``{status: ok|blocked|timeout|error, result, agent_name,
-    session_id, workspace_id, agent_status, workspace_closed, ...}``.
-    Never crashes.
+    session_id, workspace_id, tab_id, agent_status, tab_closed,
+    workspace_closed, ...}``. Never crashes.
     """
     params = params or {}
     prompt = params.get("prompt", kwargs.get("prompt"))
@@ -956,25 +1192,42 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error",
                            "detail": f"launch_session returned non-JSON output: {launched_raw[:200]}"})
     if launched.get("status") != "ok":
-        return launched_raw  # verbatim: carries workspace_id for orphan cleanup
+        return launched_raw  # verbatim: carries workspace_id/tab_id for orphan cleanup
     workspace_id = launched.get("workspace_id")
+    tab_id = launched.get("tab_id")
     session_id = launched.get("session_id")
     launch_mode = launched.get("launch_mode") or "herdr"
 
     out: dict = {"agent_name": agent_name, "session_id": session_id,
-                 "workspace_id": workspace_id, "result": None,
-                 "launch_mode": launch_mode}
+                 "workspace_id": workspace_id, "tab_id": tab_id,
+                 "result": None, "launch_mode": launch_mode}
     if launched.get("note"):
         out["launch_note"] = launched["note"]
 
-    def _close_workspace() -> bool:
-        if keep_workspace or not workspace_id:
+    def _close_tab_now() -> bool:
+        # Close the agent's TAB in the shared bridge workspace — never the
+        # workspace itself (it holds every other agent's tabs).
+        if keep_workspace:
+            return False
+        if tab_id:
+            return _close_tab(tab_id)
+        # Fallback: resolve the tab by label (agent_name) in the bridge ws.
+        ws_id = _bridge_workspace_id()
+        if not ws_id:
             return False
         try:
-            _herdr_result(["herdr", "workspace", "close", workspace_id], timeout=15.0)
-            return True
+            tabs = _herdr_result(["herdr", "tab", "list", "--workspace", ws_id], timeout=10.0)
         except Exception:
             return False
+        for tab in tabs.get("tabs") or []:
+            if isinstance(tab, dict) and tab.get("label") == agent_name:
+                return _close_tab(tab.get("tab_id"))
+        return False
+
+    def _close_fields() -> dict:
+        closed = _close_tab_now()
+        # `workspace_closed` kept as a compat alias of `tab_closed`.
+        return {"tab_closed": closed, "workspace_closed": closed}
 
     if launch_mode == "api":
         # No herdr waiter exists in api mode: poll the session until it
@@ -1002,9 +1255,9 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
         if agent_status == "timeout":
             out.update({"status": "timeout",
                         "detail": (f"session {session_id} did not reach done/blocked within "
-                                   f"{timeout_ms} ms (api mode: no workspace to close; "
+                                   f"{timeout_ms} ms (api mode: no tab to close; "
                                    "the session stays alive)"),
-                        "workspace_closed": False})
+                        "tab_closed": False, "workspace_closed": False})
             return json.dumps(out)
     else:
         wait_argv = ["herdr", "agent", "wait", agent_name,
@@ -1016,13 +1269,13 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
         if wait_status == "timeout":
             out.update({"status": "timeout",
                         "detail": (f"agent {agent_name} did not reach done/blocked within "
-                                   f"{timeout_ms} ms; workspace left open for inspection "
-                                   f"(close manually with herdr workspace close {workspace_id})"),
-                        "workspace_closed": False})
+                                   f"{timeout_ms} ms; tab left open for inspection "
+                                   f"(close manually with herdr tab close {tab_id})"),
+                        "tab_closed": False, "workspace_closed": False})
             return json.dumps(out)
         if wait_status.startswith("error"):
-            out.update({"status": "error", "detail": wait_status,
-                        "workspace_closed": _close_workspace()})
+            out.update({"status": "error", "detail": wait_status})
+            out.update(_close_fields())
             return json.dumps(out)
 
         try:
@@ -1042,9 +1295,9 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
                 pending = []
         out.update({"status": "blocked",
                     "detail": ("agent is blocked (likely awaiting an ask-user form); "
-                               "answer via answer_form or inspect the workspace"),
-                    "pending_forms": pending,
-                    "workspace_closed": _close_workspace()})
+                               "answer via answer_form or inspect the tab"),
+                    "pending_forms": pending})
+        out.update(_close_fields())
         return json.dumps(out)
 
     # done (or status unknown after a successful wait): extract the answer.
@@ -1053,8 +1306,8 @@ def oneshot_session(params: dict | None = None, **kwargs) -> str:
             out["result"] = _last_assistant_text(session_id)
         except Exception as e:
             out["result_error"] = str(e)
-    out.update({"status": "ok",
-                "workspace_closed": _close_workspace()})
+    out.update({"status": "ok"})
+    out.update(_close_fields())
     if out["result"] is None and "result_error" not in out:
         out["note"] = ("no finished assistant text found in session messages; "
                        "the agent may still be producing output — inspect the "
