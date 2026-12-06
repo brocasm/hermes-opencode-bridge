@@ -53,6 +53,12 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
                                      "agent_session": start_session}},
                 "type": "agent_started"}),
                 stderr=agent_stderr, returncode=rc_agent)
+        if step == "agent" and sub == "list":
+            # reachability probe (issue #3): herdr server answers agent list
+            return FakeProcess(stdout=json.dumps({"id": "cli:agent:list",
+                                                  "result": {"agents": []},
+                                                  "type": "agent_list"}),
+                               returncode=0)
         if step == "agent" and sub == "prompt":
             return FakeProcess(stdout=json.dumps({"id": "cli:agent:prompt",
                                                   "result": {"type": "ok"},
@@ -69,9 +75,12 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
     return fake_run
 
 
+# Every launch test runs in a NON-herdr context by default (issue #3): the
+# HERDR_ENV hard guard is gone — the fake CLI answers the `herdr agent list`
+# reachability probe (see _fake_run_factory), so launch proceeds without the env.
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
-    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.delenv("HERDR_ENV", raising=False)
     monkeypatch.setattr(tools.shutil, "which", lambda name: "/usr/bin/herdr")
 
 
@@ -201,11 +210,38 @@ def test_herdr_missing(monkeypatch):
     assert "herdr" in out["detail"].lower()
 
 
-def test_herdr_env_missing(monkeypatch):
+def test_launch_succeeds_without_herdr_env(monkeypatch):
+    """Issue #3: no HERDR_ENV → probe `herdr agent list` → launch proceeds."""
     monkeypatch.delenv("HERDR_ENV", raising=False)
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory())
+    out = json.loads(tools.launch_session({"agent_name": "a", "initial_prompt": "go"}))
+    assert out["status"] == "ok"
+    assert out["session_id"] == "sess1"
+
+
+def test_herdr_server_unreachable(monkeypatch):
+    """Probe failure → `herdr server not reachable (tried: herdr agent list)` (issue #3)."""
+    monkeypatch.delenv("HERDR_ENV", raising=False)
+    def fake_run(argv, **kwargs):
+        if argv[1:3] == ["agent", "list"]:
+            return FakeProcess(stderr="connection refused", returncode=1)
+        return _fake_run_factory()(argv, **kwargs)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
     out = json.loads(tools.launch_session({"agent_name": "a"}))
     assert out["status"] == "error"
-    assert "HERDR_ENV" in out["detail"]
+    assert "herdr server not reachable" in out["detail"]
+    assert "tried: herdr agent list" in out["detail"]
+
+
+def test_herdr_env_fast_path_skips_probe(monkeypatch):
+    """HERDR_ENV=1 → probe skipped entirely (fast-path preserved, issue #3)."""
+    monkeypatch.setenv("HERDR_ENV", "1")
+    def fake_run(argv, **kwargs):
+        assert argv[1:3] != ["agent", "list"], "probe must be skipped with HERDR_ENV=1"
+        return _fake_run_factory()(argv, **kwargs)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.launch_session({"agent_name": "a", "initial_prompt": "go"}))
+    assert out["status"] == "ok"
 
 
 def test_nonzero_agent_exit(monkeypatch):
@@ -285,8 +321,11 @@ def test_live_smoke():
     import os, shutil
     if os.environ.get("HERMES_HERDR_SMOKE") != "1":
         pytest.skip("HERMES_HERDR_SMOKE not set — opt-in live smoke")
-    if shutil.which("herdr") is None or os.environ.get("HERDR_ENV") != "1":
+    if shutil.which("herdr") is None:
         pytest.skip("herdr unavailable — cannot run live smoke")
+    reachable, _ = tools._herdr_reachable()
+    if not reachable:
+        pytest.skip("herdr server not reachable — cannot run live smoke")
     workspace_id = None
     try:
         out = json.loads(tools.launch_session({"agent_name": "hermes-smoke",
@@ -299,6 +338,167 @@ def test_live_smoke():
         assert out.get("session_id") or out.get("session_pending")  # session id or explicit pending
     finally:
         # `herdr agent terminate` does not exist — close the workspace instead
+        if workspace_id:
+            subprocess.run(["herdr", "workspace", "close", workspace_id],
+                           capture_output=True, text=True, timeout=30)
+
+
+# ---------------------------------------------------------------------------
+# watch_session (issue #3, Option B): arm a herdr agent-wait wake waiter
+# ---------------------------------------------------------------------------
+
+
+class _FakePopen:
+    """Minimal Popen stand-in: supports the context-manager protocol so the
+    real ``subprocess.run`` (used by the ``agent list`` probe) keeps working
+    while ``watch_session``'s arm is captured."""
+    def __init__(self, pid=424242, *args, **kwargs):
+        self.pid = pid
+        self.args = args[0] if args else kwargs.get("args", [])
+        self.returncode = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def communicate(self, input=None, timeout=None):
+        return "", ""
+
+    def wait(self, timeout=None):
+        return 0
+
+    def poll(self):
+        return 0
+
+
+def _capture_popen(monkeypatch):
+    captured = {}
+
+    def fake_popen(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return _FakePopen()
+
+    monkeypatch.setattr(tools.subprocess, "Popen", fake_popen)
+    return captured
+
+
+def test_watch_session_arms_repeat_until(monkeypatch):
+    """`--until` takes ONE status per flag and must be REPEATED per state
+    (`--until done blocked` fails with "unknown option: blocked")."""
+    captured = _capture_popen(monkeypatch)
+    out = json.loads(tools.watch_session({"agent_name": "myagent"}))
+    assert out["status"] == "armed"
+    assert out["handle"] == "wait-424242"
+    assert out["pid"] == 424242
+    assert out["until"] == ["done", "blocked"]
+    argv = captured["argv"]
+    assert argv[:4] == ["herdr", "agent", "wait", "myagent"]
+    assert argv[4:8] == ["--until", "done", "--until", "blocked"]
+    assert "--timeout" in argv and argv[argv.index("--timeout") + 1] == "1800000"
+    # detached + fully detached stdio: survives the tool call, never blocks the kernel
+    assert captured["kwargs"].get("start_new_session") is True
+    assert captured["kwargs"].get("stdout") is subprocess.DEVNULL
+    assert captured["kwargs"].get("stderr") is subprocess.DEVNULL
+
+
+def test_watch_session_custom_until_and_timeout(monkeypatch):
+    captured = _capture_popen(monkeypatch)
+    out = json.loads(tools.watch_session({"agent_name": "a", "until": ["blocked"],
+                                          "timeout_ms": 5000}))
+    assert out["status"] == "armed"
+    argv = captured["argv"]
+    assert argv[4:6] == ["--until", "blocked"]
+    assert not any(a == "done" for a in argv)
+    assert argv[argv.index("--timeout") + 1] == "5000"
+
+
+def test_watch_session_invalid_until_rejected(monkeypatch):
+    _capture_popen(monkeypatch)
+    out = json.loads(tools.watch_session({"agent_name": "a", "until": ["sleeping"]}))
+    assert out["status"] == "error"
+    assert "sleeping" in out["detail"]
+    for bad in ([], 42, ["done", 3]):
+        out = json.loads(tools.watch_session({"agent_name": "a", "until": bad}))
+        assert out["status"] == "error"
+    # plain string is coerced to a single-status list (convenience)
+    out = json.loads(tools.watch_session({"agent_name": "a", "until": "done"}))
+    assert out["status"] == "armed" and out["until"] == ["done"]
+
+
+def test_watch_session_requires_agent_or_session(monkeypatch):
+    out = json.loads(tools.watch_session({}))
+    assert out["status"] == "error"
+    assert "agent_name" in out["detail"] or "session_id" in out["detail"]
+
+
+def test_watch_session_session_id_resolved_via_herdr_agent_list(monkeypatch):
+    """session_id → agent name via `herdr agent list` (agent_session.value)."""
+    captured = _capture_popen(monkeypatch)
+    def fake_run(argv, **kwargs):
+        if argv[1:3] == ["agent", "list"]:
+            return FakeProcess(stdout=json.dumps({
+                "id": "cli:agent:list",
+                "result": {"agents": [
+                    {"name": "other-agent",
+                     "agent_session": {"value": "sess-other"}},
+                    {"name": "a",
+                     "agent_session": {"value": "sess1"}}]},
+                "type": "agent_list"}), returncode=0)
+        return _fake_run_factory()(argv, **kwargs)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.watch_session({"session_id": "sess1"}))
+    assert out["status"] == "armed", out
+    assert out["agent_name"] == "a"
+    assert captured["argv"][:4] == ["herdr", "agent", "wait", "a"]
+
+
+def test_watch_session_herdr_unreachable(monkeypatch):
+    def fake_run(argv, **kwargs):
+        return FakeProcess(stderr="connection refused", returncode=1)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.watch_session({"agent_name": "a"}))
+    assert out["status"] == "error"
+    assert "not reachable" in out["detail"]
+
+
+def test_watch_session_herdr_missing(monkeypatch):
+    monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+    out = json.loads(tools.watch_session({"agent_name": "a"}))
+    assert out["status"] == "error"
+    assert "herdr" in out["detail"].lower()
+
+
+def test_watch_live_smoke():
+    """Opt-in: arm a real waiter on a throwaway agent, verify `done` wakes it."""
+    import os, shutil
+    if os.environ.get("HERMES_WATCH_SMOKE") != "1":
+        pytest.skip("HERMES_WATCH_SMOKE not set — opt-in live smoke")
+    if shutil.which("herdr") is None:
+        pytest.skip("herdr unavailable — cannot run live smoke")
+    reachable, _ = tools._herdr_reachable()
+    if not reachable:
+        pytest.skip("herdr server not reachable — cannot run live smoke")
+    workspace_id = None
+    waiter = None
+    try:
+        out = json.loads(tools.launch_session({"agent_name": "hermes-watch",
+                                                "initial_prompt": "Reply OK.",
+                                                "readiness_timeout": 15000}))
+        assert out["status"] == "ok", out
+        workspace_id = out.get("workspace_id")
+        watched = json.loads(tools.watch_session({"agent_name": "hermes-watch",
+                                                   "timeout_ms": 120000}))
+        assert watched["status"] == "armed", watched
+        waiter = subprocess.Popen(watched["command"], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+        rc = waiter.wait(timeout=150)
+        assert rc == 0, f"waiter exited {rc} (expected 0 on agent done)"
+    finally:
+        if waiter is not None and waiter.poll() is None:
+            waiter.kill()
         if workspace_id:
             subprocess.run(["herdr", "workspace", "close", workspace_id],
                            capture_output=True, text=True, timeout=30)

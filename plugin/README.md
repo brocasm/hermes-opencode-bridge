@@ -82,10 +82,29 @@ Launches a new OpenCode agent via the herdr CLI (TUI mode). Registered as tool `
 
 ### Prerequisites
 - `herdr` on PATH (`shutil.which("herdr")`).
-- `HERDR_ENV=1` environment variable.
+- herdr **server** reachable — probed at runtime via `herdr agent list` (a lightweight CLI call with a 5s timeout). herdr runs as a standalone server, so the CLI works from any process, including Hermes sessions spawned from chat platforms (Discord/Telegram/API) that are NOT inside a herdr pane. `HERDR_ENV=1` is no longer required; when set it is kept as an optional fast-path that skips the probe.
+- Probe failure → `{"status":"error","detail":"herdr server not reachable (tried: herdr agent list): ..."}` — never an env complaint.
 
 ### Behavior
 herdr 0.9.5 RPC envelope parsing: `workspace create` (a fresh workspace already has 1 tab + 1 pane; optional `--cwd`) → `agent start` on `result.root_pane.pane_id` → (optional) `agent prompt` with `initial_prompt` → poll `agent get` until `result.agent.agent_session.value` is non-null (the session id appears only after the first prompt is processed; the local model may need 60–90s). Returns JSON: `{"status":"ok","agent_name","workspace_id","tab_id","pane_id","session_id","agent_id","interactive_ready","agent_status","session_pending","note"?}` on success; `{"status":"error","detail",...,"workspace_id"?}` on any failure (never crashes; `workspace_id` on failure lets the caller close the orphan workspace). Never logs credentials.
+
+## watch_session
+
+`watch_session(agent_name?|session_id?, until?, timeout_ms?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a herdr-launched agent finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
+
+1. `launch_session(...)` → `agent_name`
+2. `watch_session({agent_name})` → `{"status":"armed","agent_name","session_id","until","timeout_ms","handle","pid","command"}`
+3. Run `command` as a background process with notify-on-complete → the Hermes gateway wakes Hermes when the waiter exits.
+
+### Parameters
+- `agent_name` (string, optional): herdr agent name from `launch_session`. When only `session_id` is given, it is resolved to the agent name via `herdr agent list` (`agent_session.value` == session id).
+- `until` (array of strings, default `["done", "blocked"]`): statuses to wait for; each becomes a repeat `--until` flag. Valid: `idle | working | blocked | done | unknown`.
+- `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout.
+
+### Behavior
+Spawns `herdr agent wait <agent> --until <s1> --until <s2> ... --timeout <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. The waiter exits 0 when the agent reaches one of `until`; exits non-zero on timeout/error. There is no cancel tool — the waiter self-terminates.
+
+> **Syntax pitfall:** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
 
 ## pilot_workflow
 

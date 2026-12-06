@@ -85,7 +85,19 @@ LAUNCH_SESSION_SCHEMA = {
         "cwd": {"type": "string", "description": "Optional workspace working directory (herdr workspace create --cwd, must exist). Without it the workspace inherits the herdr server cwd."},
     },
     "required": ["agent_name"],
-    "description": "Launch a new OpenCode agent via the herdr CLI (workspace create → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id)",
+    "description": "Launch a new OpenCode agent via the herdr CLI (workspace create → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id). Reachability is probed via `herdr agent list` (HERDR_ENV=1 is an optional fast-path; the herdr server is needed, not a herdr pane). Fire-and-forget: pair with watch_session to be woken on done/blocked (issue #3).",
+}
+
+WATCH_SESSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "agent_name": {"type": "string", "description": "herdr agent name (^[a-z][a-z0-9_-]{0,31}$) — from launch_session"},
+        "session_id": {"type": "string", "description": "OpenCode session id (resolved to the herdr agent name via list_sessions when agent_name is omitted)"},
+        "until": {"type": "array", "items": {"type": "string"}, "default": ["done", "blocked"], "description": "Statuses to wait for (idle|working|blocked|done|unknown); each is passed as a repeat --until flag"},
+        "timeout_ms": {"type": "integer", "default": 1800000, "description": "Waiter timeout in ms (clamp 1000..86400000); the waiter exits non-zero on timeout"},
+    },
+    "required": [],
+    "description": "Arm a background herdr agent-wait wake: spawns `herdr agent wait <agent> --until <each> --timeout <ms>` detached and returns {handle, pid, command}. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked — launch_session alone never wakes the orchestrator (issue #3).",
 }
 
 PILOT_WORKFLOW_SCHEMA = {

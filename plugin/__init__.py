@@ -44,6 +44,12 @@ def register(ctx):
         handler=tools.launch_session,
     )
     ctx.register_tool(
+        name="watch_session",
+        toolset="hermes_opencode_bridge",
+        schema=schemas.WATCH_SESSION_SCHEMA,
+        handler=tools.watch_session,
+    )
+    ctx.register_tool(
         name="pilot_workflow",
         toolset="hermes_opencode_bridge",
         schema=schemas.PILOT_WORKFLOW_SCHEMA,

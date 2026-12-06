@@ -15,13 +15,13 @@ import tools  # noqa: E402
 
 _SMOKE_AVAILABLE = (
     os.environ.get("HERMES_REAL_SMOKE") == "1"
-    and os.environ.get("HERDR_ENV") == "1"
     and shutil.which("herdr") is not None
 )
 
 pytestmark = pytest.mark.skipif(
     not _SMOKE_AVAILABLE,
-    reason="HERMES_REAL_SMOKE=1 + HERDR_ENV=1 + herdr on PATH required for live smoke",
+    reason="HERMES_REAL_SMOKE=1 + herdr on PATH required for live smoke "
+           "(HERDR_ENV=1 optional fast-path; herdr server reachability probed at runtime)",
 )
 
 # Explicit, prescriptive prompt: the local model + project context can otherwise

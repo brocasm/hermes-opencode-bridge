@@ -205,6 +205,7 @@ def subscribe_events(params: dict | None = None, **kwargs) -> str:
         return json.dumps(out)
 
 
+import os
 import re
 import shutil
 import subprocess
@@ -238,6 +239,30 @@ def _herdr_result(argv: list[str], timeout: float = 30.0) -> dict:
     return _envelope_result(r.stdout)
 
 
+def _herdr_reachable(timeout: float = 5.0) -> tuple[bool, str]:
+    """Probe herdr server reachability — the only launch prerequisite besides
+    the binary on PATH (issue #3).
+
+    herdr runs as a standalone server (systemd service), so the CLI works from
+    ANY process — including Hermes sessions spawned from chat platforms
+    (Discord/Telegram/API) that are NOT inside a herdr pane. The old
+    ``HERDR_ENV=1`` hard guard blocked exactly that primary orchestration use
+    case. ``HERDR_ENV=1`` remains an optional fast-path: when the caller is
+    already inside a herdr pane we skip the probe entirely.
+    """
+    if os.environ.get("HERDR_ENV") == "1":
+        return True, "HERDR_ENV fast-path"
+    try:
+        r = subprocess.run(["herdr", "agent", "list"], capture_output=True,
+                           text=True, timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return False, f"herdr server not reachable (tried: herdr agent list): {e}"
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()[:200]
+        return False, f"herdr server not reachable (tried: herdr agent list): exit {r.returncode}: {detail}"
+    return True, "herdr agent list ok"
+
+
 def _session_id_from_agent(agent: dict) -> str | None:
     """Extract the OpenCode session id from an herdr agent payload.
 
@@ -256,8 +281,123 @@ def _session_id_from_agent(agent: dict) -> str | None:
     return None
 
 
+# herdr agent wait --until accepts a single status per flag; repeat the flag
+# per status (herdr 0.9.5: `--until done blocked` fails with "unknown option:
+# blocked"). Possible values per `herdr agent wait --help`:
+_WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown")
+_WATCH_DEFAULT_STATUSES = ["done", "blocked"]
+
+
+def watch_session(params: dict | None = None, **kwargs) -> str:
+    """Arm a wake waiter on a herdr agent (issue #3, Option B — preferred).
+
+    ``launch_session`` is fire-and-forget: it returns once the agent is
+    interactive-ready and registers no wake hook, so Hermes (the orchestrator)
+    is NOT woken automatically when the agent reaches ``done`` or ``blocked``
+    (pending form/question). Pair ``launch_session`` with this tool:
+
+    1. ``launch_session(...)`` → ``agent_name``
+    2. ``watch_session({agent_name})`` → ``{agent_name, handle, pid, command}``
+    3. Run ``command`` as a background process with notify-on-complete (the
+       Hermes gateway mechanism) → Hermes wakes when the waiter exits.
+
+    The waiter is a plain ``herdr agent wait`` subprocess: exits 0 when the
+    agent reaches one of ``until`` (repeat-flag syntax), exits non-zero on
+    timeout or error. It is detached (``start_new_session=True``,
+    stdio → DEVNULL) so it survives the tool call and never inherits a pipe
+    that could block the Hermes kernel. ``handle`` is an opaque token
+    (``wait-<pid>``) the caller keeps to correlate the wake; there is no
+    cancel tool — the waiter self-terminates on ``until`` match or timeout.
+    """
+    params = params or {}
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not agent_name and not session_id:
+        return json.dumps({"status": "error",
+                           "detail": "agent_name or session_id is required"})
+    if agent_name and not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error",
+                           "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+    if session_id:
+        # herdr wait targets the AGENT NAME; map the OpenCode session id to it
+        # via `herdr agent list` (agent_session.value == session id).
+        try:
+            listed = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+        except Exception as e:
+            return json.dumps({"status": "error",
+                               "detail": f"herdr agent list failed ({e}); "
+                                         "pass agent_name instead of session_id"})
+        agents = listed.get("agents") if isinstance(listed.get("agents"), list) else []
+        matched = None
+        for ag in agents:
+            if not isinstance(ag, dict):
+                continue
+            if _session_id_from_agent(ag) == session_id and ag.get("name"):
+                matched = ag["name"]
+                break
+        if not matched:
+            return json.dumps({"status": "error",
+                               "detail": (f"no herdr agent found for session_id {session_id!r}; "
+                                          "pass agent_name or launch_session first")})
+        if agent_name and agent_name != matched:
+            return json.dumps({"status": "error",
+                               "detail": (f"agent_name {agent_name!r} does not match "
+                                          f"session_id's agent {matched!r}")})
+        agent_name = matched
+
+    until = params.get("until", kwargs.get("until"))
+    if until is None:
+        until = list(_WATCH_DEFAULT_STATUSES)
+    if isinstance(until, str):
+        until = [until]
+    if not isinstance(until, list) or not until or not all(isinstance(u, str) for u in until):
+        return json.dumps({"status": "error",
+                           "detail": "until must be a non-empty list of status strings"})
+    invalid = [u for u in until if u not in _WATCH_STATUSES]
+    if invalid:
+        return json.dumps({"status": "error",
+                           "detail": (f"invalid until status(es) {invalid}; "
+                                      f"valid: {', '.join(_WATCH_STATUSES)}")})
+    # de-duplicate, preserve order
+    until = list(dict.fromkeys(until))
+
+    try:
+        timeout_ms = int(params.get("timeout_ms", kwargs.get("timeout_ms", 1800000)) or 1800000)
+        timeout_ms = max(1000, min(86400000, timeout_ms))
+    except Exception:
+        timeout_ms = 1800000
+
+    if shutil.which("herdr") is None:
+        return json.dumps({"status": "error", "detail": "herdr not on PATH"})
+    reachable, probe_detail = _herdr_reachable()
+    if not reachable:
+        return json.dumps({"status": "error", "detail": probe_detail})
+
+    argv = ["herdr", "agent", "wait", agent_name]
+    for status in until:
+        argv += ["--until", status]
+    argv += ["--timeout", str(timeout_ms)]
+    try:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except OSError as e:
+        return json.dumps({"status": "error", "detail": f"failed to arm herdr wait: {e}"})
+    return json.dumps({
+        "status": "armed",
+        "agent_name": agent_name,
+        "session_id": session_id,
+        "until": until,
+        "timeout_ms": timeout_ms,
+        "handle": f"wait-{proc.pid}",
+        "pid": proc.pid,
+        "command": argv,
+        "note": ("background waiter armed; pair with notify-on-complete so the "
+                 "gateway wakes Hermes when it exits (done/blocked or timeout)"),
+    })
+
+
 def launch_session(params: dict | None = None, **kwargs) -> str:
-    import os
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
     if not agent_name:
@@ -294,8 +434,9 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
 
     if shutil.which("herdr") is None:
         return json.dumps({"status": "error", "detail": "herdr not on PATH"})
-    if os.environ.get("HERDR_ENV") != "1":
-        return json.dumps({"status": "error", "detail": "HERDR_ENV not set (expected 1)"})
+    reachable, probe_detail = _herdr_reachable()
+    if not reachable:
+        return json.dumps({"status": "error", "detail": probe_detail})
 
     model = params.get("model") or kwargs.get("model")
     reasoning_effort = params.get("reasoning_effort") or kwargs.get("reasoning_effort")
