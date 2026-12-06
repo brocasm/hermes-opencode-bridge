@@ -4,14 +4,14 @@ Python plugin for Hermes Agent that orchestrates OpenCode via HTTP API (no tmux)
 
 ## Overview
 
-Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, and GSD workflow piloting. Built as a Hermes plugin with 8 tools exposed via the `hermes_opencode_bridge` toolset.
+Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, one-shot task execution, and GSD workflow piloting. Built as a Hermes plugin with 9 tools exposed via the `hermes_opencode_bridge` toolset.
 
 **Status**: Milestone v1 complete (8/8 phases, 100%) — all requirements verified live 2026-12-05.
 
 ## Architecture
 
 - **Transport**: HTTP API to OpenCode service (port auto-discovered from `~/.local/state/opencode/service.json`)
-- **Launch**: herdr TUI workspace + agent (avoids OpenCode bug #6573 with REST-only session creation)
+- **Launch**: herdr TUI workspace + agent — a real interactive terminal process, which avoids the OpenCode subagent shell-tool freeze (upstream bug #6573) seen with REST-only session creation, and gives a reliable readiness gate + session-id discovery via `herdr agent get`. Detail: [plugin/README.md](plugin/README.md#why-herdr-for-launching-vs-the-opencode-api-directly). A config switch to fall back to REST-native launch is tracked as a follow-up issue (default stays herdr).
 - **Pilotage**: REST endpoints (`session.list`, `session.form.*`, `event.subscribe`)
 - **Deployment**: plugin source in repo → installed copy at `~/.hermes/plugins/hermes-opencode-bridge/`
 
@@ -26,20 +26,21 @@ hermes plugins enable hermes-opencode-bridge   # tools load on the next session
 
 Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
-## Tools (8)
+## Tools (9)
 
 1. **health_check** — service connectivity + session count
 2. **list_sessions** — enumerate OpenCode sessions with agent/outcome metadata
 3. **list_pending_forms** — detect ask-user forms awaiting response
 4. **answer_form** — submit answers to pending forms via `session.form.reply`
-5. **subscribe_events** — SSE stream subscription (session lifecycle, form events)
+5. **subscribe_events** — one-shot bounded SSE poll (NOT a wake; for wake-on-done/blocked use watch_session)
 6. **launch_session** — spawn herdr workspace + OpenCode agent with optional initial prompt
-7. **watch_session** — arm a background `herdr agent wait` wake (done/blocked) so the gateway wakes Hermes without user intervention (issue #3)
-8. **pilot_workflow** / **delegate_new_session** — GSD workflow orchestration
+7. **watch_session** — arm a background `herdr agent wait` wake (done/blocked) so the gateway wakes Hermes without user intervention (issues #2/#3). On a blocked wake, check `list_pending_forms` and`answer_form`.
+8. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close workspace (on timeout the workspace stays open for inspection)
+9. **pilot_workflow** / **delegate_new_session** — GSD workflow orchestration
 
 ## Test gates
 
-- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 73 passed, 9 skipped.
+- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 83 passed, 10 skipped.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
@@ -54,12 +55,12 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 ```
 hermes-opencode-bridge/
 ├── plugin/              # Plugin source (source of truth)
-│   ├── __init__.py      # Tool registration (8 tools)
+│   ├── __init__.py      # Tool registration (9 tools)
 │   ├── client.py        # HTTP client + service discovery
 │   ├── config.py        # Configuration schema
 │   ├── schemas.py       # Pydantic models for tool args
 │   └── tools.py         # Tool implementations (~528 lines)
-├── tests/               # Offline test suite (73 passed, 9 skipped)
+├── tests/               # Offline test suite (83 passed, 10 skipped)
 ├── .planning/           # GSD planning artifacts (8 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live

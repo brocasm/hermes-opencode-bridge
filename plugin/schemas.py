@@ -58,13 +58,13 @@ ANSWER_SCHEMA = {
 SUBSCRIBE_EVENTS_SCHEMA = {
     "type": "object",
     "properties": {
-        "session_id": {"type": "string", "description": "OpenCode session id"},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_... — a herdr workspace id like w14 is NOT a session id and yields count 0)"},
         "max_events": {"type": "integer", "default": 20, "description": "max events to collect"},
         "max_wait_seconds": {"type": "number", "default": 5.0, "description": "wall-clock deadline in seconds"},
         "event_types": {"type": "array", "items": {"type": "string"}, "description": "filter event types; passed as comma-joined types query param"},
     },
     "required": ["session_id"],
-    "description": "Subscribe to the OpenCode SSE event stream, filtered to a session",
+    "description": "ONE-SHOT bounded poll of the OpenCode SSE event stream, filtered to a session: collects up to max_events within max_wait_seconds then returns. It does NOT register a wake — nothing re-invokes it between turns. For event-driven wake on done/blocked use watch_session (background herdr agent-wait paired with notify-on-complete, issue #2/#3).",
 }
 
 class EventModel(BaseModel):
@@ -91,13 +91,29 @@ LAUNCH_SESSION_SCHEMA = {
 WATCH_SESSION_SCHEMA = {
     "type": "object",
     "properties": {
-        "agent_name": {"type": "string", "description": "herdr agent name (^[a-z][a-z0-9_-]{0,31}$) — from launch_session"},
-        "session_id": {"type": "string", "description": "OpenCode session id (resolved to the herdr agent name via list_sessions when agent_name is omitted)"},
+        "agent_name": {"type": "string", "description": "herdr agent name (^[a-z][a-z0-9_-]{0,31}$) — from launch_session, or any herdr agent started outside the bridge"},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_...; resolved to the herdr agent name via herdr agent list when agent_name is omitted)"},
         "until": {"type": "array", "items": {"type": "string"}, "default": ["done", "blocked"], "description": "Statuses to wait for (idle|working|blocked|done|unknown); each is passed as a repeat --until flag"},
         "timeout_ms": {"type": "integer", "default": 1800000, "description": "Waiter timeout in ms (clamp 1000..86400000); the waiter exits non-zero on timeout"},
     },
     "required": [],
-    "description": "Arm a background herdr agent-wait wake: spawns `herdr agent wait <agent> --until <each> --timeout <ms>` detached and returns {handle, pid, command}. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked — launch_session alone never wakes the orchestrator (issue #3).",
+    "description": "Arm a background herdr agent-wait wake: spawns `herdr agent wait <agent> --until <each> --timeout <ms>` detached and returns {handle, pid, command}. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked — launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
+}
+
+ONESHOT_SESSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "prompt": {"type": "string", "description": "Task for the one-shot agent (required). Sent via herdr agent prompt once ready."},
+        "agent_name": {"type": "string", "description": "Agent name (^[a-z][a-z0-9_-]{0,31}$). Auto-generated as oneshot-<6 digits> when omitted."},
+        "model": {"type": "string", "description": "Model to pass to opencode agent (best-effort)"},
+        "reasoning_effort": {"type": "string", "description": "Reasoning effort (best-effort)"},
+        "agent_args": {"type": "array", "items": {"type": "string"}, "description": "Args passed verbatim after `--`"},
+        "cwd": {"type": "string", "description": "Optional workspace working directory (must exist)"},
+        "timeout_ms": {"type": "integer", "default": 1800000, "description": "Total budget ms (clamp 1000..86400000): launch readiness + wait for done/blocked. On timeout the workspace is left open for inspection (status=timeout)."},
+        "keep_workspace": {"type": "boolean", "default": False, "description": "If true, do not close the herdr workspace after completion (debug/inspect the final pane output)"},
+    },
+    "required": ["prompt"],
+    "description": "Run a one-shot task end-to-end: launch_session(prompt) → blocking `herdr agent wait --until done --until blocked` → extract the agent's final answer from the OpenCode session messages → close the workspace → return {status: ok|blocked|timeout, result, agent_name, session_id, workspace_id, ...}. Use for fire-and-forget tasks where the answer is wanted in THIS tool call. For interactive/long-lived agents use launch_session + watch_session instead. If the agent blocks on a pending form, status=blocked and pending_forms lists it (answer separately via answer_form).",
 }
 
 PILOT_WORKFLOW_SCHEMA = {

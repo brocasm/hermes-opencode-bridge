@@ -22,7 +22,8 @@ class FakeProcess:
 def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="sess1",
                       rc_agent=0, agent_stderr="", start_session=None,
                       get_session=_UNSET, root_pane_missing=False, panes_empty=False,
-                      interactive_ready=True, rc_prompt=0, prompt_stderr=""):
+                      interactive_ready=True, rc_prompt=0, prompt_stderr="",
+                      get_status="done"):
     """Fake herdr CLI returning 0.9.5 RPC envelopes: {"id":"cli:<cmd>","result":{...},"type":...}.
 
     Resource ids live inside result.* — never at the top level.
@@ -59,6 +60,16 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
                                                   "result": {"agents": []},
                                                   "type": "agent_list"}),
                                returncode=0)
+        if step == "agent" and sub == "wait":
+            return FakeProcess(stdout=json.dumps({"id": "cli:agent:wait",
+                                                  "result": {"type": "ok"},
+                                                  "type": "agent_wait"}),
+                               returncode=0)
+        if step == "workspace" and sub == "close":
+            return FakeProcess(stdout=json.dumps({"id": "cli:workspace:close",
+                                                  "result": {"type": "ok"},
+                                                  "type": "workspace_closed"}),
+                               returncode=0)
         if step == "agent" and sub == "prompt":
             return FakeProcess(stdout=json.dumps({"id": "cli:agent:prompt",
                                                   "result": {"type": "ok"},
@@ -69,6 +80,7 @@ def _fake_run_factory(ws_id="ws1", tab_id="tab1", pane_id="pane1", session_id="s
             return FakeProcess(stdout=json.dumps({
                 "id": "cli:agent:get",
                 "result": {"agent": {"name": argv[3], "interactive_ready": True,
+                                     "agent_status": get_status,
                                      "agent_session": sess}},
                 "type": "agent_updated"}), returncode=0)
         raise AssertionError(f"unexpected argv {argv}")
@@ -469,6 +481,176 @@ def test_watch_session_herdr_missing(monkeypatch):
     out = json.loads(tools.watch_session({"agent_name": "a"}))
     assert out["status"] == "error"
     assert "herdr" in out["detail"].lower()
+
+
+def test_watch_session_workspace_id_guidance(monkeypatch):
+    """Issue #2 residual: a herdr workspace id (w14) passed as session_id must
+    produce guidance to use agent_name, not a bare 'not found'."""
+    def fake_run(argv, **kwargs):
+        if argv[1:3] == ["agent", "list"]:
+            return FakeProcess(stdout=json.dumps({"id": "cli:agent:list",
+                                                  "result": {"agents": []},
+                                                  "type": "agent_list"}), returncode=0)
+        return _fake_run_factory()(argv, **kwargs)
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.watch_session({"session_id": "w14"}))
+    assert out["status"] == "error"
+    assert "agent_name" in out["detail"]
+    assert "herdr agent list" in out["detail"]
+
+
+# ---------------------------------------------------------------------------
+# oneshot_session: launch → blocking wait → read answer → close workspace
+# ---------------------------------------------------------------------------
+
+
+def _fake_messages(*texts):
+    return [{"type": "assistant", "finish": "stop",
+             "content": [{"type": "text", "text": t} for t in texts]}]
+
+
+def test_extract_final_text_variants():
+    assert tools._extract_final_text(_fake_messages("hello")) == "hello"
+    assert tools._extract_final_text(_fake_messages("a", "b")) == "a\nb"
+    # reasoning/tool-only message → skipped, earlier text wins
+    msgs = _fake_messages("answer") + [
+        {"type": "assistant", "finish": "tool-calls",
+         "content": [{"type": "reasoning", "text": "thinking"},
+                     {"type": "text", "text": "intermediate"}]}]
+    assert tools._extract_final_text(msgs) == "intermediate"
+    assert tools._extract_final_text([]) is None
+    assert tools._extract_final_text([{"type": "user", "content": []}]) is None
+    assert tools._extract_final_text("not-a-list") is None
+    # unfinished assistant message (still generating) → no result yet
+    assert tools._extract_final_text(
+        [{"type": "assistant", "finish": None,
+          "content": [{"type": "text", "text": "partial"}]}]) is None
+
+
+def test_oneshot_ok_extracts_result_and_closes(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return _fake_run_factory()(argv, **kwargs)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(tools, "_last_assistant_text",
+                        lambda sid: "the answer is 42")
+    out = json.loads(tools.oneshot_session({"prompt": "what is the answer?",
+                                            "agent_name": "os1"}))
+    assert out["status"] == "ok", out
+    assert out["result"] == "the answer is 42"
+    assert out["agent_name"] == "os1" and out["session_id"] == "sess1"
+    assert out["workspace_id"] == "ws1" and out["agent_status"] == "done"
+    assert out["workspace_closed"] is True
+    waits = [a for a in calls if a[1:3] == ["agent", "wait"]]
+    assert waits and waits[0][:4] == ["herdr", "agent", "wait", "os1"]
+    assert waits[0][4:8] == ["--until", "done", "--until", "blocked"]  # repeat-flag syntax
+    closes = [a for a in calls if a[1:3] == ["workspace", "close"]]
+    assert closes and closes[0][3] == "ws1"
+
+
+def test_oneshot_blocked_returns_pending_forms(monkeypatch):
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory(get_status="blocked"))
+    monkeypatch.setattr(tools, "_last_assistant_text",
+                        lambda sid: (_ for _ in ()).throw(AssertionError("must not read result on blocked")))
+    monkeypatch.setattr(tools, "list_pending_forms",
+                        lambda p: json.dumps({"status": "ok", "count": 1,
+                                              "forms": [{"id": "f1", "session_id": "sess1"}]}))
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os2"}))
+    assert out["status"] == "blocked", out
+    assert out["result"] is None
+    assert out["pending_forms"] and out["pending_forms"][0]["id"] == "f1"
+    assert out["workspace_closed"] is True
+
+
+def test_oneshot_timeout_leaves_workspace(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[1:3] == ["agent", "wait"]:
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=1)
+        return _fake_run_factory()(argv, **kwargs)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os3",
+                                            "timeout_ms": 1000}))
+    assert out["status"] == "timeout", out
+    assert out["workspace_closed"] is False
+    assert "inspect" in out["detail"] or "left open" in out["detail"]
+    assert not any(a[1:3] == ["workspace", "close"] for a in calls)
+
+
+def test_oneshot_keep_workspace(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return _fake_run_factory()(argv, **kwargs)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    monkeypatch.setattr(tools, "_last_assistant_text", lambda sid: "r")
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os4",
+                                            "keep_workspace": True}))
+    assert out["status"] == "ok" and out["workspace_closed"] is False
+    assert not any(a[1:3] == ["workspace", "close"] for a in calls)
+
+
+def test_oneshot_validation(monkeypatch):
+    assert json.loads(tools.oneshot_session({}))["status"] == "error"  # prompt required
+    assert json.loads(tools.oneshot_session({"prompt": 42}))["status"] == "error"
+    assert json.loads(tools.oneshot_session({"prompt": "x",
+                                             "agent_name": "Bad Name!"}))["status"] == "error"
+    assert json.loads(tools.oneshot_session({"prompt": "x",
+                                             "agent_args": "--flag"}))["status"] == "error"
+
+
+def test_oneshot_auto_name(monkeypatch):
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory())
+    monkeypatch.setattr(tools, "_last_assistant_text", lambda sid: "r")
+    out = json.loads(tools.oneshot_session({"prompt": "x"}))
+    assert out["status"] == "ok", out
+    assert out["agent_name"].startswith("oneshot-")
+
+
+def test_oneshot_launch_failure_passthrough(monkeypatch):
+    monkeypatch.setattr(tools.subprocess, "run", _fake_run_factory(rc_agent=2))
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os5"}))
+    assert out["status"] == "error"
+    assert out.get("workspace_id") == "ws1"  # orphan cleanup hint preserved verbatim
+
+
+def test_oneshot_wait_error_closes_workspace(monkeypatch):
+    def fake_run(argv, **kwargs):
+        if argv[1:3] == ["agent", "wait"]:
+            return FakeProcess(stderr="socket died", returncode=3)
+        return _fake_run_factory()(argv, **kwargs)
+
+    monkeypatch.setattr(tools.subprocess, "run", fake_run)
+    out = json.loads(tools.oneshot_session({"prompt": "x", "agent_name": "os6"}))
+    assert out["status"] == "error", out
+    assert "exit 3" in out["detail"] and "socket died" in out["detail"]
+    assert out["workspace_closed"] is True
+
+
+def test_oneshot_live_smoke():
+    """Opt-in: full lifecycle against the real herdr/server. HERMES_ONESHOT_SMOKE=1."""
+    import os, shutil
+    if os.environ.get("HERMES_ONESHOT_SMOKE") != "1":
+        pytest.skip("HERMES_ONESHOT_SMOKE not set — opt-in live smoke")
+    if shutil.which("herdr") is None:
+        pytest.skip("herdr unavailable — cannot run live smoke")
+    reachable, _ = tools._herdr_reachable()
+    if not reachable:
+        pytest.skip("herdr server not reachable — cannot run live smoke")
+    out = json.loads(tools.oneshot_session(
+        {"prompt": "Reply with exactly: ONESHOT-OK", "agent_name": "hermes-oneshot",
+         "timeout_ms": 300000}))
+    assert out["status"] == "ok", out
+    assert "ONESHOT-OK" in (out.get("result") or "")
+    assert out["workspace_closed"] is True
 
 
 def test_watch_live_smoke():

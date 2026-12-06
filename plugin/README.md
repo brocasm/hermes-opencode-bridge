@@ -67,6 +67,8 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 - Optional `event_types` passed as comma-joined `types=` query param.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
+> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For event-driven wake use `watch_session` (background `herdr agent wait` + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
+
 ## launch_session
 
 Launches a new OpenCode agent via the herdr CLI (TUI mode). Registered as tool `launch_session`.
@@ -104,7 +106,35 @@ herdr 0.9.5 RPC envelope parsing: `workspace create` (a fresh workspace already 
 ### Behavior
 Spawns `herdr agent wait <agent> --until <s1> --until <s2> ... --timeout <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. The waiter exits 0 when the agent reaches one of `until`; exits non-zero on timeout/error. There is no cancel tool — the waiter self-terminates.
 
+On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pending_forms(session_id)` → `answer_form(...)`, then re-arm `watch_session`. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
+
 > **Syntax pitfall:** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
+
+## oneshot_session
+
+`oneshot_session(prompt, agent_name?, model?, reasoning_effort?, agent_args?, cwd?, timeout_ms?, keep_workspace?)` — runs a task fire-and-forget end-to-end inside ONE tool call and returns the agent's final answer. Registered as tool `oneshot_session`. Use this when you want the answer now; use `launch_session` + `watch_session` for interactive/long-lived agents.
+
+1. `launch_session({agent_name, initial_prompt: prompt, ...})` (agent_name auto-generated `oneshot-<6 digits>` when omitted; any launch failure is returned verbatim, including `workspace_id` for orphan cleanup).
+2. Blocking `herdr agent wait <agent> --until done --until blocked --timeout <ms>`.
+3. `herdr agent get` → final `agent_status`:
+   - `done` (or unknown after a successful wait) → answer extracted from `GET /session/{id}/message` (last finished assistant *text* part).
+   - `blocked` → `result: null` + `pending_forms` (answer separately via `answer_form`).
+4. `herdr workspace close <workspace_id>` unless `keep_workspace: true`.
+
+Returns `{"status":"ok|blocked|timeout|error","result","agent_name","session_id","workspace_id","agent_status","workspace_closed","wait_exit_code","pending_forms"?,...}`. On `timeout` the workspace is **left open** for inspection (`herdr workspace close <id>` to clean up). Never crashes.
+
+Live smoke: `HERMES_ONESHOT_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_oneshot_live_smoke -q` (opt-in; needs `herdr` on PATH).
+
+## Why herdr for launching (vs the OpenCode API directly)
+
+New sessions are launched through herdr TUIs, not via the OpenCode REST API alone, for two measured reasons:
+
+- **Shell tools freezing (subagent hang bug, upstream OpenCode #6573).** Sessions created REST-only (no interactive TUI driving them) can hang: shell tool calls in subagents freeze and the session never completes. Driving the agent through a herdr TUI pane avoids this class of hang — the agent runs as a real interactive terminal process.
+- **Readiness/session-id discovery.** A fresh TUI + `herdr agent prompt` gives a reliable readiness gate (`interactive_ready`) and surfaces the OpenCode session id via `herdr agent get` (`agent_session.value`) only after the first prompt is processed — REST-only creation offers no equivalent signal.
+
+Everything else (listing, forms, events, messages) goes through the OpenCode HTTP API directly; herdr is used only for launch, status (`agent get/list`), wake (`agent wait`), and workspace lifecycle (create/close).
+
+> **TODO (follow-up issue #4):** a configuration switch to enable/disable herdr for new sessions (REST-native launch) vs. the herdr default — default stays herdr until the upstream hang is fixed.
 
 ## pilot_workflow
 

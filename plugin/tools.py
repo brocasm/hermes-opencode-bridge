@@ -300,6 +300,11 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     2. ``watch_session({agent_name})`` → ``{agent_name, handle, pid, command}``
     3. Run ``command`` as a background process with notify-on-complete (the
        Hermes gateway mechanism) → Hermes wakes when the waiter exits.
+    4. On a ``blocked`` wake the agent is usually waiting on an ask-user form:
+       ``list_pending_forms({session_id})`` → ``answer_form(...)``, then re-arm
+       this watch. On a ``done`` wake, read the outcome via ``list_sessions``
+       / the session messages — or use ``oneshot_session`` when the answer is
+       wanted inside a single tool call.
 
     The waiter is a plain ``herdr agent wait`` subprocess: exits 0 when the
     agent reaches one of ``until`` (repeat-flag syntax), exits non-zero on
@@ -336,9 +341,14 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                 matched = ag["name"]
                 break
         if not matched:
+            hint = ""
+            if not session_id.startswith("ses_"):
+                hint = (" (this does not look like an OpenCode session id — a herdr "
+                        "workspace id like w14 or a pane id is not one; pass the agent's "
+                        "agent_name instead, see herdr agent list)")
             return json.dumps({"status": "error",
                                "detail": (f"no herdr agent found for session_id {session_id!r}; "
-                                          "pass agent_name or launch_session first")})
+                                          "pass agent_name or launch_session first" + hint)})
         if agent_name and agent_name != matched:
             return json.dumps({"status": "error",
                                "detail": (f"agent_name {agent_name!r} does not match "
@@ -644,6 +654,190 @@ def _slugify(name: str) -> str:
     if not re.match(r"^[a-z]", s):
         s = "w" + s
     return s
+
+
+def _extract_final_text(messages: list) -> str | None:
+    """Last non-empty assistant text part from a session message list.
+
+    Message shape (verified live against GET /api/session/{id}/message):
+    ``{type: "assistant", finish: <str|null>, content: [{type, text}, ...]}``
+    — text parts only (reasoning/tool parts carry no final answer). Returns
+    None when no finished assistant text exists yet.
+    """
+    if not isinstance(messages, list):
+        return None
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("type") != "assistant":
+            continue
+        if not msg.get("finish"):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        texts = [str(p.get("text") or "").strip() for p in content
+                 if isinstance(p, dict) and p.get("type") == "text" and p.get("text")]
+        texts = [t for t in texts if t]
+        if texts:
+            return "\n".join(texts)
+    return None
+
+
+def _last_assistant_text(session_id: str) -> str | None:
+    """Fetch GET /session/{id}/message and extract the final assistant text."""
+    with _client.build_client() as c:
+        resp = c.get(f"/session/{session_id}/message")
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        return _extract_final_text(items if isinstance(items, list) else [])
+
+
+def _oneshot_wait(argv: list[str], timeout_s: float) -> tuple[int | None, str]:
+    """Run a blocking `herdr agent wait` and classify its outcome.
+
+    Returns (exit_code, status) where status is:
+      - "done"    — exit 0 (matched --until; the agent reached done/blocked —
+                    callers distinguish via agent get)
+      - "timeout" — subprocess TimeoutExpired
+      - "error"   — exit != 0 (herdr error / waiter timeout flag fired)
+    """
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    if r.returncode == 0:
+        return 0, "done"
+    detail = (r.stderr or r.stdout or "").strip()[:200]
+    return r.returncode, f"error: exit {r.returncode}: {detail}"
+
+
+def oneshot_session(params: dict | None = None, **kwargs) -> str:
+    """Fire-and-forget one-shot task: launch → wait → read → close.
+
+    ``launch_session`` + ``watch_session`` leaves the agent running and wakes
+    Hermes on done/blocked — right for interactive oversight, overkill when
+    the caller just wants the answer inside one tool call. This tool composes
+    the full lifecycle synchronously:
+
+    1. ``agent_name`` (auto ``oneshot-<6 digits>``) validated like launch.
+    2. ``launch_session({agent_name, initial_prompt: prompt, ...})`` — any
+       launch failure returns its JSON verbatim (incl. workspace_id so the
+       caller can close an orphan).
+    3. Blocking ``herdr agent wait <agent> --until done --until blocked``
+       (repeat-flag syntax; bounded by timeout_ms).
+    4. ``agent get`` → final agent_status; when ``done`` the answer is
+       extracted from the OpenCode session messages
+       (``GET /session/{id}/message``, last finished assistant text).
+       When ``blocked`` the answer is null and ``pending_forms`` lists any
+       ask-user form awaiting ``answer_form``.
+    5. ``herdr workspace close <id>`` unless ``keep_workspace``.
+
+    Returns JSON ``{status: ok|blocked|timeout|error, result, agent_name,
+    session_id, workspace_id, agent_status, workspace_closed, ...}``.
+    Never crashes.
+    """
+    params = params or {}
+    prompt = params.get("prompt", kwargs.get("prompt"))
+    if not prompt or not isinstance(prompt, str):
+        return json.dumps({"status": "error", "detail": "prompt is required"})
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    if not agent_name:
+        agent_name = "oneshot-" + str(int(time.time() * 1000))[-6:]
+    if not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error",
+                           "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+    try:
+        timeout_ms = int(params.get("timeout_ms", kwargs.get("timeout_ms", 1800000)) or 1800000)
+        timeout_ms = max(1000, min(86400000, timeout_ms))
+    except Exception:
+        timeout_ms = 1800000
+    keep_workspace = bool(params.get("keep_workspace", kwargs.get("keep_workspace", False)))
+    agent_args = params.get("agent_args", kwargs.get("agent_args", []))
+    if not isinstance(agent_args, list) or not all(isinstance(a, str) for a in agent_args):
+        return json.dumps({"status": "error", "detail": "agent_args must be a list of strings"})
+
+    launch_params: dict = {"agent_name": agent_name, "initial_prompt": prompt,
+                           "agent_args": agent_args}
+    for key in ("model", "reasoning_effort", "cwd"):
+        val = params.get(key, kwargs.get(key))
+        if val:
+            launch_params[key] = val
+    launched_raw = launch_session(launch_params)
+    try:
+        launched = json.loads(launched_raw)
+    except Exception:
+        return json.dumps({"status": "error",
+                           "detail": f"launch_session returned non-JSON output: {launched_raw[:200]}"})
+    if launched.get("status") != "ok":
+        return launched_raw  # verbatim: carries workspace_id for orphan cleanup
+    workspace_id = launched.get("workspace_id")
+    session_id = launched.get("session_id")
+
+    out: dict = {"agent_name": agent_name, "session_id": session_id,
+                 "workspace_id": workspace_id, "result": None}
+
+    def _close_workspace() -> bool:
+        if keep_workspace or not workspace_id:
+            return False
+        try:
+            _herdr_result(["herdr", "workspace", "close", workspace_id], timeout=15.0)
+            return True
+        except Exception:
+            return False
+
+    wait_argv = ["herdr", "agent", "wait", agent_name,
+                 "--until", "done", "--until", "blocked",
+                 "--timeout", str(timeout_ms)]
+    exit_code, wait_status = _oneshot_wait(wait_argv, timeout_ms / 1000.0 + 30.0)
+    out["wait_exit_code"] = exit_code
+
+    if wait_status == "timeout":
+        out.update({"status": "timeout",
+                    "detail": (f"agent {agent_name} did not reach done/blocked within "
+                               f"{timeout_ms} ms; workspace left open for inspection "
+                               f"(close manually with herdr workspace close {workspace_id})"),
+                    "workspace_closed": False})
+        return json.dumps(out)
+    if wait_status.startswith("error"):
+        out.update({"status": "error", "detail": wait_status,
+                    "workspace_closed": _close_workspace()})
+        return json.dumps(out)
+
+    try:
+        gr = _herdr_result(["herdr", "agent", "get", agent_name], timeout=10.0)
+        gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+        agent_status = gagent.get("agent_status")
+    except Exception:
+        agent_status = None
+    out["agent_status"] = agent_status
+
+    if agent_status == "blocked":
+        pending: list = []
+        if session_id:
+            try:
+                pending = json.loads(list_pending_forms({"session_id": session_id})).get("forms") or []
+            except Exception:
+                pending = []
+        out.update({"status": "blocked",
+                    "detail": ("agent is blocked (likely awaiting an ask-user form); "
+                               "answer via answer_form or inspect the workspace"),
+                    "pending_forms": pending,
+                    "workspace_closed": _close_workspace()})
+        return json.dumps(out)
+
+    # done (or status unknown after a successful wait): extract the answer.
+    if session_id:
+        try:
+            out["result"] = _last_assistant_text(session_id)
+        except Exception as e:
+            out["result_error"] = str(e)
+    out.update({"status": "ok",
+                "workspace_closed": _close_workspace()})
+    if out["result"] is None and "result_error" not in out:
+        out["note"] = ("no finished assistant text found in session messages; "
+                       "the agent may still be producing output — inspect the "
+                       "session or use herdr agent read")
+    return json.dumps(out)
 
 
 def delegate_new_session(params: dict | None = None, **kwargs) -> str:
