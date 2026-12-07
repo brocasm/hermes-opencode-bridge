@@ -28,6 +28,15 @@ book-keeping, not a GSD artifact.
 8. **Phase 10 — verify + close** — tests, gates, STATE/ROADMAP.
 9. **Phase 10 — learning** — same three steps as (5).
 
+## Logbook — MAIN COURANTE (required, PO 2026-12-07)
+
+`.planning/MAIN-COURANTE.md` is an **append-only** pilot journal: every question the OpenCode
+agent asks (ask-user form, end-of-turn text, discuss question) and every decision Hermes takes,
+with the options offered, the answer chosen and **why**. Entry is written **at the moment of the
+gate**, never reconstructed later. Each entry carries its source (`AGENT` / `PILOTE` / `PO`), its
+evidence (commit, pid, output), and whether the wording is verbatim or summarised. It is not a GSD
+artifact: never feed it to an agent.
+
 ## Closing deliverable (explicitly requested by the PO)
 
 At the end of the final phase, produce a **two-column comparison**, sourced from what actually

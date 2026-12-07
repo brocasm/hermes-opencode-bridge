@@ -1,0 +1,249 @@
+# MAIN COURANTE — Pilotage Hermes du bridge (journal des décisions et des questions)
+
+> **Rôle** : journal **append-only** du pilote. Chaque question posée par l'agent OpenCode
+> (formulaire ask-user, texte de fin de tour, ou question de discuss) et chaque décision prise
+> par Hermes y est consignée avec **les options proposées, la réponse retenue et le pourquoi**.
+> Ce fichier n'est pas un artefact GSD : il n'entre pas dans le pipeline
+> (discuss/plan/execute) et ne doit jamais servir d'entrée à un agent — c'est la mémoire du
+> pilotage, lisible par le PO.
+>
+> **Protocole de tenue** : à chaque réveil de watcher, à chaque gate répondu, à chaque arbitrage,
+> **une entrée est ajoutée immédiatement** — jamais reconstituée plus tard. Une entrée indique
+> sa source (`AGENT` = OpenCode a demandé, `PILOTE` = Hermes a tranché seul, `PO` = décision
+> humaine), sa preuve (commit, pid, sortie) et si le libellé est verbatim ou résumé.
+
+**Projet** : `hermes-opencode-bridge` — milestone v1.1 « Session Wake & Resume »
+**Pilote** : Hermes (`default`) · **PO** : Kirosbr
+**Ouverture** : 2026-12-07 · **Dernière entrée** : voir la fin du fichier
+
+---
+
+## A. Questions posées par l'agent OpenCode — phase 9, étape *discuss*
+
+Source : `09-DISCUSSION-LOG.md` (verbatim des options). Les 8 questions ont été posées par
+l'agent de discussion ; les réponses ont été tranchées par Hermes au titre de la délégation de
+pilotage (mode autonome), puis reproduites ici avec la justification.
+
+### Q-01 — Faut-il étendre `watch_session` ou créer un outil `watch_events` dédié ?
+- **Options proposées** : (a) étendre `watch_session` avec des paramètres optionnels ; (b) nouvel
+  outil générique dédié ; (c) l'agent choisit.
+- **Réponse retenue** : **(a) étendre `watch_session`**.
+- **Pourquoi** : la sémantique ne diverge pas (un watcher reste un watcher), le compteur d'outils
+  reste à 11 pour laisser la place à `cancel_watch` en phase 10 (WAKE-08), et un second outil
+  aurait dupliqué la même logique d'armement. La note v2 « split only if semantics diverge » est
+  respectée : ici elles ne divergent pas.
+- **Preuve** : `09-CONTEXT.md`, plan 09-03 (arc `loop_through_blocked` opt-in).
+
+### Q-02 — `loop_through_blocked` : paramètre par appel ou réglage global persistant ?
+- **Options** : (a) paramètre par appel ; (b) config persistante ; (c) les deux (param > config) ;
+  (d) l'agent choisit.
+- **Réponse retenue** : **(a) paramètre par appel, défaut OFF**.
+- **Pourquoi** : pas d'état caché global, décision explicite par watch, cohérent avec le CLI
+  existant. Une config globale aurait créé un comportement « magique » difficile à diagnostiquer
+  quand un wake part en boucle.
+- **Preuve** : `8c8d753 feat(09-03): opt-in bounded-loop arc`, `ddb1a54` (régression défaut OFF).
+
+### Q-03 — Forme du champ `rearm` : enum 2 valeurs ou objet structuré ?
+- **Options** : (a) `rearm: "re-arm-fresh" | "drop"` + `next_action` texte ; (b) objet
+  `{action, reason, session_state}` ; (c) l'agent choisit.
+- **Réponse retenue** : **(a) enum + texte**.
+- **Pourquoi** : surface minimale à maintenir, décodable par le LLM au réveil, pas de risque de
+  divergence entre le schéma et l'usage réel. Un objet structuré aurait figé une sémantique
+  (session_state) qu'on ne sait pas encore calculer de façon fiable — d'où le `busy` transitoire
+  observé plus tard.
+- **Preuve** : contrat de payload, plan 09-04 (`18b3cde`, `105bbbd`).
+
+### Q-04 — Contenu du payload de wake : minimal utile, ultra-minimal, ou snapshot riche ?
+- **Options** : (a) `fired_event` + statut + `session_id` + `outcome` + indicateur formulaire ;
+  (b) ultra-minimal (Hermes re-query à chaque réveil) ; (c) snapshot riche (time.busy/idle, nb
+  formulaires, dernière erreur).
+- **Réponse retenue** : **(a) set minimal utile, JSON une ligne**.
+- **Pourquoi** : (b) aurait imposé un appel API supplémentaire à chaque réveil ; (c) aurait
+  dépassé le mode concise du gateway (WAKE-06). (a) donne au pilote de quoi classer le réveil
+  sans re-query systématique.
+- **Preuve** : `18b3cde` (essentials-first payload order).
+
+### Q-05 — Budget de temps de l'arc : réutiliser `--timeout-ms` ou knob séparé ?
+- **Options** : (a) réutiliser `--timeout-ms` ; (b) `--loop-timeout-ms` dédié ; (c) l'agent choisit.
+- **Réponse retenue** : **(a) réutiliser `--timeout-ms`**.
+- **Pourquoi** : un seul knob, sémantique claire « durée de vie du process watcher ». Deux knobs
+  = deux sources de vérité et une ambiguïté sur ce qui gagne.
+- **Preuve** : `4ccfea8` (mid-arc timeout sur le budget existant).
+
+### Q-06 — À l'expiration du timeout en mode boucle : `rearm: drop` ou `rearm: fresh` ?
+- **Options** : (a) exit 2 + wake + `rearm: drop` ; (b) exit 2 + wake + `rearm: fresh`
+  (supervision continue automatique) ; (c) l'agent choisit.
+- **Réponse retenue** : **(a) `drop`** — le ré-armement reste explicite, côté Hermes.
+- **Pourquoi** : un `rearm: fresh` automatique transforme un timeout structurel en boucle de
+  ré-armement infinie. Le pilote doit voir passer chaque ré-armement, c'est aussi ce qui nous a
+  permis de repérer le re-fire d'événement historique.
+- **Preuve** : `c841eef feat(09-02): wake on quiet streams — one deadline, exit 2 not 3`.
+
+### Q-07 — Détection d'un `blocked` non confirmé : nouveau statut ou champ additif ?
+- **Options** : (a) champ `form_confirmed: true|false`, enum de statuts inchangée ; (b) statut
+  `blocked-unconfirmed` dédié ; (c) l'agent choisit.
+- **Réponse retenue** : **(a) champ additif**.
+- **Pourquoi** : l'enum `done|blocked|timeout|error` reste stable (compatibilité consommateur,
+  WAKE-06 « enrichissement additif »), et le pilote garde la responsabilité de vérifier via
+  `list_pending_forms` quand le drapeau est faux. Un statut dédié aurait dupliqué `blocked`.
+- **Preuve** : `6c1ff31` (loud fail-open form check).
+
+### Q-08 — Détection `blocked` : in-stream uniquement ou dual-path avec fallback API ?
+- **Options** : (a) in-stream `form.created`/`permission.asked` + check API en fallback (chutes
+  SSE, arm-time) ; (b) in-stream strictement.
+- **Réponse retenue** : **(a) dual-path**.
+- **Pourquoi** : WAKE-01 visait les **types fantômes** (noms d'événements inventés), pas la
+  suppression du fallback. In-stream seul aurait régressé la résilience si le flux SSE tombe —
+  et le flux est tombé plusieurs fois ce soir (exit 3 avant correctif).
+- **Preuve** : `4ccfea8` (arm-time blocked via API form-poll fallback).
+
+---
+
+## B. Décisions prises par le pilote (Hermes)
+
+### DP-01 — Canal de réveil = notify-on-complete d'un process tracké ; `hermes chat` CLI exclu
+**Pourquoi** : le gateway envoie une notification de fin de process ; c'est le seul mécanisme qui
+réveille réellement la session Hermes. Le CLI `hermes chat` n'a pas ce lien de parenté et n'aurait
+créé qu'une session orpheline de plus.
+**Preuve** : `plugin/tools.py` retourne `wake_requires: terminal(background=true, notify=true)` ou
+équivalent ; `watch_session` ne spawn rien.
+
+### DP-02 — MQTT rejeté
+**Pourquoi** : aucun client MQTT dans Hermes, broker redondant avec une file locale, et le besoin
+est de l'état local durable, pas du transport.
+**Preuve** : discussion du 2026-12-07, todo `gateway-wake-queue-relay` avant retrait.
+
+### DP-03 — Option A retenue : un unique relais tracké `plugin/relay.py` — **SUPERSEDED par DP-08**
+**Pourquoi (à l'époque)** : coût constant, un seul process quel que soit le nombre de sessions,
+et une notification par wake.
+**Statut** : abandonnée. Voir DP-08. Le todo correspondant a été supprimé (`596a2ba`), pas
+seulement archivé — pour qu'aucune phase ne le replanifie.
+
+### DP-04 — Le relais, s'il existait, pollerait REST et jamais SSE
+**Pourquoi** : un relais qui consomme SSE hérite de toute la fragilité du flux (exit 3 observé
+trois fois). Reste valable comme principe pour 10-B : le replay durable passe par REST, le SSE
+n'est qu'un accélérateur.
+
+### DP-05 — Ne jamais lancer un exécuteur de phase depuis Hermes
+**Source** : PO (`« on agit uniquement sur l'orchestrateur OpenCode »`).
+**Pourquoi** : c'est l'orchestrateur qui sait quelle wave est en vol ; un lancement externe crée
+le doublon qu'on a effectivement produit (`bridge-p9-execute` + `bridge-gsd-phase9`).
+**Preuve** : aucune session lancée depuis 20:00 ; wave 3 et 4 parties seules.
+
+### DP-06 — Aucun prompt pour déclencher une wave ; un prompt sert à corriger/ répondre
+**Source** : PO, correction explicite.
+**Pourquoi** : l'orchestrateur est la boucle GSD, il enchaîne seul. Le prompt « lance la wave 3 »
+était de trop (il a eu un effet utile — déclenchement de la compression de contexte — mais ce
+n'était pas au pilote de le faire).
+**Preuve** : `af599e9` (règle encodée dans le skill).
+
+### DP-07 — Deux veilles, deux rôles distincts
+**Pourquoi** : `STATE.md` ne bouge qu'à la fin d'un plan → une question ask-user en milieu de wave
+serait invisible. Donc : `STATE.md` = progression, SSE sur la session orchestrateur = gates.
+**Preuve** : `af599e9` ; watchers `736525` (SSE) et `803031` (inotify).
+
+### DP-08 — Architecture de wake : curseur par watch + journal durable comme vérité, **sans** file ni relais
+**Source** : objection PO (le gateway ne peut pas être broker) puis vérification du réel.
+**Pourquoi** : le gateway ne peut ni héberger un consommateur longue durée, ni se ré-armer, ni
+réveiller une session — il ne peut qu'observer. Un wake est un **prompt** pour l'orchestrateur
+existant, donc rien n'a besoin de passer par un second process. Ce qui manque n'est pas une file,
+c'est un **curseur** : sans lui un ré-armement rejoue le passé (reproduit le 2026-12-07).
+**Preuve** : `d4a5b1a`, `596a2ba` (todo supprimé), `references/wake-architecture.md` réécrit.
+
+### DP-09 — `--until blocked` seul sur la session de l'orchestrateur
+**Pourquoi** : l'état de session API est *turn-scoped* — `done` sort à chaque fin de tour, donc un
+watch sur `done` réveille en boucle sur des fins de tour qui ne sont pas des fins de work.
+`blocked` reste le seul signal exploitable sans curseur.
+**Preuve** : trois réveils `done` immédiats constatés (`already in target state`).
+
+### DP-10 — `inotifywait` sur le **répertoire**, pas sur le fichier
+**Pourquoi** : GSD écrit `STATE.md` atomiquement (remplacement d'inode) ; un watch de fichier meurt
+en exit 1 au premier remplacement — constaté à 19:59.
+**Preuve** : `105cabf`, watcher de répertoire `--include 'STATE\.md$'` opérationnel depuis.
+
+### DP-11 — Pas de redéploiement du plugin pendant la phase
+**Pourquoi** : l'exécuteur modifie `plugin/` ; synchroniser vers `~/.hermes/plugins/` en cours de
+phase produirait un état mixte (code repo + code installé divergents). Le déploiement attend 09-05
+qui le prévoit explicitement.
+**Preuve** : plan 09-05 (repo → install sync) ; todo `p9-deploy`.
+
+### DP-12 — Tuer les waiters dont la cible est terminée
+**Pourquoi** : un waiter sur une session déjà finie produit un réveil périmé qui fait perdre un
+tour de pilotage. Fait pour `proc_3c6fee29e025`.
+**Preuve** : log `105cabf`.
+
+### DP-13 — Phase 10 réécrite en 3 items, GATE-01 ajoutée, relay hors périmètre
+**Pourquoi** : deux des trois critères d'origine reposaient sur des choses non prouvées (route
+event-log jamais appelée avec succès) ou retirées (relais gateway). Laisser un critère de succès
+sur un endpoint non vérifié, c'est l'équivalent de « 4/5 plans donc prêt » — exactement l'erreur
+que le PO m'a corrigée.
+**Preuve** : `596a2ba`, `10-REWRITE-NOTES.md`, `ROADMAP.md`, `REQUIREMENTS.md`.
+
+### DP-14 — Hermes édite lui-même les artefacts des phases inactives
+**Source** : PO (deux messages, le second tranche définitivement).
+**Pourquoi** : Hermes détient les skills/plugin GSD ; éditer un texte de gouvernance ne justifie
+ni une session OpenCode ni un agent build (piste abandoned). Frontière : phase **en cours** →
+l'orchestrateur OpenCode possède ses artefacts ; phase **inactive** → Hermes.
+**Preuve** : skill `hermes-opencode-bridge` § « GSD artifact governance », OpenViking.
+
+### DP-15 — Commit de gouvernance isolé
+**Pourquoi** : `config.json`, `state.json`, `.bak` et `research/.cache/` traînaient déjà modifiés
+avant mon intervention ; les embarquer dans un commit de réécriture rend le diff illisible et
+attribue à tort des changements d'état à une décision de gouvernance.
+**Preuve** : `596a2ba` ne contient que 5 fichiers de gouvernance (après `reset --soft` + re-commit).
+
+### DP-16 — Aucun critère de succès sur un endpoint jamais appelé avec succès
+**Pourquoi** : `GET /api/experimental/session/:id/log?after=&follow=` a renvoyé
+`400 InvalidRequestError ["sessionID"]` sur quatre variantes. Le critère 10-B exige donc la
+vérification de la route **avant** planification.
+**Preuve** : `REQUIREMENTS.md` WAKE-09 reformulé.
+
+### DP-17 — Apprentissage et rapport de clôture inscrits dans la séquence
+**Source** : PO.
+**Pourquoi** : sans étape explicite, les leçons restent dans la conversation et repartent avec le
+contexte. Séquence : learning après chaque phase, puis rapport final en deux colonnes
+« stratégie de pilotage » vs « améliorations bridge ».
+**Preuve** : `.planning/PILOT-PLAN-v1.1.md`, commit `8cf3240`.
+
+---
+
+## C. Événements traités sans question de l'agent
+
+### E-01 — Réveil `permission.asked` sur l'exécuteur de wave 2 (2026-12-07, ~19:0x)
+- **Payload** : `{"status":"blocked","fired_event":"permission.asked","form_confirmed":true}`.
+- **Vérification faite** : `list_pending_forms` → 0 ; `GET /api/session/{id}/permission` →
+  `{"data":[]}` ; session `busy`.
+- **Décision** : **ne pas répondre** — il n'y avait rien à répondre, la permission était
+  transitoire. Fabriquer une réponse aurait été un faux geste de pilotage.
+- **Conséquence** : todo `permission-prompts-not-answerable.md` + exigence **GATE-01** (une
+  permission doit être répondable par outil), et payload à enrichir `gate: form|permission`.
+
+### E-02 — Second réveil identique = re-fire d'événement historique
+- **Cause** : aucun curseur ; un ré-armement relit le flux et re-matche le passé.
+- **Décision** : armer `--until done` seul pour cette session, et porter le correctif en 10-A
+  (curseur persistant) plutôt qu'en rustine.
+- **Preuve** : `9dd7c86`.
+
+### E-03 — `herdr agent wait --until working` sorti en timeout, agent pourtant vivant
+- **Vérification** : `herdr agent explain` → `state: idle`, 0 formulaire ; c'était une attente de
+  sous-agent, pas un blocage.
+- **Décision** : ne pas traiter un timeout de veille comme un blocage ; vérifier l'état réel avant
+  toute action. Règle encodée dans le skill.
+
+### E-04 — Réveil `STATE.md` à 20:26 : `completed_plans: 3` mais exécuteur encore `busy`
+- **Décision** : ne pas conclure « wave fermée » sur le seul compteur ; STATE précède la fin du
+  tour de l'exécuteur. Conséquence : toujours croiser STATE + session + commits.
+- **Preuve** : log `74d385c`.
+
+---
+
+## D. Points ouverts (à ne pas oublier)
+
+- **U-01** — Forme exacte de la route du journal durable (`event-log` / `log`) : non résolue.
+  Bloque 10-B. À sonder contre le service vivant avant planification.
+- **U-02** — Aucun outil pour répondre à une permission : si une permission reste pendante,
+  l'exécuteur se fige et le pilote est aveugle (GATE-01, 10-C).
+- **U-03** — Pas de curseur : tout ré-armement peut rejouer un événement déjà traité (10-A).
+- **U-04** — Budget de contexte de l'orchestrateur : 43 % après compression à 3/5 plans ; non
+  mesuré pour les waves 4-5 + vérification. Si ça sature, la stratégie « un seul orchestrateur »
+  devra prévoir un point de reprise.
