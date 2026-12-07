@@ -40,6 +40,20 @@ wake_requests(id PK, target_session_id, reason, payload JSON,
 - **Expiry**: rows older than `timeout_ms` of their watch (or 24 h default) flip to `expired`
   so a stale wake cannot fire days later.
 
+### Transport rule: the relay polls REST, never SSE (learned live 2026-12-07)
+
+Measured on the installed v1.1: `SSE_READ_TIMEOUT_S = 10` versus the server's 15 s heartbeat
+means every quiet stretch raises a read timeout, and `MAX_CONSECUTIVE_ERRORS = 15` turns that
+into exit 3 after ~150 s — reproduced three times, including during an active execution
+(`proc_1a7b4b7f2c06` died while the session was `working`). The phase 9 fix repairs the
+watcher, but the relay must not inherit the same fragility: it polls `GET /session/{id}` and
+`GET /session/{id}/form` on an interval and derives done/blocked itself. An SSE stream may
+later be added as an accelerator only, with REST polling as the source of truth.
+
+Verified workaround while v1.1 is unfixed: `herdr agent wait <agent> --until done --until
+blocked --timeout <ms>` reads the TUI state instead of the SSE stream, so it is immune to this
+defect (accepting the known false-positive on subagent spawn).
+
 ### Rejected: MQTT
 
 - Hermes has no MQTT client, so a broker would still need a gateway-side bridge — same work,
