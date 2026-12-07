@@ -2,11 +2,39 @@
 created: 2026-12-07T17:02:00Z
 title: watch_session spawns an untracked waiter, so no wake ever fires
 area: tooling
-severity: blocker
+severity: major
+resolves_phase: 9
 files:
   - plugin/tools.py:500-520
   - plugin/watcher.py:100-176
 ---
+
+## Status: already planned in phase 9 — no scope change
+
+Both defects reproduced live on 2026-12-07 are **explicit must-haves of phase 9**:
+
+- `09-01-PLAN.md`: *"watch_session in opencode mode spawns no process: it returns status
+  armed, pid null, a gateway-runnable command list, and wake_requires naming
+  notify_on_complete."*
+- `09-02-PLAN.md`: *"SSE_READ_TIMEOUT_S is greater than the 15 s server heartbeat interval,
+  and the run deadline is enforced on heartbeat-only iterations and on the exception path, so
+  a quiet or silent stream exits 2 at timeout_ms instead of exiting 3 before the budget."*
+
+Dedupe/takeover of two watchers on one session is explicitly deferred to **Phase 10** in
+09-02, so phase 10 must not be touched for this.
+
+## Second defect found live: exit 3 on a quiet stream
+
+Installed `plugin/watcher.py` sets `SSE_READ_TIMEOUT_S = 10.0` while the OpenCode server
+heartbeats every 15 s. On a quiet session the stream read times out every 10 s, each timeout
+counts one error, and after `MAX_CONSECUTIVE_ERRORS = 15` (~150 s) `run()` returns
+`3 / "OpenCode event stream unreachable"` — long before `timeout_ms`. Reproduced: a tracked
+waiter (`proc_923755732057`) died with exit 3, while an 8 s foreground run of the same command
+returned exit 2 (`timeout`) because its deadline landed before the first read timeout.
+
+Consequence: **the installed v1.1 has no reliable wait mechanism at all** — untracked when
+spawned by the tool, and short-lived when launched tracked. Until phase 9 executes, the pilot
+must re-check manually instead of trusting a waiter.
 
 ## Problem
 
