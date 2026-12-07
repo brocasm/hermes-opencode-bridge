@@ -247,3 +247,33 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **U-04** — Budget de contexte de l'orchestrateur : 43 % après compression à 3/5 plans ; non
   mesuré pour les waves 4-5 + vérification. Si ça sature, la stratégie « un seul orchestrateur »
   devra prévoir un point de reprise.
+
+### E-05 — Watcher SSE sur l'orchestrateur expiré à son échéance (22:02, exit 2)
+- **Payload** : `{"status":"timeout","matched":null,"rearm":"drop","detail":"timeout"}`.
+- **Vérification** : armé à 20:02 avec `--timeout-ms 7200000` → sortie à 22:02, soit **exactement 2 h**.
+  Ce n'est pas un bug (j'ai d'abord soupçonné une échéance courte, `date` a tranché : il est 22:02).
+- **Décision** : ré-armer immédiatement (`proc_4ebb0ed19e62`, pid 893684) et **noter la limite** : un
+  watch de gate avec un budget de 2 h peut expirer sans réveil si une wave dure plus longtemps —
+  l'expiration est honnête, mais elle est silencieuse pour le workflow. Le PLAN de la 10-A doit
+  exprimer le timeout comme un état de watch persistant (visible), pas comme une fin de process.
+- **Pourquoi pas de re-arm automatique** : la règle Q-06 (`rearm: drop`) reste bonne — c'est le
+  pilote qui décide. Mais il faut que `MAIN-COURANTE` porte la trace de chaque expiration.
+
+### E-06 — La TUI herdr de l'orchestrateur a disparu ; la session, elle, tourne toujours
+- **Constat** : `herdr agent get bridge-gsd-phase9` → `agent_not_found` ; `herdr workspace list` ne
+  montre plus que `wG` (`~`) et `w15` (`hermes-gsd-discuss-20`). Le workspace `w1B` n'existe plus.
+- **Mais** : `GET /api/session/ses_db04294b…` → `orchestrator-gsd`, `tokens.input` 2 771 615,
+  `outcome: succeeded` ; l'exécuteur `ses_dadf4c394…` « Execute plan 09-05 wave 5 » est **busy** ;
+  le commit `30e7373 docs(09-05): README final pass` est déjà sur disque. **Le workflow continue
+  sans TUI.**
+- **Décision** : ne rien relancer. Continuer à observer par **identifiant de session** (SSE + API),
+  répondre aux gates par `answer_form` (API, sans pane). Ne pas recréer un agent herdr pour
+  « remplacer » l'orchestrateur : ce serait le doublon qu'on a déjà payé une fois.
+- **Conséquence stratégie** : le **pane est une vue éphémère**, la **session est l'identité**. Toute
+  stratégie de pilotage bâtie sur `herdr agent prompt` casse dès que la TUI meurt — donc la
+  correction d'un orchestrateur doit passer par l'API de session, et le prompt-pane devient un
+  confort, pas un canal garanti.
+- **Conséquence bridge (à porter au rapport final)** : `prompt_session(session_id, text)` en outil
+  de première classe, plus un état de session exposé sans ambiguïté (`busy` et `idle` coexistent
+  sur cette session — un booléen `running` dérivé serait plus sûr qu'un raisonnement sur deux
+  champs).
