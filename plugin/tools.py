@@ -396,7 +396,8 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     ``launch_session`` with this tool:
 
     1. ``launch_session(...)`` → ``{agent_name, session_id}``
-    2. ``watch_session({session_id})`` → ``{handle, pid, command, watch_mode}``
+    2. ``watch_session({session_id})`` → ``{handle, command, watch_mode,
+       wake_requires}`` — no process is spawned here, ``pid`` is None.
     3. Run ``command`` as a background process with notify-on-complete (the
        Hermes gateway mechanism) → Hermes wakes when the waiter exits.
     4. On a ``blocked`` wake the agent is usually waiting on an ask-user
@@ -405,12 +406,12 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
        ``list_sessions`` / the session messages — or use
        ``oneshot_session`` when the answer is wanted in one tool call.
 
-    OpenCode-native by default and token-free while waiting: a detached
-    ``python <plugin>/tools.py watch`` subprocess (plugin/watcher.py)
+    OpenCode-native by default and token-free while waiting: the gateway
+    runs the returned ``command`` (``python <plugin>/tools.py watch``,
+    plugin/watcher.py) as a background terminal with notify-on-complete; it
     consumes the OpenCode SSE stream (``GET /event``, filtered to the
-    session) and only
-    falls back to API polling if the stream drops — zero LLM tokens either
-    way; the LLM runs only at the wake. herdr is a *launch* workaround
+    session) and only falls back to API polling if the stream drops — zero
+    LLM tokens either way; the LLM runs only at the wake. herdr is a *launch* workaround
     (OpenCode #6573 shell-tool freeze); the watcher does not depend on it.
     Pass ``watch_mode="herdr"`` for the legacy ``herdr agent wait`` waiter
     (requires an agent_name; herdr only). There is no cancel tool — the
@@ -467,6 +468,26 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         for status in until:
             argv += ["--until", status]
         argv += ["--timeout", str(timeout_ms)]
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError as e:
+            return json.dumps({"status": "error", "detail": f"failed to arm wake waiter: {e}"})
+        return json.dumps({
+            "status": "armed",
+            "agent_name": agent_name,
+            "session_id": session_id,
+            "watch_mode": watch_mode,
+            "until": until,
+            "timeout_ms": timeout_ms,
+            "handle": f"wait-{proc.pid}",
+            "pid": proc.pid,
+            "command": argv,
+            "note": ("background waiter armed (token-free while waiting); pair with "
+                     "notify-on-complete so the gateway wakes Hermes when it exits "
+                     "(done/blocked, timeout, or error)"),
+        })
     else:
         explicit_session_id = session_id if (session_id and not agent_name) else None
         if session_id:
@@ -498,27 +519,25 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                 "--session-id", session_id,
                 "--until", ",".join(until),
                 "--timeout-ms", str(timeout_ms)]
-
-    try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError as e:
-        return json.dumps({"status": "error", "detail": f"failed to arm wake waiter: {e}"})
-    return json.dumps({
-        "status": "armed",
-        "agent_name": agent_name,
-        "session_id": session_id,
-        "watch_mode": watch_mode,
-        "until": until,
-        "timeout_ms": timeout_ms,
-        "handle": f"wait-{proc.pid}",
-        "pid": proc.pid,
-        "command": argv,
-        "note": ("background waiter armed (token-free while waiting); pair with "
-                 "notify-on-complete so the gateway wakes Hermes when it exits "
-                 "(done/blocked, timeout, or error)"),
-    })
+        # AF-4 / Pitfall 3: opencode mode spawns NOTHING here — the gateway
+        # background terminal running `command` is the single wake-capable
+        # runtime (a duplicate detached waiter caused a production incident
+        # on 2026-12-06).
+        return json.dumps({
+            "status": "armed",
+            "agent_name": agent_name,
+            "session_id": session_id,
+            "watch_mode": watch_mode,
+            "until": until,
+            "timeout_ms": timeout_ms,
+            "handle": f"watch-{session_id}",
+            "pid": None,
+            "command": argv,
+            "wake_requires": "terminal(background=true, notify_on_complete=true)",
+            "note": ("background waiter armed (token-free while waiting); pair with "
+                     "notify-on-complete so the gateway wakes Hermes when it exits "
+                     "(done/blocked, timeout, or error)"),
+        })
 
 
 def _api_session_payload(agent_name: str, model: str | None) -> dict:
