@@ -119,3 +119,75 @@ Plans:
 | 6. Launch via herdr | 1/1 | Complete    | 2026-12-05 |
 | 7. GSD Workflow Piloting | 1/1 | Complete    | 2026-12-05 |
 | 8. Real Tests & Smoke | 1/1 | Complete    | 2026-12-05 |
+
+---
+
+# Roadmap: Milestone v1.1 — Session Wake & Resume
+
+**Goal:** Hermes wakes automatically when subscribed OpenCode events fire on watched sessions, and can resume an existing OpenCode session inside a herdr tab by session ID.
+
+**Mode:** mvp (vertical slices) · **Depends on:** v1.0 complete (archived under `.planning/milestones/archived-20261206-phases/`)
+
+## Phases
+
+- [ ] **Phase 9: Event Watch & Wake** - Generic per-session event watch with contractual wake delivery, beyond done/blocked-only (completed —)
+- [ ] **Phase 10: Watch Lifecycle Ops** - Registry dedupe/takeover, cancel_watch, log-replay recovery (completed —)
+- [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
+- [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
+
+## Phase Details
+
+### Phase 9: Event Watch & Wake
+**Mode:** mvp
+**Goal:** Hermes wakes exactly once per meaningful terminal event on a watched session, via the agreed wake-delivery contract — generalizing the done/blocked-only watcher.
+**Depends on**: v1.0 Phase 5 (Event Subscription), v1.0 Phase 6 (Launch via herdr)
+**Requirements**: WAKE-01, WAKE-02, WAKE-03, WAKE-04, WAKE-05, WAKE-06
+**Success Criteria** (what must be TRUE):
+  1. Watchers match only real OpenCode event types (live enum); phantom types removed; `session.idle`/`session.status` never treated as completion; live-enum regression test guards drift (WAKE-01)
+  2. Every watcher exit (0=matched / 2=timeout / 3=error) produces exactly one wake carrying single-line JSON stdout via gateway notify-on-complete; no resident daemon or CLI injection dependency (WAKE-02)
+  3. Arming on an already-done or already-blocked session wakes immediately (arm-time API state check → exit 0 on match); pending-form check distinguishes confirmed vs unconfirmed (WAKE-03, Gitea issue #5)
+  4. `watch_session` and `answer_form` return explicit `next_action` (re-arm-fresh vs drop); wake payload carries machine-readable `rearm` field; blind re-arm on a done session cannot cause a wake loop (WAKE-04)
+  5. Opt-in bounded-loop watcher (`loop_through_blocked`, default OFF): after blocked, waits for form resolution then keeps listening until done or global timeout — one wake for the whole blocked→done arc (WAKE-05)
+  6. Wake payload carries `fired_event` + state snapshot; minimal fields contractual; deeper enrichment additive and single-line-JSON survivable in gateway concise mode (WAKE-06)
+**Plans**: TBD
+
+### Phase 10: Watch Lifecycle Ops
+**Mode:** mvp
+**Goal:** Watches are deduped, cancellable, and recoverable — orphan watchers and re-arm storms structurally prevented; missed events recoverable.
+**Depends on**: v1.1 Phase 9
+**Requirements**: WAKE-07, WAKE-08, WAKE-09
+**Success Criteria** (what must be TRUE):
+  1. Watch registry dedupes and takes over: re-arming a session REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) (WAKE-07)
+  2. `cancel_watch` tool (11 → 12 tools); a killed run does not produce a spurious wake; ships together with WAKE-07, never half-built (WAKE-08)
+  3. Missed events recoverable by replaying the durable session log (`GET /api/experimental/session/:id/log?after=&follow=`) for catch-up after arming; experimental-endpoint stability caveat documented; graceful degradation when unavailable (WAKE-09)
+**Plans**: TBD
+
+### Phase 11: Session Resume
+**Mode:** mvp
+**Goal:** User can resume an existing OpenCode session by ID inside a herdr tab; API-native mode unchanged.
+**Depends on**: v1.0 Phase 6 (Launch via herdr)
+**Requirements**: RESUME-01, RESUME-02
+**Success Criteria** (what must be TRUE):
+  1. `resume_sessions` tool: strict `^ses_[A-Za-z0-9_-]+$` validation; ID recovery via herdr `agent list` (live panes) / `GET /api/session` (historical); HERDR mode relaunches in a herdr tab with resume params (argv passthrough `-- --session <id>`, soft-gate + poll verification); composes with `launch_session`/`oneshot_session` semantics (RESUME-01)
+  2. Resume guarded before relaunch: prompt-live-first policy; actionable refusals naming state + next action (form-pending → answer_form first; live-idle → prompt existing agent; live-busy → warn/queue/refuse; dead → relaunch); never spawn a duplicate TUI client onto a live session; hard gate `agent_session.value == target` before `status: ok` (RESUME-02)
+**Plans**: TBD
+
+### Phase 12: Real Tests & Smoke v1.1
+**Mode:** mvp
+**Goal:** v1.1 features verified against the real local installation.
+**Depends on**: v1.1 Phases 9–11
+**Requirements**: TEST-03
+**Success Criteria** (what must be TRUE):
+  1. New watcher regression suite green (Gitea issue #5 acceptance criteria)
+  2. Resume live smoke in a throwaway herdr workspace (closed afterward, verified gone)
+  3. Repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
+**Plans**: TBD
+
+## Progress (v1.1)
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 9. Event Watch & Wake | 0/1 | Not started | — |
+| 10. Watch Lifecycle Ops | 0/1 | Not started | — |
+| 11. Session Resume | 0/1 | Not started | — |
+| 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |

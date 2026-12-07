@@ -20,14 +20,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-05)
 
 **Core value:** Hermes orchestrates OpenCode sessions and GSD workflows end-to-end without manual intervention, escalating with sourced recommendations only when confidence is low.
-**Current focus:** Phase 1 - Plugin Foundation
+**Current focus:** v1.1 Phase 9 — Event Watch & Wake
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: v1.1 Phase 9 — Event Watch & Wake (not started)
 Plan: —
-Status: Defining requirements
-Last activity: 2026-12-06 — Milestone v1.1 started
+Status: Requirements defined, roadmap mapped — ready to discuss phase
+Last activity: 2026-12-07 — v1.1 requirements mapped into roadmap (4 phases)
 
 ## Performance Metrics
 
@@ -63,6 +63,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 ### Pending Todos
 
 - [2026-12-06] [tooling] Subscribe to OpenCode events with session watcher and wake-up on fire — [todo file](.planning/todos/pending/2026-12-06-opencode-event-subscription-watch-and-wakeup.md) — Needs TBD — define before implementation:.
+- [2026-12-06] [tooling] watch_session: wake immediately when armed after session is already done/blocked — [todo file](.planning/todos/pending/2026-12-06-watch-session-initial-state-wake-gitea-issue-5.md) — High severity — acceptance criteria: Gitea issue #5.
 - [2026-12-06] [tooling] Resume HERDR OpenCode session by session ID — [todo file](.planning/todos/pending/2026-12-06-resume-herdr-opencode-session-by-session-id.md) — Needs TBD — define before implementation:.
 - [2026-12-06] [tooling] Prevent throwaway wrapper scripts; add generic tool dispatcher — [todo file](.planning/todos/pending/2026-12-06-generic-tool-dispatcher-no-throwaway-wrappers.md) — Needs TBD — define before implementation:.
 

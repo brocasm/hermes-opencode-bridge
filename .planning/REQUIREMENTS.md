@@ -98,15 +98,15 @@ v1.1 exclusions (anti-features, locked):
 | LAUNCH-04 | Phase 7 | Complete |
 | TEST-01 | Phase 8 | Complete (live-verified 2026-12-05, quick 261205) |
 | TEST-02 | Phase 8 | Complete (live-verified 2026-12-05, quick 261205) |
-| WAKE-01 | — | Pending (roadmap maps) |
-| WAKE-02 | — | Pending (roadmap maps) |
-| WAKE-03 | — | Pending (roadmap maps) |
-| WAKE-04 | — | Pending (roadmap maps) |
-| WAKE-05 | — | Pending (roadmap maps) |
-| WAKE-06 | — | Pending (roadmap maps) |
-| WAKE-07 | — | Pending (roadmap maps) |
-| WAKE-08 | — | Pending (roadmap maps) |
-| WAKE-09 | — | Pending (roadmap maps) |
-| RESUME-01 | — | Pending (roadmap maps) |
-| RESUME-02 | — | Pending (roadmap maps) |
-| TEST-03 | — | Pending (roadmap maps) |
+| WAKE-01 | Phase 9 | Pending |
+| WAKE-02 | Phase 9 | Pending |
+| WAKE-03 | Phase 9 | Pending |
+| WAKE-04 | Phase 9 | Pending |
+| WAKE-05 | Phase 9 | Pending |
+| WAKE-06 | Phase 9 | Pending |
+| WAKE-07 | Phase 10 | Pending |
+| WAKE-08 | Phase 10 | Pending |
+| WAKE-09 | Phase 10 | Pending |
+| RESUME-01 | Phase 11 | Pending |
+| RESUME-02 | Phase 11 | Pending |
+| TEST-03 | Phase 12 | Pending |
