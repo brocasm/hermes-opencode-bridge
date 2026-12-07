@@ -129,7 +129,7 @@ Each task was committed atomically:
 2. **Task 2: mid-arc timeout + arm-time blocked via API form-poll fallback** — `4ccfea8` (feat)
 3. **Task 3: parameter contract + docs + default-OFF regression** — `ddb1a54` (docs)
 
-**Plan metadata:** pending (docs: complete 09-03 plan)
+**Plan metadata:** `ca44865` (docs: complete 09-03 plan — SUMMARY + STATE + ROADMAP + REQUIREMENTS)
 
 ## Files Created/Modified
 
