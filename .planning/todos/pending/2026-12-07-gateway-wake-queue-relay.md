@@ -54,6 +54,36 @@ Verified workaround while v1.1 is unfixed: `herdr agent wait <agent> --until don
 blocked --timeout <ms>` reads the TUI state instead of the SSE stream, so it is immune to this
 defect (accepting the known false-positive on subagent spawn).
 
+### Correction: the gateway cannot be the broker — reads come from the durable log
+
+The earlier plan here assumed `plugin_api.py` could subscribe and wake sessions itself. That is
+impossible in the way that matters: an event consumer must stay **connected and running
+indefinitely**, and the gateway backend is not a lifecycle host for such a loop (it does not
+survive reloads, cannot be re-armed by a notify, and would need its own supervision). Worse,
+even if it ran, it could only *observe* OpenCode — waking a Hermes session needs the
+tracked-process + `notify_on_complete` path, which the gateway cannot trigger for itself. So
+a gateway that merely proxies and then asks Hermes to re-arm a watcher every time buys
+nothing over today's cycle.
+
+What actually removes the re-arm cycle is **state that survives process death**. Two parts:
+
+1. **Source of truth = OpenCode's own endpoints**, read with `after=<seq>` and `follow=true`
+   (`GET /session/event-log`). Not a volatile stream: an interrupted consumer resumes from the
+   last sequence number and misses nothing, and there is no live connection to babysit between
+   wakes. `GET /event` stays an accelerator only, never the truth.
+2. **Wake queue in SQLite** (`wake_requests`, already specified above): a deduplicated,
+   idempotent "wake duty" row per `(target_session, reason)`. Whoever observes a terminal
+   state writes it; a single tracked relay prints `{wake, target, reason, payload, cursor}` and
+   exits, and Hermes re-arms **one** relay — not one watcher per session. That is the only
+   place a process is re-armed, and it is re-armed for *any* pending wake, so the cost no
+   longer scales with the number of sessions.
+
+Open question to settle before implementing (not guessed): the OpenCode build in use returns
+`400 InvalidRequestError … ["sessionID"]` for `GET /session/event-log` even with a valid `ses…`
+id, and there is no `openapi.json`. Either the parameter is shaped differently (nested/encoded
+path) or the endpoint is gated behind `experimental`, so the exact `after/follow` contract must
+be confirmed against the running service (`client.py` + curl) before the relay depends on it.
+
 ### Rejected: MQTT
 
 - Hermes has no MQTT client, so a broker would still need a gateway-side bridge — same work,
