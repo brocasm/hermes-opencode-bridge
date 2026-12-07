@@ -527,9 +527,11 @@ def _build_payload(result, session_id, until):
     ``status`` uses the unified done|blocked|timeout|error vocabulary;
     ``matched`` is kept as the additive alias of the matched state.
     ``rearm``/``next_action`` come from the constant maps only.
+    The contractual ten keys are emitted in the fixed essentials-first order
+    finalized by 09-04 (WAKE-06/D-04): status, matched, session_id, rearm,
+    fired_event, outcome, form_confirmed, until, detail, next_action.
     Loop-mode results (D-04 additive enrichment) append loop_through_blocked,
-    last_status, blocked_reached AFTER the contractual key set; non-loop
-    payloads keep the exact 09-02 key order and set.
+    last_status, blocked_reached AFTER that contractual key set.
     """
     status = result.get("status") or "error"
     next_action = _NEXT_ACTION_BY_STATUS.get(status, "")
@@ -542,16 +544,21 @@ def _build_payload(result, session_id, until):
         # Mid-arc expiry (D-06): the global budget ran out inside the blocked
         # phase — inspect-before-deciding guidance, never auto re-arm.
         next_action = _NEXT_ACTION_MIDARC_TIMEOUT
+    # Essentials-first order (WAKE-06/D-04): under the gateway's default
+    # `concise` verbosity the wake is ONE line, so the D-04 snapshot
+    # (fired_event/outcome/form_confirmed) and the `rearm` decision must
+    # precede the free-text `detail` — truncation can then never eat the
+    # contractual snapshot. `until`/`detail` sit just before `next_action`.
     payload = {
         "status": status,
         "matched": result.get("matched"),
         "session_id": session_id,
         "rearm": _REARM_BY_STATUS.get(status, "drop"),
-        "until": until,
-        "detail": _safe_line(result.get("detail")),
         "fired_event": result.get("fired_event"),
         "outcome": result.get("outcome"),
         "form_confirmed": result.get("form_confirmed"),
+        "until": until,
+        "detail": _safe_line(result.get("detail")),
         "next_action": next_action,
     }
     if result.get("loop_through_blocked"):

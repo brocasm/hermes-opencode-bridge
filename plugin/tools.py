@@ -338,6 +338,26 @@ def _session_id_from_agent(agent: dict) -> str | None:
 _WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown")
 _WATCH_DEFAULT_STATUSES = ["done", "blocked"]
 
+# WAKE-04 armed-return guidance (D-03): plugin-authored constants ONLY —
+# server-derived text is never interpolated into rearm/next_action (T-9-08).
+# The wake payload's own rearm is authoritative (it overrides this hint):
+# drop means do NOT re-arm; re-arm-fresh means answer the pending form
+# first (list_pending_forms -> answer_form), then arm a fresh watch.
+_ARMED_REARM_DEFAULT = "re-arm-fresh"
+_ARMED_REARM_LOOP = "drop"
+_NEXT_ACTION_ARMED_DEFAULT = (
+    "Watch armed: it will wake once on a match. When it fires, obey the wake "
+    "payload's rearm — 'drop' means the session is finished or the watch "
+    "expired and the watcher must not be re-armed; 're-arm-fresh' means "
+    "answer the pending form first (list_pending_forms, then answer_form) "
+    "and only then arm a fresh watch."
+)
+_NEXT_ACTION_ARMED_LOOP = (
+    "Watch armed in loop mode: it ends the whole blocked-to-done arc with "
+    "one wake at done, so no re-arm is expected. On a mid-arc expiry "
+    "inspect the session and decide explicitly before arming anything."
+)
+
 
 def _watch_resolve_session_id(agent_name, session_id):
     """Resolve (session_id, agent_name) for watch_session. OpenCode-first.
@@ -397,7 +417,10 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
 
     1. ``launch_session(...)`` → ``{agent_name, session_id}``
     2. ``watch_session({session_id})`` → ``{handle, command, watch_mode,
-       wake_requires}`` — no process is spawned here, ``pid`` is None.
+       wake_requires, rearm, next_action}`` — no process is spawned here,
+       ``pid`` is None. The armed return carries the re-arm guidance
+       (``rearm`` + ``next_action``); the wake payload's own ``rearm`` is
+       authoritative: ``drop`` means do NOT re-arm.
     3. Run ``command`` as a background process with notify-on-complete (the
        Hermes gateway mechanism) → Hermes wakes when the waiter exits.
     4. On a ``blocked`` wake the agent is usually waiting on an ask-user
@@ -505,6 +528,12 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "watch_mode": watch_mode,
             "until": until,
             "timeout_ms": timeout_ms,
+            # WAKE-04 armed guidance (herdr mode has no loop): the wake
+            # payload's rearm is authoritative; next_action names both
+            # outcomes (drop = do not re-arm; re-arm-fresh = answer the
+            # pending form first, then re-arm).
+            "rearm": _ARMED_REARM_DEFAULT,
+            "next_action": _NEXT_ACTION_ARMED_DEFAULT,
             "handle": f"wait-{proc.pid}",
             "pid": proc.pid,
             "command": argv,
@@ -556,6 +585,12 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "watch_mode": watch_mode,
             "until": until,
             "timeout_ms": timeout_ms,
+            # WAKE-04 armed guidance: loop mode ends the whole arc with one
+            # wake (drop); the default arm wakes once on a match and the wake
+            # payload's rearm is authoritative (next_action names both).
+            "rearm": _ARMED_REARM_LOOP if loop_through_blocked else _ARMED_REARM_DEFAULT,
+            "next_action": (_NEXT_ACTION_ARMED_LOOP if loop_through_blocked
+                            else _NEXT_ACTION_ARMED_DEFAULT),
             "loop_through_blocked": loop_through_blocked,
             "handle": f"watch-{session_id}",
             "pid": None,

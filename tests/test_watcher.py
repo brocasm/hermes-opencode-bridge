@@ -696,3 +696,116 @@ def test_loop_default_off_unchanged(monkeypatch, capsys):
     assert loop_types - default_types == set(watcher.RESOLUTION_EVENTS)
     assert set(default_types) <= fixture
     assert set(loop_types) <= fixture
+
+
+# --- 09-04 WAKE-04/WAKE-06: re-arm guidance + payload contract --------------
+
+
+def test_rearm_guidance(monkeypatch, capsys):
+    """09-04-01 (WAKE-04): the armed return tells the caller how to read its
+    wake — default arm carries rearm 're-arm-fresh', loop mode 'drop' — and
+    the done wake of that armed watch answers drop + do-not-re-arm, so the
+    armed guidance and the resulting wake agree and a blind re-arm on a done
+    session is explicitly countermanded (research Pitfall 5). Opencode mode
+    spawns nothing (Popen raises if called; pid None)."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    # (1) Default arm: re-arm-fresh guidance naming both wake outcomes.
+    armed = json.loads(tools.watch_session({"session_id": "ses_a"}))
+    assert armed["status"] == "armed"
+    assert armed["rearm"] == "re-arm-fresh"
+    assert armed["pid"] is None, "opencode mode must not spawn a process"
+    assert armed["next_action"]
+    text = armed["next_action"].lower()
+    assert "re-arm" in text and "drop" in text, \
+        f"guidance must name both outcomes, got {armed['next_action']!r}"
+
+    # (2) Loop-mode arm: the whole arc ends with one wake — drop.
+    armed_loop = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "loop_through_blocked": True}))
+    assert armed_loop["status"] == "armed"
+    assert armed_loop["rearm"] == "drop"
+    assert armed_loop["next_action"]
+
+    # (3) Feed the DEFAULT armed command to watcher.main against an
+    #     already-done session: the wake says drop and forbids re-arm —
+    #     WAKE-04 no-loop evidence (armed guidance == wake verdict).
+    _mock_watcher(
+        monkeypatch,
+        session={"time": {"created": 1, "busy": 2, "idle": 3},
+                 "outcome": "succeeded"},
+        forms=[],
+    )
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["rearm"] == "drop"
+    assert "not re-arm" in payload["next_action"].lower(), \
+        f"done wake must forbid re-arm, got {payload['next_action']!r}"
+
+
+def test_payload_contract(monkeypatch, capsys):
+    """09-06-01 (WAKE-06/D-04): every exit prints exactly one line of JSON
+    whose key order is exactly the ten contractual keys — essentials first,
+    ahead of the free-text detail/next_action; loop-mode enrichment appears
+    only after them; the line stays under 1000 chars with no raw newline."""
+    contract = ["status", "matched", "session_id", "rearm", "fired_event",
+                "outcome", "form_confirmed", "until", "detail", "next_action"]
+    rearm_enum = {"re-arm-fresh", "drop"}
+
+    def _one_line():
+        out = capsys.readouterr().out
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+        line = lines[0]
+        assert "\n" not in line
+        payload = json.loads(line)  # valid JSON or fail
+        assert payload["rearm"] in rearm_enum, \
+            f"rearm {payload['rearm']!r} not in {rearm_enum}"
+        assert len(line) <= 1000, f"payload line too long: {len(line)} chars"
+        return payload
+
+    # (a) done event: exact ten-key order, drop, plugin-authored constant.
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    payload = _one_line()
+    assert list(payload.keys()) == contract, \
+        f"key order drift: {list(payload.keys())} != {contract}"
+    assert payload["rearm"] == "drop"
+    assert payload["form_confirmed"] is None
+    assert payload["outcome"] == "succeeded"
+    assert payload["next_action"] == watcher._NEXT_ACTION_BY_STATUS["done"]
+
+    # (b) loop arc (form.created -> form.replied -> done): same ten keys
+    #     first; the enrichment keys appear only after index 9.
+    frames = [_form_created_frame("ses_a"),
+              {"id": "evt_3", "created": 1796666807100, "type": "form.replied",
+               "data": {"sessionID": "ses_a", "formID": "form_1"}},
+              _done_frame("ses_a")]
+    _mock_watcher(monkeypatch, frames=frames)
+    assert watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "5000", "--loop-through-blocked"]) == 0
+    payload = _one_line()
+    keys = list(payload.keys())
+    assert keys[:10] == contract, f"key order drift: {keys[:10]} != {contract}"
+    assert payload["loop_through_blocked"] is True
+    for key in ("loop_through_blocked", "last_status", "blocked_reached"):
+        assert keys.index(key) > 9, f"enrichment {key} must follow the ten contractual keys"
+
+    # (c) error path (session GET raises at arm time): same ten keys, drop.
+    _mock_watcher(monkeypatch,
+                  session_exc=httpx.ReadTimeout("session unreachable"))
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 3
+    payload = _one_line()
+    assert list(payload.keys()) == contract, \
+        f"key order drift: {list(payload.keys())} != {contract}"
+    assert payload["rearm"] == "drop"
