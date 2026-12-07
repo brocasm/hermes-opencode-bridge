@@ -120,6 +120,17 @@ _NEXT_ACTION_UNCONFIRMED_BLOCKED = (
     "only after the user/orchestrator decides. Never auto-answer (AF-7)."
 )
 
+# Mid-arc timeout (WAKE-05/D-06): the single global budget expired while the
+# arc was inside a blocked phase — no done seen. Plugin-authored constant
+# (T-9-02: never interpolate server text): inspect the session state before
+# deciding; never re-arm automatically.
+_NEXT_ACTION_MIDARC_TIMEOUT = (
+    "Loop arc timed out on the global budget after the session reached "
+    "blocked with no done seen. Inspect the session state (list_sessions / "
+    "session messages / list_pending_forms) and decide explicitly whether "
+    "to re-arm; never auto re-arm."
+)
+
 # Defense in depth (WR-01): session_id is interpolated into REST paths.
 # The waiter command is armed with a validated id, but reject any
 # path-steering value here too so a direct invocation can't build a bad URL.
@@ -256,6 +267,24 @@ def _check_api(client, session_id, until, session=None):
     return (None, None)
 
 
+def _poll_resolution(client, session_id, deadline):
+    """D-08 API form-poll fallback: True once the pending-form list is
+    confirmed empty; False when the global budget expires.
+
+    Used ONLY when no resolution event is observed in-stream (blocked at
+    arm time, SSE close, SSE error). Read-only — it never answers a form
+    (AF-7) and never interpolates server text (T-9-02). Each poll reuses
+    ``_pending_form_state``'s retry semantics: only a CONFIRMED empty list
+    resolves the arc; a failed check keeps polling until the deadline.
+    """
+    while time.monotonic() < deadline:
+        has_form, confirmed = _pending_form_state(client, session_id)
+        if confirmed and not has_form:
+            return True
+        time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
+    return False
+
+
 def _iter_sse(client, types, deadline=None):
     """Yield parsed SSE events (dicts with type/data) for the given types.
 
@@ -302,6 +331,33 @@ def _arc_result(result, arc):
     return result
 
 
+def _timeout_result(arc):
+    """Timeout exit result with arc context (D-06, WAKE-05).
+
+    Mid-arc expiry — the global budget ran out after blocked was reached
+    with no done seen — carries the distinct detail ``global timeout
+    mid-arc``, the arc's form_confirmed, and the plugin-authored
+    ``_NEXT_ACTION_MIDARC_TIMEOUT`` guidance (inspect before deciding, never
+    auto re-arm; T-9-02: no server text). ``rearm`` is always the timeout
+    map member ``drop``. Non-loop and pre-blocked expiry keep the exact
+    09-02 result shape; arc keys are attached only when loop mode is on
+    (D-04). Every timeout exit in run() routes through here.
+    """
+    midarc = bool(arc.get("blocked_reached")) and bool(arc.get("loop_through_blocked"))
+    result = {
+        "status": "timeout",
+        "matched": None,
+        "detail": "global timeout mid-arc" if midarc else "timeout",
+        "fired_event": None,
+        "outcome": None,
+        "form_confirmed": arc.get("form_confirmed") if midarc else None,
+        "rearm": _REARM_BY_STATUS["timeout"],
+        "next_action": (_NEXT_ACTION_MIDARC_TIMEOUT if midarc
+                        else _NEXT_ACTION_BY_STATUS["timeout"]),
+    }
+    return _arc_result(result, arc)
+
+
 def run(session_id, until, timeout_ms, loop_through_blocked=False):
     """Block until the session matches an `until` state, timeout, or error.
 
@@ -345,12 +401,17 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
                                              form_confirmed=form_confirmed), arc)
         if matched == "blocked" and loop_through_blocked:
             # Already blocked at arm time: enter the arc instead of waking
-            # (WAKE-05). The API form-poll fallback (Task 2) waits for the
-            # form to be confirmed empty; for now the watcher continues into
-            # the stream with the waypoint recorded.
+            # (WAKE-05). D-08 fallback: poll the form API until the list is
+            # confirmed empty (never answer a form — AF-7), then listen for
+            # done under the single global budget (D-05).
             arc["blocked_reached"] = True
             arc["last_status"] = "blocked"
             arc["form_confirmed"] = form_confirmed
+            if _poll_resolution(client, session_id, deadline):
+                arc["last_status"] = "working"
+                arc["form_confirmed"] = None
+            else:
+                return 2, _timeout_result(arc)
         elif matched:
             return 0, _arc_result(_mk_result(matched, matched, "already in target state",
                                              outcome=_match_outcome(initial, matched),
@@ -397,36 +458,67 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
                     break
                 sess = _session_payload(client, session_id)
                 matched, form_confirmed = _check_api(client, session_id, until, session=sess)
+                if matched == "done":
+                    return 0, _arc_result(_mk_result("done", "done", "api check after SSE close",
+                                                     outcome=_match_outcome(sess, matched),
+                                                     form_confirmed=form_confirmed), arc)
+                if matched == "blocked" and loop_through_blocked:
+                    # Loop mode: a blocked match after an SSE close is a
+                    # waypoint, not a wake — D-08 form-poll fallback before
+                    # reconnecting (never answer a form — AF-7).
+                    arc["blocked_reached"] = True
+                    arc["last_status"] = "blocked"
+                    arc["form_confirmed"] = form_confirmed
+                    if _poll_resolution(client, session_id, deadline):
+                        arc["last_status"] = "working"
+                        arc["form_confirmed"] = None
+                        continue
+                    return 2, _timeout_result(arc)
                 if matched:
-                    return 0, _mk_result(matched, matched, "api check after SSE close",
-                                         outcome=_match_outcome(sess, matched),
-                                         form_confirmed=form_confirmed)
+                    return 0, _arc_result(_mk_result(matched, matched, "api check after SSE close",
+                                                     outcome=_match_outcome(sess, matched),
+                                                     form_confirmed=form_confirmed), arc)
                 # IN-04: clean close with no match — back off before
                 # reconnecting (mirror the error path), clamped to deadline.
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
             except _DeadlineReached:
                 # Budget expired (per-line check in _iter_sse): exit 2, never
-                # exit 3 (T-9-06).
-                return 2, _mk_result("timeout", None, "timeout")
+                # exit 3 (T-9-06); mid-arc carries the arc state (D-06).
+                return 2, _timeout_result(arc)
             except Exception:
                 # An expired budget must never be reported as exit 3: check
                 # the deadline BEFORE counting the error (T-9-06).
                 if time.monotonic() >= deadline:
-                    return 2, _mk_result("timeout", None, "timeout")
+                    return 2, _timeout_result(arc)
                 errors += 1
                 if errors > MAX_CONSECUTIVE_ERRORS:
                     return 3, _mk_result("error", None, "OpenCode event stream unreachable")
                 try:
                     sess = _session_payload(client, session_id)
                     matched, form_confirmed = _check_api(client, session_id, until, session=sess)
-                    if matched:
-                        return 0, _mk_result(matched, matched, "api check after SSE error",
-                                             outcome=_match_outcome(sess, matched),
-                                             form_confirmed=form_confirmed)
+                    if matched == "done":
+                        return 0, _arc_result(_mk_result("done", "done", "api check after SSE error",
+                                                         outcome=_match_outcome(sess, matched),
+                                                         form_confirmed=form_confirmed), arc)
+                    if matched == "blocked" and loop_through_blocked:
+                        # Loop mode: blocked after an SSE error is a waypoint —
+                        # D-08 form-poll fallback; on success fall through to
+                        # the backoff sleep and reconnect (no wake).
+                        arc["blocked_reached"] = True
+                        arc["last_status"] = "blocked"
+                        arc["form_confirmed"] = form_confirmed
+                        if not _poll_resolution(client, session_id, deadline):
+                            return 2, _timeout_result(arc)
+                        arc["last_status"] = "working"
+                        arc["form_confirmed"] = None
+                    elif matched:
+                        return 0, _arc_result(_mk_result(matched, matched, "api check after SSE error",
+                                                         outcome=_match_outcome(sess, matched),
+                                                         form_confirmed=form_confirmed), arc)
                 except Exception:
                     pass
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
-    return 2, _mk_result("timeout", None, "timeout")
+    return 2, _timeout_result(arc)
 
 
 def _build_payload(result, session_id, until):
@@ -445,6 +537,11 @@ def _build_payload(result, session_id, until):
         # Unconfirmed blocked (form check failed): verify-first guidance
         # (D-07/T-9-04), distinct from the confirmed-form next_action.
         next_action = _NEXT_ACTION_UNCONFIRMED_BLOCKED
+    if (result.get("loop_through_blocked") and result.get("blocked_reached")
+            and status == "timeout"):
+        # Mid-arc expiry (D-06): the global budget ran out inside the blocked
+        # phase — inspect-before-deciding guidance, never auto re-arm.
+        next_action = _NEXT_ACTION_MIDARC_TIMEOUT
     payload = {
         "status": status,
         "matched": result.get("matched"),

@@ -66,7 +66,7 @@ class _FakeWatcherClient:
     """
 
     def __init__(self, session=None, forms=None, frames=None, raw_lines=None,
-                 session_exc=None, forms_exc=None, stream_exc=None):
+                 session_exc=None, forms_exc=None, stream_exc=None, forms_fn=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -75,6 +75,9 @@ class _FakeWatcherClient:
         self.session_exc = session_exc
         self.forms_exc = forms_exc
         self.stream_exc = stream_exc
+        # Optional callable(n) -> form list, where n is the form-GET attempt
+        # count (dynamic form lists, e.g. resolution-poll tests).
+        self.forms_fn = forms_fn
         self.last_params = None
         self.stream_opened = False
         self.form_attempts = 0
@@ -90,7 +93,9 @@ class _FakeWatcherClient:
             self.form_attempts += 1
             if self.forms_exc is not None:
                 raise self.forms_exc
-            return _FakeResp(payload={"data": self.forms})
+            forms = (self.forms_fn(self.form_attempts)
+                     if self.forms_fn is not None else self.forms)
+            return _FakeResp(payload={"data": forms})
         if self.session_exc is not None:
             raise self.session_exc
         return _FakeResp(payload={"data": self.session})
@@ -109,11 +114,12 @@ class _FakeWatcherClient:
 
 def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   session_exc=None, forms_exc=None, raw_lines=None,
-                  stream_exc=None):
+                  stream_exc=None, forms_fn=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
-                              forms_exc=forms_exc, stream_exc=stream_exc)
+                              forms_exc=forms_exc, stream_exc=stream_exc,
+                              forms_fn=forms_fn)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -587,3 +593,69 @@ def test_watch_session_loop_flag_reaches_argv(monkeypatch):
     assert out_herdr["status"] == "error"
     assert out_herdr["detail"] == \
         "loop_through_blocked is only supported in watch_mode='opencode'"
+
+
+def test_loop_midarc_timeout_drop(monkeypatch, capsys):
+    """09-05-02 (WAKE-05/D-05/D-06): a blocked-then-quiet arc ends at the
+    SINGLE global budget with exit 2 (never 3), exactly one stdout line,
+    truthful arc state (blocked_reached true, last_status blocked,
+    form_confirmed true), the mid-arc detail, rearm drop, and the
+    inspect-before-deciding next_action — no wake, no auto re-arm."""
+    _mock_watcher(
+        monkeypatch,
+        raw_lines=["data: " + json.dumps(_form_created_frame("ses_a")),
+                   ": heartbeat", ": heartbeat"],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300", "--loop-through-blocked"])
+    out = capsys.readouterr().out
+    assert code == 2, f"mid-arc timeout must exit 2, got {code}"
+    assert code != 3, "mid-arc timeout must NOT exit 3 (error)"
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["matched"] is None
+    assert payload["fired_event"] is None
+    assert payload["blocked_reached"] is True
+    assert payload["last_status"] == "blocked"
+    assert payload["form_confirmed"] is True
+    assert payload["detail"] == "global timeout mid-arc"
+    assert payload["rearm"] == "drop"
+    assert payload["loop_through_blocked"] is True
+    assert payload["next_action"] == watcher._NEXT_ACTION_MIDARC_TIMEOUT
+
+
+def test_loop_arm_blocked_resolution_fallback(monkeypatch, capsys):
+    """09-05-02 (WAKE-05/D-08): arming on an already-blocked session ENTERS
+    the arc instead of waking — the API form-poll fallback waits until the
+    form list is confirmed empty (non-empty for the arm-time check AND the
+    first poll, then empty), then the watcher listens for done and exits 0
+    with exactly one line. No blocked wake is ever printed; the form
+    endpoint is requested at least 3 times (arm-time check + ≥2 polls).
+    Read-only throughout: the watcher never answers the form (AF-7)."""
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 1}},  # not done
+        forms_fn=lambda n: ([{"id": "frm_1", "sessionID": "ses_a", "title": "t",
+                              "fields": []}] if n <= 2 else []),
+        frames=[_done_frame("ses_a")],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "5000", "--loop-through-blocked"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    # No blocked wake preceded the done wake: the only line is the done one.
+    assert payload["status"] == "done", "no blocked wake may precede done"
+    assert payload["matched"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["blocked_reached"] is True
+    assert payload["last_status"] == "working"  # poll resolved the form
+    assert payload["form_confirmed"] is None
+    assert payload["rearm"] == "drop"
+    assert payload["loop_through_blocked"] is True
+    assert fake.form_attempts >= 3, \
+        f"expected >=3 form GETs (arm check + >=2 polls), got {fake.form_attempts}"
