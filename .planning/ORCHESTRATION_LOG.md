@@ -18,3 +18,11 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
   - `bridge-todos-gsd` nom herdr non résolu (`agent_not_found`) mais session_id/pane valides.
 - **Prochaine action**: lancer `/gsd-discuss-phase 9` (ou plan direct) via flux GSD, avec watcher armé après lancement et re-arm après chaque blocked. Vérifier model_overrides avant exécution phase.
 
+
+## 2026-12-07 09:03 CET — Phase 9 lancée (pilotage end-to-end)
+
+- **Décision utilisateur**: lancer phase 9 et mener de bout en bout (autonomie sauf décision PO bloquante/cassante). Todo list utilisée pour suivi.
+- **Stratégie OpenViking appliquée**: event-driven, `launch_session` + `watch_session` (pas polling/CLI hermes chat/pas wrappers jetables), ré-armement watcher après chaque blocked/answer, autonomie sur routing non cassant, escalade PO seulement si design/risque/ambiguïté produit.
+- **Session**: `bridge-gsd-phase9` / `ses_db04294b6ffeglb5WOyAiZgQZe` (orchestrator-gsd, `w1B:pE`, cwd repo). Prompt: `/gsd-discuss-phase 9`.
+- **Watcher**: `wait-276026` sorti (pid mort) alors que session encore `working` (re-armé). Watcher actif: `wait-283668` pid 283668 (blocked,done, 7200000ms).
+- **État**: discuss-phase 9 en cours, aucun form pending. Prochaines étapes: discuter→(research)→plan→execute→verify/review/gates→clôture phase 9.
