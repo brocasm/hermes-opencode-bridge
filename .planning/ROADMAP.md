@@ -131,7 +131,7 @@ Plans:
 ## Phases
 
 - [ ] **Phase 9: Event Watch & Wake** - Generic per-session event watch with contractual wake delivery, beyond done/blocked-only (completed —)
-- [ ] **Phase 10: Watch Lifecycle Ops** - Registry dedupe/takeover, cancel_watch, log-replay recovery (completed —)
+- [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
 - [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
 - [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
 
@@ -169,14 +169,17 @@ Plans:
 
 ### Phase 10: Watch Lifecycle Ops
 **Mode:** mvp
-**Goal:** Watches are deduped, cancellable, and recoverable — orphan watchers and re-arm storms structurally prevented; missed events recoverable.
+**Goal:** Watches are cursor-safe, deduped, cancellable, and catch-up capable — a re-arm never re-fires a stale event, orphan watchers and re-arm storms are structurally prevented, missed events are recovered, and every gate a wake reports (form **or** permission) is answerable.
 **Depends on**: v1.1 Phase 9
-**Requirements**: WAKE-07, WAKE-08, WAKE-09
+**Requirements**: WAKE-07, WAKE-08, WAKE-09, GATE-01 (new)
 **Success Criteria** (what must be TRUE):
-  1. Watch registry dedupes and takes over: re-arming a session REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) (WAKE-07)
-  2. `cancel_watch` tool (11 → 12 tools); a killed run does not produce a spurious wake; ships together with WAKE-07, never half-built (WAKE-08)
-  3. Missed events recoverable by replaying the durable session log (`GET /api/experimental/session/:id/log?after=&follow=`) for catch-up after arming; experimental-endpoint stability caveat documented; graceful degradation when unavailable (WAKE-09)
-**Plans**: TBD
+  1. **Cursor:** each watch persists a cursor (`(session_id, event-type-set)` → last seen sequence) under `~/.local/state/hermes-opencode-bridge/watches/`; re-arming resumes *after* the cursor, so an event already delivered never re-fires — the stale `permission.asked` re-fire observed on 2026-12-07 cannot recur (WAKE-07)
+  2. **Registry replaces, never adds:** re-arming a session takes over its existing watch (`--watch-id` keyed stdlib pidfile); two arms leave exactly one live waiter (WAKE-07)
+  3. `cancel_watch` tool (11 → 12 tools); a killed run produces no spurious wake; ships together with the registry, never half-built (WAKE-08)
+  4. Missed events recoverable: after arming, the durable log is read from the persisted cursor for catch-up; **the real route and `after`/`follow` shape are verified against the running service before this criterion is planned** (four probe variants returned `400 InvalidRequestError ["sessionID"]` — no success criterion on an uncalled route); graceful degradation to an API status+form poll when the experimental endpoint is unavailable, stated in the payload (WAKE-09)
+  5. **Permission gates answerable:** `list_pending_permissions` (`GET /api/session/{id}/permission` → `{"data":[…]}`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (GATE-01)
+**Out of scope:** gateway-side consumer / relay / wake queue (withdrawn: the gateway cannot host a long-lived event consumer nor wake a Hermes session; a wake is a prompt to the existing orchestrator); MQTT; multi-session watch (D-5).
+**Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
 
 ### Phase 11: Session Resume
 **Mode:** mvp

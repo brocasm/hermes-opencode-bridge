@@ -41,9 +41,10 @@
 
 ### Watch lifecycle ops (P2 items promoted into v1.1 by user decision 2026-12-07, overriding the research trigger-gate recommendation)
 
-- [ ] **WAKE-07** (D-3): A watch registry dedupes and takes over — re-arming a session REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers / re-arm storms structurally prevented
+- [ ] **WAKE-07** (D-3): A watch persists a **cursor** (`(session_id, event-type-set)` → last seen sequence) and a registry that dedupes and takes over — re-arming a session resumes after the cursor (a delivered event never re-fires) and REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers, re-arm storms and stale-event re-fires structurally prevented
 - [ ] **WAKE-08** (D-4): User can cancel a watch (`cancel_watch` tool, 11 → 12 tools); a killed run does not produce a spurious wake — ships together with WAKE-07, never half-built
-- [ ] **WAKE-09** (D-6): User can recover missed events by replaying the durable session log (`GET /api/experimental/session/:id/log?after=&follow=`) for catch-up after arming — experimental-endpoint stability caveat documented; graceful degradation when the endpoint is unavailable
+- [ ] **WAKE-09** (D-6): User can recover missed events by replaying the durable session log from the persisted cursor for catch-up after arming — **the real route and `after`/`follow` shape must be verified against the running service before planning** (the documented `/api/experimental/session/:id/log` returned `400 InvalidRequestError ["sessionID"]` on four probe variants); experimental-endpoint stability caveat documented; graceful degradation to an API status+form poll when the endpoint is unavailable
+- [ ] **GATE-01** (new, 2026-12-07): Every gate a wake reports is answerable — `list_pending_permissions` (`GET /api/session/{id}/permission`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (a `permission.asked` wake currently has no answer path)
 
 ### Session resume
 
@@ -107,6 +108,7 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-07 | Phase 10 | Pending |
 | WAKE-08 | Phase 10 | Pending |
 | WAKE-09 | Phase 10 | Pending |
+| GATE-01 | Phase 10 | Pending |
 | RESUME-01 | Phase 11 | Pending |
 | RESUME-02 | Phase 11 | Pending |
 | TEST-03 | Phase 12 | Pending |
