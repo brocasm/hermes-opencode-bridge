@@ -132,3 +132,125 @@ def test_tracer_watch_to_wake_one_line(monkeypatch, capsys):
     assert payload["fired_event"] == "session.execution.succeeded"
     assert payload["rearm"] == "drop"
     assert payload["session_id"] == "ses_a"
+
+
+# Phantom event types from REQUIREMENTS.md WAKE-01: named by the old watcher
+# table but absent from the live v2.4.5 enum (09-RESEARCH.md Live-Enum #5).
+PHANTOM_TYPES = [
+    "session.execution.done",
+    "session.execution.completed",
+    "session.execution.finished",
+    "session.execution.canceled",
+    "session.execution.cancelled",
+    "session.updated",
+    "question.created",
+    "question.asked",
+]
+
+
+def _fixture():
+    path = Path(__file__).parent / "fixtures" / "opencode_event_types_v2.4.5.json"
+    return json.loads(path.read_text())
+
+
+def test_event_table_no_phantoms():
+    """Offline drift guard (09-01-01): runtime tables and subscription list
+    contain only types from the frozen live v2.4.5 enum; no phantoms."""
+    fixture = _fixture()
+    assert fixture["count"] == 101
+    assert len(fixture["types"]) == 101
+    enum = set(fixture["types"])
+    done = set(watcher.DONE_EVENTS)
+    blocked = set(watcher.BLOCKED_EVENTS)
+    subs = set(watcher._subscription_types())
+    assert done <= enum, f"phantoms in DONE_EVENTS: {done - enum}"
+    assert blocked <= enum, f"phantoms in BLOCKED_EVENTS: {blocked - enum}"
+    assert subs <= enum, f"phantoms in _subscription_types(): {subs - enum}"
+    for phantom in PHANTOM_TYPES:
+        assert phantom not in done
+        assert phantom not in blocked
+        assert phantom not in subs
+    # WAKE-01: session.idle / session.status are never completion events.
+    assert "session.idle" not in done
+    assert "session.status" not in done
+
+
+LIVE = pytest.mark.skipif(os.environ.get("HERMES_OPENCODE_LIVE") != "1",
+                          reason="live test opt-in")
+
+
+def _live_openapi_enum(client):
+    """Fetch the live types enum from the server-root /openapi.json.
+
+    httpx 0.28.1 merges a relative ``/openapi.json`` under the ``/api``
+    base_url, so build an absolute root URL (used as-is, Basic auth kept).
+    """
+    root = str(client.base_url).rstrip("/").removesuffix("/api")
+    resp = client.get(root + "/openapi.json")
+    resp.raise_for_status()
+    spec = resp.json()
+    params = spec["paths"]["/api/event"]["get"]["parameters"]
+    types_param = next(p for p in params if p.get("name") == "types")
+    branch = next(b for b in types_param["schema"]["anyOf"]
+                  if b.get("type") == "string" and "enum" in b)
+    return set(branch["enum"])
+
+
+@LIVE
+def test_live_enum_contains_table():
+    """Live drift guard (09-01-03): the real installation still serves every
+    subscribed type (PROJECT.md real-tests constraint)."""
+    client = watcher._client.build_client(timeout=10.0)
+    live = _live_openapi_enum(client)
+    assert len(live) == 101
+    required = set(watcher.DONE_EVENTS) | set(watcher.BLOCKED_EVENTS)
+    assert {"form.created", "permission.asked"} <= live
+    assert required <= live, f"live enum lost: {required - live}"
+
+
+@LIVE
+def test_live_repeated_param_filter_delivers_inert_type():
+    """Settles research OQ 6 / Assumption A4 with a direct assertion.
+
+    Repeated-params filtering delivers a listed non-terminal type
+    (``session.created``) alongside a done type, and nothing off-filter
+    except the ``server.connected`` stream-control event. The session
+    created by ``POST /session`` stays idle and needs no cleanup.
+    """
+    client = watcher._client.build_client(timeout=10.0)
+    subscribed = ["session.created", "session.execution.succeeded"]
+    params = [("types", t) for t in subscribed]
+    timeout = httpx.Timeout(connect=5.0, read=15.0, write=None, pool=5.0)
+    delivered = []
+    target_sid = None
+    # The ``with`` block closes the SSE response on every exit path
+    # (finally-equivalent; no leaked stream on assert failures).
+    with client.stream("GET", "/event", params=params, timeout=timeout) as resp:
+        resp.raise_for_status()
+        created = client.post("/session", json={})
+        created.raise_for_status()
+        body = created.json()
+        target_sid = (body.get("id") or body.get("sessionID")
+                      or (body.get("data") or {}).get("id"))
+        assert target_sid, f"POST /session returned no session id: {body!r}"
+        for line in resp.iter_lines():
+            if not line.startswith("data:"):
+                continue  # ": heartbeat" comment lines carry no type; ignored
+            try:
+                frame = json.loads(line[len("data:"):].strip())
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            data = frame.get("data") if isinstance(frame.get("data"), dict) else {}
+            etype = frame.get("type") or data.get("type")
+            if etype not in subscribed:
+                # Exclusivity: only the stream-control event may appear.
+                assert etype == "server.connected", \
+                    f"off-filter type delivered: {etype!r}"
+                continue
+            delivered.append((etype, data.get("sessionID")))
+            if etype == "session.created" and data.get("sessionID") == target_sid:
+                break
+    assert ("session.created", target_sid) in delivered, \
+        f"session.created for {target_sid} never delivered; got {delivered!r}"
