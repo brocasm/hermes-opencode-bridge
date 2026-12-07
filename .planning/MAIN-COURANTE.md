@@ -277,3 +277,32 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   de première classe, plus un état de session exposé sans ambiguïté (`busy` et `idle` coexistent
   sur cette session — un booléen `running` dérivé serait plus sûr qu'un raisonnement sur deux
   champs).
+
+### E-07 — Panne silencieuse : le workflow est figé depuis ~3 h et **aucun** watcher ne pouvait le dire
+- **Constat daté (2026-12-08T00:03+01:00)** :
+  - dernier commit = `30e7373 docs(09-05): README final pass` à **20:59** ; toujours `completed_plans: 4`, aucun `09-05-SUMMARY.md`
+  - exécuteur `ses_dadf4c394…` « Execute plan 09-05 wave 5 » : `busy: true`, `idle: false`,
+    `outcome: null`, **`time.updated` = 1796673687134**, soit **10 880 s (≈ 3 h) sans mise à jour**
+  - son dernier message assistant est **tronqué en pleine phrase** (« Wait — one check: "py… »),
+    `firstToken` 1796673687136 → `streamed` 1796673700132 puis plus rien
+  - orchestrateur `ses_db04294b…` : `outcome: succeeded` mais `time.updated` ≈ 3,2 h
+  - `herdr agent get` → `agent_not_found`, workspace `w1B` absent : plus aucune TUI
+  - contenu du message interrompu : les **4 suites d'acceptation étaient vertes** (offline 121
+    passed/14 skipped, live watcher 20 passed, enum guard 1 passed, watch smoke 4,0 s, real smoke
+    23,09 s non skippé) — le plan 09-05 avait donc l'essentiel, il n'a jamais conclu
+- **Absence de moyen d'interruption** : `GET`/`POST /api/session/{id}/abort|interrupt|stop|cancel|prompt`
+  → **404** sur les six. Aucun outil ne peut arrêter un run figé.
+- **Décision** : **ne pas lancer d'orchestrateur de remplacement sans le PO** — c'est exactement le
+  doublon qu'il m'a fait corriger. Le run est mort, mais un second orchestrateur sur le même
+  repo/worktree ajouterait un conflit de fichiers au lieu de résoudre quoi que ce soit.
+- **Contre-mesure immédiate (non destructive)** : sonde de **staleness** armée sur l'orchestrateur
+  (`proc_ac643879dac5`, `~/.hermes/cache/scratch/stale_probe.sh`) — poll de `time.updated` toutes
+  les 60 s, réveil si inchangé ≥ 25 min.
+- **Leçon structurelle (à porter en exigence)** : toutes nos veilles sont **event-based**. Un run qui
+  se fige n'émet **aucun** événement — donc un watcher parfaitement correct expire en silence et le
+  pilote croit que « ça travaille ». Deux watches de 2 h ont expiré ainsi, et j'ai ré-armé deux
+  fois sans rien voir. **WAKE-11 (candidat)** : signal de vivacité (`last_update` + âge) traité
+  comme un événement de premier ordre, et un `--until stale --stale-after-ms` dans le waiter.
+- **Deuxième leçon** : `busy: true` n'est pas « travaille » — c'est un marqueur posé et jamais
+  retiré quand le run meurt. Un booléen `running` dérivé de l'âge de `updated` est la seule
+  information fiable (déjà noté en E-06, confirmé ici par la mesure).
