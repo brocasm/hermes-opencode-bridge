@@ -1,0 +1,20 @@
+# ORCHESTRATION_LOG — hermes-opencode-bridge
+
+Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestration gsd via hermes et opencode” (event-driven, autonomie sauf décision PO/blocage non résoluble, watcher + re-arm, pas de `hermes chat` CLI, pas de wrappers jetables).
+
+## 2026-12-07 08:40 CET (session Hermes, pilote)
+
+- **Contexte**: v1.1 « Session Wake & Resume » en planning. Session GSD active `ses_db2fca10bffeN4mJ79l89fXgZS` (orchestrator-gsd, herdr pane `w1B:p4`, workspace bridge).
+- **Blocage 1 (form HTTP)**: `frm_24f61b8de001VsJe7o0UsmozMC` (Requirements, q0 yes/adjust, recommandation `yes`, confirmation 13 requirements WAKE-01..09/RESUME-01..02/TEST-03).  
+  **Action (autonome, non cassant)**: `answer_form` => `yes` (recommandé).  
+  **Watcher**: `watch_session` armé `wait-119267` (pid 119267, until blocked,done, 7200000ms) puis process sorti immédiatement (pattern issue #5 / état déjà terminal côté watcher). Aucun wake reçu.
+- **Blocage 2 (question TUI, pas form HTTP API)**: prompt OpenCode “Comment proceed pour l’étape 10 ? roadmap v1.1 parallèle complet non commité”. Options incluaient `1. Adopter + renuméroter 9-12 (Recommended)`. `list_pending_forms` = 0, mais pane bloqué.  
+  **Action (autonome, recommandée, cohérente règle numérotation continue)**: `herdr pane send-keys w1B:p4 enter` (sélection option 1 recommandée).
+- **Résultat vérifié**: agent a renuméroté/adopté roadmap 9-12, restauré traceability REQUIREMENTS, commité `104f70f` + taggé todos `bfe3748`. `git status` propre hors `.planning/state.json`, `.planning/config.json.bak-*`, `.planning/research/.cache/`. Session API: `outcome=succeeded`, `forms=0`. Pane: “Next Up — Phase 9: Event Watch & Wake… /gsd-discuss-phase 9”.
+- **Watcher**: ré-armé `wait-163878` puis sorti immédiatement (session déjà done/succeeded) — pas de wake attendu.
+- **Décision/notes**:
+  - Pas de `hermes chat` CLI. Pas de wrapper jetable. Outils plugin/directs.
+  - Limite observée: question TUI != form HTTP (`/session/:id/form` vide) => `answer_form` non applicable; inspection pane nécessaire. Watcher peut sortir sans wake utile si armé sur état déjà terminal (issue #5).
+  - `bridge-todos-gsd` nom herdr non résolu (`agent_not_found`) mais session_id/pane valides.
+- **Prochaine action**: lancer `/gsd-discuss-phase 9` (ou plan direct) via flux GSD, avec watcher armé après lancement et re-arm après chaque blocked. Vérifier model_overrides avant exécution phase.
+
