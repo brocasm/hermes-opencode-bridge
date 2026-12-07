@@ -2,14 +2,14 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: Session Wake & Resume
-current_phase: 9
+current_phase: 09
 current_phase_name: Event Watch & Wake
-status: planning
+status: executing
 stopped_at: Phase 9 context gathered
-last_updated: "2026-12-07T17:24:49.437Z"
+last_updated: "2026-12-07T17:35:46.627Z"
 last_activity: 2026-12-07
-last_activity_desc: v1.1 requirements mapped into roadmap (4 phases)
-state_head: fe48140e6657165b195d20439cf6a0ed570fd851
+last_activity_desc: Phase 09 execution started
+state_head: c23bd51c4168c09725a2ab0fdec35fe4220b89bb
 progress:
   total_phases: 4
   completed_phases: 8
@@ -25,14 +25,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-05)
 
 **Core value:** Hermes orchestrates OpenCode sessions and GSD workflows end-to-end without manual intervention, escalating with sourced recommendations only when confidence is low.
-**Current focus:** v1.1 Phase 9 — Event Watch & Wake
+**Current focus:** Phase 09 — Event Watch & Wake
 
 ## Current Position
 
-Phase: 9 (Event Watch & Wake) — READY TO EXECUTE
-Plan: —
-Status: Requirements defined, roadmap mapped — ready to discuss phase
-Last activity: 2026-12-07 — v1.1 requirements mapped into roadmap (4 phases)
+Phase: 09 (Event Watch & Wake) — EXECUTING
+Plan: 1 of 5
+Status: Executing Phase 09
+Last activity: 2026-12-07 — Phase 09 execution started
 
 ## Performance Metrics
 
@@ -71,7 +71,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [2026-12-06] [tooling] Subscribe to OpenCode events with session watcher and wake-up on fire — [todo file](.planning/todos/pending/2026-12-06-opencode-event-subscription-watch-and-wakeup.md) — Needs TBD — define before implementation:.
 - [2026-12-06] [tooling] Resume HERDR OpenCode session by session ID — [todo file](.planning/todos/pending/2026-12-06-resume-herdr-opencode-session-by-session-id.md) — Needs TBD — define before implementation:.
 - [2026-12-06] [tooling] "watch_session: wake immediately when armed after session is already done/blocked" — [todo file](.planning/todos/pending/2026-12-06-watch-session-initial-state-wake-gitea-issue-5.md)
-- [2026-12-07] [tooling] Desktop watcher status view in plugin — [todo file](.planning/todos/pending/2026-12-07-desktop-watcher-status-view-in-plugin.md) — Needs TBD. Possible direction:.
+- [2026-12-07] [tooling] Desktop watcher status view in plugin — [todo file](.planning/todos/pending/2026-12-07-desktop-watcher-status-view-in-plugin.md)
+- [2026-12-07] [tooling] Gateway wake queue — SQLite wake_requests + single tracked relay process — [todo file](.planning/todos/pending/2026-12-07-gateway-wake-queue-relay.md)
+- [2026-12-07] [tooling] watch_session spawns an untracked waiter, so no wake ever fires — [todo file](.planning/todos/pending/2026-12-07-watch-session-untracked-waiter-no-wake.md)
 
 ### Blockers/Concerns
 
