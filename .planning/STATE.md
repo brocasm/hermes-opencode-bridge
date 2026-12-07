@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 09
 current_phase_name: Event Watch & Wake
 status: executing
-stopped_at: Completed 09-02-PLAN.md
-last_updated: "2026-12-07T18:59:16.865Z"
+stopped_at: Completed 09-03-PLAN.md
+last_updated: "2026-12-07T19:26:49.078Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 09 execution started
-state_head: 105cabf3e89eed36bb25da84d025f568d77df3ee
+state_head: ddb1a540c77ff09e3958c9836004a07ae2d6fed1
 progress:
   total_phases: 4
   completed_phases: 8
   total_plans: 5
-  completed_plans: 2
-  percent: 40
+  completed_plans: 3
+  percent: 60
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 09 (Event Watch & Wake) — EXECUTING
-Plan: 3 of 5
+Plan: 4 of 5
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 09 execution started
 
@@ -59,6 +59,7 @@ Last activity: 2026-12-07 — Phase 09 execution started
 |------|----------|-------|-------|
 | Phase 09 P01 | 15min | 3 tasks | 5 files |
 | Phase 09 P02 | 25min | 3 tasks | 3 files |
+| Phase 09 P03 | 17min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -78,6 +79,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 09]: Wake payload is a minimal additive contract {status,matched,session_id,until,rearm,next_action}; rearm is a plugin-authored enum re-arm-fresh|drop and server text never reaches the payload (T-9-02).
 - [Phase 09]: watch_session returns argv (wake_requires terminal(background=true, notify_on_complete=true)) and spawns nothing; the gateway owns the background runtime - no detached process, no pid handle, no phantom session.
 - [Phase 09]: SSE_READ_TIMEOUT_S 10 to 25 to survive the 15s heartbeat gap; server.connected and : heartbeat count as liveness and never toward MAX_CONSECUTIVE_ERRORS.
+- [Phase 09]: 09-03 D-02: loop_through_blocked is a per-call flag (default OFF) — no persistent config, no env switch, no module state; arc state is a LOCAL dict per run()
+- [Phase 09]: 09-03 D-05/D-06: --timeout-ms is the TOTAL blocked-to-done arc lifetime (no second knob); mid-arc expiry exits 2 with 'global timeout mid-arc' detail + arc state + rearm drop + inspect-before-deciding next_action (never auto re-arm)
+- [Phase 09]: 09-03 D-08: form resolution is observed in-stream first (form.replied/form.cancelled/permission.replied, loop-mode subscription only); the API form-poll is fallback-only and read-only — never answers a form (AF-7)
 
 ### Pending Todos
 
@@ -101,6 +105,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-07T18:58:27.398Z
-Stopped at: Completed 09-02-PLAN.md
+Last session: 2026-12-07T19:26:49.047Z
+Stopped at: Completed 09-03-PLAN.md
 Resume file: None

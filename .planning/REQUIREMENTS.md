@@ -36,7 +36,7 @@
 - [x] **WAKE-02** (TS-2): Every watcher exit (0=matched / 2=timeout / 3=error) produces exactly one wake carrying single-line JSON stdout via notify-on-complete — the watcher runs as a gateway background terminal with `notify_on_complete=true`; no wake path depends on a resident daemon or CLI injection
 - [x] **WAKE-03** (TS-3, Gitea issue #5): Arming a watcher on an already-done or already-blocked session wakes immediately (contractual arm-time API state check → exit 0 on match) — regression tests for already-done and already-blocked-with-pending-form; docs state the native-waiter-only re-arm rule; the pending-form check distinguishes confirmed vs unconfirmed (fail-open no longer silently reports "not blocked")
 - [ ] **WAKE-04** (TS-4): `watch_session` and `answer_form` return an explicit `next_action` (re-arm-fresh vs drop), and the wake payload carries a machine-readable `rearm` field — a blind re-arm on a done session cannot cause a wake loop
-- [ ] **WAKE-05** (D-1): User can opt into a bounded-loop watcher (`loop_through_blocked`, default OFF): after `blocked`, it waits for form resolution, then keeps listening until `done` or global timeout — one wake for the whole blocked→done arc, no intermediate wake, no forget
+- [x] **WAKE-05** (D-1): User can opt into a bounded-loop watcher (`loop_through_blocked`, default OFF): after `blocked`, it waits for form resolution, then keeps listening until `done` or global timeout — one wake for the whole blocked→done arc, no intermediate wake, no forget
 - [ ] **WAKE-06** (D-2): Wake payload carries `fired_event` + state snapshot — minimal fields contractual in the watcher phase; deeper enrichment additive and single-line-JSON survivable in gateway concise mode
 
 ### Watch lifecycle ops (P2 items promoted into v1.1 by user decision 2026-12-07, overriding the research trigger-gate recommendation)
@@ -103,7 +103,7 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-02 | Phase 9 | Complete |
 | WAKE-03 | Phase 9 | Complete |
 | WAKE-04 | Phase 9 | Pending |
-| WAKE-05 | Phase 9 | Pending |
+| WAKE-05 | Phase 9 | Complete |
 | WAKE-06 | Phase 9 | Pending |
 | WAKE-07 | Phase 10 | Pending |
 | WAKE-08 | Phase 10 | Pending |
