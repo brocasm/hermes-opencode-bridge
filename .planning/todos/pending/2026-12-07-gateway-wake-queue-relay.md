@@ -74,3 +74,11 @@ queue stays unchanged.
 
 Create `wake_requests` in the same commit as `watchers` / `watcher_events` (desktop watcher
 view work) so the schema is migrated once, not twice.
+
+### Interim rule until the relay ships (PO, 2026-12-07)
+
+While no gateway-side consumer exists, **every SSE waiter is armed from Hermes itself**:
+`watch_session` returns the command with `pid: null`, and the pilot launches it as a tracked
+background process (`terminal(background=true, notify_on_complete=true)`), re-arming after
+each exit. Never let the plugin spawn the waiter — a detached child's exit notifies nobody.
+The relay in this todo replaces exactly that manual re-arm cycle.
