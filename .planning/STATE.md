@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 09
 current_phase_name: Event Watch & Wake
 status: executing
-stopped_at: Completed 09-03-PLAN.md
-last_updated: "2026-12-07T19:26:49.078Z"
+stopped_at: Completed 09-04-PLAN.md
+last_updated: "2026-12-07T19:44:01.504Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 09 execution started
-state_head: ddb1a540c77ff09e3958c9836004a07ae2d6fed1
+state_head: ba6008119481737bf2397e393c1514d6614446fd
 progress:
   total_phases: 4
   completed_phases: 8
   total_plans: 5
-  completed_plans: 3
-  percent: 60
+  completed_plans: 4
+  percent: 80
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 09 (Event Watch & Wake) — EXECUTING
-Plan: 4 of 5
+Plan: 5 of 5
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 09 execution started
 
@@ -60,6 +60,7 @@ Last activity: 2026-12-07 — Phase 09 execution started
 | Phase 09 P01 | 15min | 3 tasks | 5 files |
 | Phase 09 P02 | 25min | 3 tasks | 3 files |
 | Phase 09 P03 | 17min | 3 tasks | 5 files |
+| Phase 09 P04 | 10min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -82,6 +83,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 09]: 09-03 D-02: loop_through_blocked is a per-call flag (default OFF) — no persistent config, no env switch, no module state; arc state is a LOCAL dict per run()
 - [Phase 09]: 09-03 D-05/D-06: --timeout-ms is the TOTAL blocked-to-done arc lifetime (no second knob); mid-arc expiry exits 2 with 'global timeout mid-arc' detail + arc state + rearm drop + inspect-before-deciding next_action (never auto re-arm)
 - [Phase 09]: 09-03 D-08: form resolution is observed in-stream first (form.replied/form.cancelled/permission.replied, loop-mode subscription only); the API form-poll is fallback-only and read-only — never answers a form (AF-7)
+- [Phase 09]: rearm/next_action are plugin-authored module constants only; server text is never interpolated into either field (D-03/T-9-08)
+- [Phase 09]: Arm-time rearm is a hint; the wake payload's own rearm is authoritative — armed-to-wake agreement pinned by test_rearm_guidance
+- [Phase 09]: Watcher payload contractual ten keys emitted essentials-first; loop-mode enrichment strictly appended after index 9 (WAKE-06/D-04)
+- [Phase 09]: subscribe_events event_types sent as repeated ('types', t) two-tuple params; comma-joined value is HTTP 400 on OpenCode v2.4.5
 
 ### Pending Todos
 
@@ -105,6 +110,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-07T19:26:49.047Z
-Stopped at: Completed 09-03-PLAN.md
+Last session: 2026-12-07T19:44:01.476Z
+Stopped at: Completed 09-04-PLAN.md
 Resume file: None
