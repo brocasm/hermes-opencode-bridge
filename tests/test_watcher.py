@@ -659,3 +659,40 @@ def test_loop_arm_blocked_resolution_fallback(monkeypatch, capsys):
     assert payload["loop_through_blocked"] is True
     assert fake.form_attempts >= 3, \
         f"expected >=3 form GETs (arm check + >=2 polls), got {fake.form_attempts}"
+
+
+def test_loop_default_off_unchanged(monkeypatch, capsys):
+    """09-05-03 (WAKE-05/D-02/D-04): the default-OFF contract — without the
+    flag a form.created frame wakes immediately (blocked, re-arm-fresh,
+    form_confirmed true) with the EXACT 09-02 payload: no blocked_reached /
+    last_status keys and loop_through_blocked not true. Also pins the
+    subscription sets: the default set is disjoint from RESOLUTION_EVENTS and
+    equal to 09-01's list; the loop set adds exactly the resolution events;
+    every member exists in the v2.4.5 fixture enum."""
+    _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 1}},  # not done at arm time
+        raw_lines=["data: " + json.dumps(_form_created_frame("ses_a"))],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "blocked"
+    assert payload["rearm"] == "re-arm-fresh"
+    assert payload["form_confirmed"] is True
+    assert "blocked_reached" not in payload
+    assert "last_status" not in payload
+    assert payload.get("loop_through_blocked") is not True
+    # Subscription-set contracts (09-01 wire format preserved).
+    fixture = set(_fixture()["types"])
+    default_types = set(watcher._subscription_types())
+    loop_types = set(watcher._subscription_types(True))
+    assert set(watcher.RESOLUTION_EVENTS).isdisjoint(default_types)
+    assert set(watcher.RESOLUTION_EVENTS) <= loop_types
+    assert loop_types - default_types == set(watcher.RESOLUTION_EVENTS)
+    assert set(default_types) <= fixture
+    assert set(loop_types) <= fixture

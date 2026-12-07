@@ -122,10 +122,10 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 
 ## watch_session
 
-`watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
+`watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?, loop_through_blocked?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
 
 1. `launch_session(...)` → `{agent_name, session_id}`
-2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)"}`
+2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","loop_through_blocked","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)"}`
 3. Run `command` as a gateway **background terminal** with `notify_on_complete=true` → the gateway wakes Hermes when the waiter exits. The gateway process timeout must be at least the waiter's `timeout_ms` + a **5-minute margin**, so the waiter's own deadline fires before the terminal is killed.
 
 ### Parameters
@@ -133,10 +133,22 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 - `agent_name` (string, optional): agent label from `launch_session`. Resolved to a session id via the OpenCode session list (`list_sessions`, agent/id match); herdr `agent list` is only a fallback. Required only for `watch_mode="herdr"`.
 - `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = OpenCode-native python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
 - `until` (array of strings, default `["done", "blocked"]`): statuses to wait for. Valid: `idle | working | blocked | done | unknown`. In herdr mode each becomes a repeat `--until` flag.
-- `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout.
+- `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout. In loop mode it is the TOTAL lifetime of the whole blocked→done arc — no separate loop timeout exists.
+- `loop_through_blocked` (boolean, default **false**, per-call — no persistent config): opt in to the bounded-loop arc — the waiter does NOT wake on blocked, waits for form resolution, and emits exactly one wake for the whole blocked→done arc. `watch_mode: "opencode"` only; herdr rejects the flag. See [Loop mode (opt-in)](#loop-mode-opt-in).
 
 ### Behavior (default: opencode mode)
 The tool **returns argv and spawns nothing** — the gateway owns the runtime. It returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"watch-<session_id>", pid:null, command, wake_requires}`. The `command` is `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` (by file path, not `-m`, so it works from any cwd); the gateway runs it as a background terminal with `notify_on_complete=true`. The waiter (`plugin/watcher.py`) subscribes to `GET /event` with repeated `types` params and exits **0** on done/blocked (terminal event or API-fallback check), **2** on timeout, **3** when the session is unreachable. **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. The live server sends a `: heartbeat` comment every 15 s; the read timeout (25 s) sits above it, so a quiet stream stays alive and `timeout_ms` is honored on quiet streams (exit 2, not 3). There is no cancel tool (Phase 10) — the waiter self-terminates at its deadline.
+
+### Loop mode (opt-in)
+`loop_through_blocked` (boolean, default **false**, per-call — there is NO persistent config or env switch) changes the wake contract from "wake on the first target state" to **exactly one wake for the whole blocked→done arc**. Set it per `watch_session` call when you want the orchestrator woken once at done, not again at every form block.
+
+- **The arc:** listen → the session blocks (form.created in-stream / API pending form) is recorded as a waypoint — `blocked_reached: true`, `last_status: "blocked"` — and is **not** a wake → the watcher waits for form resolution (`form.replied` / `form.cancelled` / `permission.replied` in-stream, with the read-only API form-poll as fallback; it never answers the form — AF-7) → `last_status: "working"` → keeps listening → **done** is the single wake (exit 0).
+- **One wake per arc, never at blocked:** in loop mode a blocked state never wakes the orchestrator; `until` implicitly gains `done` (the tool appends it when missing). Non-loop payloads are unchanged.
+- **Single budget:** `timeout_ms` is the TOTAL lifetime of the whole blocked→done arc (D-05) — there is no separate loop timeout knob.
+- **Mid-arc expiry (D-06):** if the budget expires while the arc is inside a blocked phase (no done seen), the waiter exits **2** with `status: "timeout"`, `detail: "global timeout mid-arc"`, `last_status: "blocked"`, `blocked_reached: true`, the arc's `form_confirmed`, and `rearm: "drop"`. Its `next_action` says to inspect the session state and decide explicitly — Hermes must NOT re-arm automatically.
+- **Already-blocked arming:** arming loop mode on a session that is already blocked enters the arc instead of waking `blocked` immediately — the watcher polls the form API until the pending-form list is confirmed empty, then listens for done under the same budget.
+- **Additive keys:** loop-mode results carry `loop_through_blocked`, `last_status`, `blocked_reached` AFTER the contractual field set (single-line JSON, D-04); `form_confirmed` stays additive (D-07). The `rearm` enum is unchanged: `re-arm-fresh | drop`.
+- **opencode-only:** `watch_mode: "herdr"` rejects `loop_through_blocked` (`status: "error"`, detail: `loop_through_blocked is only supported in watch_mode='opencode'`).
 
 ### Arm-time behavior
 `watch_session` checks the session's CURRENT state before it subscribes. If the session is **already done** or **already blocked** (a pending form), the waiter exits **0 immediately** with `detail: "already in target state"` — it never waits for a transition that already happened (issue #5). An already-done session wakes `done` with `rearm: "drop"`; an already-blocked session wakes `blocked` with `rearm: "re-arm-fresh"` and `form_confirmed: true`.
