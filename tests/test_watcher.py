@@ -53,16 +53,28 @@ class _FakeResp:
 class _FakeWatcherClient:
     """Stand-in for the httpx client the watcher uses.
 
-    Implements ``get`` (session payload + pending-form list) and ``stream``
+    Implements ``get`` (session payload + pending-form list), ``stream``
     (SSE lines from canned frames), capturing the params of the last stream
     call so wire-format tests can assert the repeated-``types`` format.
+
+    ``get`` routes on the path tail: ``/session/<id>`` returns ``session``
+    (or raises ``session_exc``); ``/session/<id>/form`` returns ``forms``
+    (or raises ``forms_exc``). ``stream_opened`` records whether the SSE
+    stream was ever opened; ``form_attempts`` counts form GETs (retry-path
+    assertions). The default session is NOT done (time.created, no idle).
     """
 
-    def __init__(self, session=None, forms=None, frames=None):
-        self.session = session if session is not None else {"id": "ses_a"}
+    def __init__(self, session=None, forms=None, frames=None,
+                 session_exc=None, forms_exc=None):
+        self.session = session if session is not None else {
+            "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
         self.frames = frames if frames is not None else []
+        self.session_exc = session_exc
+        self.forms_exc = forms_exc
         self.last_params = None
+        self.stream_opened = False
+        self.form_attempts = 0
 
     def __enter__(self):
         return self
@@ -72,18 +84,26 @@ class _FakeWatcherClient:
 
     def get(self, path, **kw):
         if path.endswith("/form"):
+            self.form_attempts += 1
+            if self.forms_exc is not None:
+                raise self.forms_exc
             return _FakeResp(payload={"data": self.forms})
+        if self.session_exc is not None:
+            raise self.session_exc
         return _FakeResp(payload={"data": self.session})
 
     def stream(self, method, path, params=None, timeout=None, **kw):
+        self.stream_opened = True
         self.last_params = params
         lines = ["data: " + json.dumps(f) for f in self.frames]
         return _FakeResp(lines=lines)
 
 
-def _mock_watcher(monkeypatch, frames=None, session=None, forms=None):
+def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
+                  session_exc=None, forms_exc=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
-    fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [])
+    fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
+                              session_exc=session_exc, forms_exc=forms_exc)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -309,3 +329,80 @@ def test_watch_session_returns_no_pid_in_opencode_mode(monkeypatch):
     assert argv[2] == "watch"
     assert "notify_on_complete" in out["wake_requires"]
     assert isinstance(out["handle"], str) and out["handle"]
+
+
+def test_arm_already_done_exits_0(monkeypatch, capsys):
+    """09-02-01 (WAKE-03): arming on an already-done session wakes immediately
+    (exit 0, one line, detail 'already in target state') WITHOUT opening the
+    SSE stream — the transition happened before the watch was armed (issue #5).
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"time": {"created": 1, "busy": 2, "idle": 3},
+                 "outcome": "succeeded"},
+        forms=[],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["matched"] == "done"
+    assert payload["form_confirmed"] is None
+    assert payload["fired_event"] is None
+    assert payload["detail"] == "already in target state"
+    assert payload["rearm"] == "drop"
+    assert payload["outcome"] == "succeeded"
+    assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
+
+
+def test_arm_already_blocked_exits_0(monkeypatch, capsys):
+    """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
+    form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-
+    fresh) WITHOUT opening the SSE stream.
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 1}},  # not done
+        forms=[{"id": "frm_1", "sessionID": "ses_a", "title": "t", "fields": []}],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "blocked"
+    assert payload["matched"] == "blocked"
+    assert payload["form_confirmed"] is True
+    assert payload["fired_event"] is None
+    assert payload["detail"] == "already in target state"
+    assert payload["rearm"] == "re-arm-fresh"
+    assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
+
+
+def test_form_check_error_unconfirmed(monkeypatch, capsys):
+    """09-02-02 (WAKE-03, D-07/T-9-04): a form check that fails on every
+    attempt never reads as "not blocked". The watcher exits 0 with status
+    blocked, form_confirmed exactly False, re-arm-fresh, a verify-first
+    next_action, and exactly _FORM_CHECK_ATTEMPTS form GETs (retry proven).
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 1}},  # not done
+        forms_exc=httpx.ReadTimeout("form endpoint unreachable"),
+    )
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "blocked"
+    assert payload["form_confirmed"] is False  # exactly False, not None/absent
+    assert payload["rearm"] == "re-arm-fresh"
+    assert "list_pending_forms" in payload["next_action"]
+    assert fake.form_attempts == watcher._FORM_CHECK_ATTEMPTS, \
+        f"expected exactly {watcher._FORM_CHECK_ATTEMPTS} form attempts, got {fake.form_attempts}"

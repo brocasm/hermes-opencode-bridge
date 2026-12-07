@@ -81,6 +81,15 @@ _NEXT_ACTION_BY_STATUS = {
     "error": "Fix connectivity or the session id, then re-arm deliberately.",
 }
 
+# Unconfirmed blocked (form check failed every attempt, D-07/T-9-04): the
+# wake must never read as "no form". Plugin-authored constant (T-9-07) —
+# verify before answering; never auto-answer (AF-7).
+_NEXT_ACTION_UNCONFIRMED_BLOCKED = (
+    "Form check could not confirm a pending form; verify with "
+    "list_pending_forms(session_id) before calling answer_form, then re-arm "
+    "only after the user/orchestrator decides. Never auto-answer (AF-7)."
+)
+
 # Defense in depth (WR-01): session_id is interpolated into REST paths.
 # The waiter command is armed with a validated id, but reject any
 # path-steering value here too so a direct invocation can't build a bad URL.
@@ -155,27 +164,66 @@ def _session_done(session):
     return bool(t.get("idle") and t.get("busy", 0) > t.get("created", 0))
 
 
-def _has_pending_form(client, session_id):
+def _match_outcome(session, matched):
+    """Session outcome for a done match; known outcomes only, else None."""
+    if matched != "done" or not isinstance(session, dict):
+        return None
+    outcome = session.get("outcome")
+    return outcome if outcome in ("succeeded", "failed", "interrupted") else None
+
+
+_FORM_CHECK_ATTEMPTS = 2
+
+
+def _pending_form_state(client, session_id):
+    """Pending-form check returning ``(has_form, confirmed)`` (D-07/T-9-04).
+
+    Up to ``_FORM_CHECK_ATTEMPTS`` GET attempts on the form endpoint; any
+    exception continues to the next attempt. A successful response returns
+    ``(bool(items), True)``. If every attempt fails the result is
+    ``(False, False)`` — unconfirmed, never a silent "no form" (a failed
+    check must not read as "not blocked"). An invalid session id returns
+    ``(False, False)``.
+    """
     bad = _validate_session_id_generic(session_id)
     if bad:
-        return False
-    try:
-        resp = client.get(f"/session/{session_id}/form")
-        resp.raise_for_status()
-        payload = resp.json()
-        items = payload.get("data", []) if isinstance(payload, dict) else payload
-        return bool(items)
-    except Exception:
-        return False
+        return (False, False)
+    for _ in range(_FORM_CHECK_ATTEMPTS):
+        try:
+            resp = client.get(f"/session/{session_id}/form")
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            return (bool(items), True)
+        except Exception:
+            continue
+    return (False, False)
 
 
-def _check_api(client, session_id, until):
-    """Fallback/periodic check. Returns a matched status or None."""
-    if "blocked" in until and _has_pending_form(client, session_id):
-        return "blocked"
-    if "done" in until and _session_done(_session_payload(client, session_id)):
-        return "done"
-    return None
+def _check_api(client, session_id, until, session=None):
+    """Fallback/periodic check. Returns ``(matched, form_confirmed)``.
+
+    ``matched`` is ``"blocked"`` | ``"done"`` | None; ``form_confirmed`` is
+    True/False for a blocked match and None otherwise. The blocked branch is
+    evaluated FIRST: a session suspended on a form can carry ``time.idle``,
+    so a pending form must outrank the idle marker; a genuinely finished
+    session with a stale form self-corrects on the next re-arm (the form list
+    empties, done wins). When the form check is unconfirmed and the session is
+    not done, the result is a tentative ``("blocked", False)`` — the loud
+    fail-open of D-07/T-9-04 (never a silent "not blocked").
+    """
+    if session is None and ("done" in until or "blocked" in until):
+        session = _session_payload(client, session_id)
+    session_done = _session_done(session)
+    if "blocked" in until:
+        has_form, confirmed = _pending_form_state(client, session_id)
+        if has_form:
+            return ("blocked", True)
+        if not confirmed and not session_done:
+            return ("blocked", False)
+    if "done" in until and session_done:
+        return ("done", None)
+    return (None, None)
 
 
 def _iter_sse(client, types):
@@ -224,10 +272,11 @@ def run(session_id, until, timeout_ms):
         if initial is None:
             return 3, _mk_result("error", None, f"session {session_id} not found")
 
-        matched = _check_api(client, session_id, until)
+        matched, form_confirmed = _check_api(client, session_id, until, session=initial)
         if matched:
             return 0, _mk_result(matched, matched, "already in target state",
-                                 form_confirmed=True if matched == "blocked" else None)
+                                 outcome=_match_outcome(initial, matched),
+                                 form_confirmed=form_confirmed)
 
         while time.monotonic() < deadline:
             try:
@@ -247,10 +296,12 @@ def run(session_id, until, timeout_ms):
                         break
                 # SSE stream ended/closed without a terminal event: fall
                 # back to an API check, then reconnect the stream.
-                matched = _check_api(client, session_id, until)
+                sess = _session_payload(client, session_id)
+                matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                 if matched:
                     return 0, _mk_result(matched, matched, "api check after SSE close",
-                                         form_confirmed=True if matched == "blocked" else None)
+                                         outcome=_match_outcome(sess, matched),
+                                         form_confirmed=form_confirmed)
                 # IN-04: clean close with no match — back off before
                 # reconnecting (mirror the error path), clamped to deadline.
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
@@ -259,10 +310,12 @@ def run(session_id, until, timeout_ms):
                 if errors > MAX_CONSECUTIVE_ERRORS:
                     return 3, _mk_result("error", None, "OpenCode event stream unreachable")
                 try:
-                    matched = _check_api(client, session_id, until)
+                    sess = _session_payload(client, session_id)
+                    matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                     if matched:
                         return 0, _mk_result(matched, matched, "api check after SSE error",
-                                             form_confirmed=True if matched == "blocked" else None)
+                                             outcome=_match_outcome(sess, matched),
+                                             form_confirmed=form_confirmed)
                 except Exception:
                     pass
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
@@ -277,6 +330,11 @@ def _build_payload(result, session_id, until):
     ``rearm``/``next_action`` come from the constant maps only.
     """
     status = result.get("status") or "error"
+    next_action = _NEXT_ACTION_BY_STATUS.get(status, "")
+    if status == "blocked" and result.get("form_confirmed") is False:
+        # Unconfirmed blocked (form check failed): verify-first guidance
+        # (D-07/T-9-04), distinct from the confirmed-form next_action.
+        next_action = _NEXT_ACTION_UNCONFIRMED_BLOCKED
     return {
         "status": status,
         "matched": result.get("matched"),
@@ -287,7 +345,7 @@ def _build_payload(result, session_id, until):
         "fired_event": result.get("fired_event"),
         "outcome": result.get("outcome"),
         "form_confirmed": result.get("form_confirmed"),
-        "next_action": _NEXT_ACTION_BY_STATUS.get(status, ""),
+        "next_action": next_action,
     }
 
 
