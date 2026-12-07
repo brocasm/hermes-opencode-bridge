@@ -167,10 +167,12 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
     recommendation = params.get("recommendation") or kwargs.get("recommendation") or ""
     reason = params.get("reason") or kwargs.get("reason") or ""
     if not session_id or not form_id:
-        return json.dumps({"status": "error", "detail": "session_id and form_id are required"})
+        return json.dumps({"status": "error", "detail": "session_id and form_id are required",
+                           **_answer_guidance("error")})
     err = _validate_session_id(session_id) or _validate_form_id(form_id)
     if err:
-        return json.dumps({"status": "error", "detail": err})
+        return json.dumps({"status": "error", "detail": err,
+                           **_answer_guidance("error")})
     if escalate or not answers:
         return json.dumps({
             "status": "escalate",
@@ -178,23 +180,29 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
             "form_id": form_id,
             "recommendation": recommendation,
             "reason": reason or "low confidence — orchestrator must decide",
+            **_answer_guidance("escalate"),
         })
     try:
         with _client.build_client() as c:
             resp = c.post(f"/session/{session_id}/form/{form_id}/reply", json={"answer": answers})
             resp.raise_for_status()
-            return json.dumps({"status": "ok", "session_id": session_id, "form_id": form_id, "replied": True})
+            return json.dumps({"status": "ok", "session_id": session_id, "form_id": form_id,
+                               "replied": True, **_answer_guidance("ok")})
     except httpx.HTTPStatusError as e:
         detail = ""
         try:
             detail = e.response.text[:200]
         except Exception:
             detail = str(e)
-        return json.dumps({"status": "error", "detail": f"rejected: {detail}", "http_status": e.response.status_code})
+        return json.dumps({"status": "error", "detail": f"rejected: {detail}",
+                           "http_status": e.response.status_code,
+                           **_answer_guidance("error")})
     except httpx.HTTPError as e:
-        return json.dumps({"status": "error", "detail": str(e)})
+        return json.dumps({"status": "error", "detail": str(e),
+                           **_answer_guidance("error")})
     except Exception as e:
-        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}",
+                           **_answer_guidance("error")})
 
 
 def subscribe_events(params: dict | None = None, **kwargs) -> str:
@@ -357,6 +365,30 @@ _NEXT_ACTION_ARMED_LOOP = (
     "one wake at done, so no re-arm is expected. On a mid-arc expiry "
     "inspect the session and decide explicitly before arming anything."
 )
+
+# WAKE-04 answer_form guidance (D-03): every answer_form return carries the
+# rearm/next_action pair, so the orchestrator is told what to do next without
+# parsing status text (T-9-08). Plugin-authored constants only. AF-7: the
+# escalate guidance must never invite answering on the user's behalf, nor a
+# re-arm while the form is still pending (it would wake immediately blocked).
+_ANSWER_GUIDANCE = {
+    "ok": ("re-arm-fresh",
+          "Form answered. Re-arm with a fresh watch_session to catch done, "
+          "or read the result via list_sessions if the agent already finished."),
+    "escalate": ("drop",
+                 "Escalated to the user: do not auto-answer (AF-7) and do not "
+                 "re-arm until the user decides — re-arming a still-pending "
+                 "form wakes immediately on blocked."),
+    "error": ("drop",
+              "The reply was not accepted. Inspect the form and the session, "
+              "then decide explicitly before arming a fresh watch."),
+}
+
+
+def _answer_guidance(kind):
+    """The (rearm, next_action) pair for an answer_form return (WAKE-04)."""
+    rearm, next_action = _ANSWER_GUIDANCE[kind]
+    return {"rearm": rearm, "next_action": next_action}
 
 
 def _watch_resolve_session_id(agent_name, session_id):

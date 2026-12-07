@@ -809,3 +809,78 @@ def test_payload_contract(monkeypatch, capsys):
     assert list(payload.keys()) == contract, \
         f"key order drift: {list(payload.keys())} != {contract}"
     assert payload["rearm"] == "drop"
+
+
+def test_answer_form_rearm_guidance(monkeypatch):
+    """WAKE-04/D-03 (answer half): every answer_form return carries the
+    rearm/next_action pair — ok invites a fresh arm, escalate forbids
+    auto-answer (AF-7) and re-arm until the user decides, errors forbid a
+    blind retry. The pre-existing answer_form contract stays intact (the
+    five assertions in tests/test_answer_form.py keep passing unchanged)."""
+    posted = []
+
+    class _FakeResp:
+        def __init__(self, status=200):
+            self.status_code = status
+            self.text = "bad"
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise httpx.HTTPStatusError(
+                    "err", request=httpx.Request("POST", "/"),
+                    response=httpx.Response(self.status_code, text="bad"))
+
+    class _FakeClient:
+        def __init__(self, status=200):
+            self._status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, path, json=None):
+            posted.append(path)
+            return _FakeResp(self._status)
+
+    monkeypatch.setattr(tools._client, "build_client",
+                        lambda **kw: _FakeClient(200))
+
+    # (1) ok: the form was answered -> re-arm-fresh guidance.
+    out = json.loads(tools.answer_form({"session_id": "ses_a", "form_id": "f1",
+                                        "answers": {"q": "a"}}))
+    assert out["status"] == "ok"
+    assert out["replied"] is True
+    assert out["rearm"] == "re-arm-fresh"
+    assert "re-arm" in out["next_action"].lower()
+
+    # (2) escalate: drop + never auto-answer; NO POST is issued (AF-7).
+    posted.clear()
+    out = json.loads(tools.answer_form({"session_id": "ses_a", "form_id": "f1",
+                                        "escalate": True}))
+    assert out["status"] == "escalate"
+    assert out["rearm"] == "drop"
+    assert "do not" in out["next_action"].lower()
+    assert posted == [], "escalate must never POST a reply"
+
+    # (3) missing answers -> the same escalate pair, no POST.
+    out = json.loads(tools.answer_form({"session_id": "ses_a", "form_id": "f1"}))
+    assert out["status"] == "escalate"
+    assert out["rearm"] == "drop"
+    assert "do not" in out["next_action"].lower()
+    assert posted == []
+
+    # (4) missing session_id -> error + drop.
+    out = json.loads(tools.answer_form({"form_id": "f1"}))
+    assert out["status"] == "error"
+    assert out["rearm"] == "drop"
+
+    # (5) server rejection (400) -> error + drop, http_status intact.
+    monkeypatch.setattr(tools._client, "build_client",
+                        lambda **kw: _FakeClient(400))
+    out = json.loads(tools.answer_form({"session_id": "ses_a", "form_id": "f1",
+                                        "answers": {"q": "a"}}))
+    assert out["status"] == "error"
+    assert out["http_status"] == 400
+    assert out["rearm"] == "drop"
