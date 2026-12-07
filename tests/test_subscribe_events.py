@@ -112,7 +112,10 @@ def test_event_types_query_param(monkeypatch):
     monkeypatch.setattr(tools._client, "build_client", lambda **kw: FakeClient())
     out = json.loads(tools.subscribe_events({"session_id": "ses_a", "event_types": ["session.created", "session.status"], "max_wait_seconds": 0.5}))
     assert out["status"] == "ok"
-    assert captured["params"] == {"types": "session.created,session.status"}
+    # Repeated ("types", t) params — never a comma-joined value (HTTP 400 on
+    # OpenCode v2.4.5; 09-RESEARCH.md Pitfall 7 / Live-Enum #3-#4).
+    assert captured["params"] == [("types", "session.created"), ("types", "session.status")]
+    assert all("," not in value for _, value in captured["params"])
 
 
 @pytest.mark.skipif(os.environ.get("HERMES_OPENCODE_LIVE") != "1", reason="live test opt-in")

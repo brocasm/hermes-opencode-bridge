@@ -52,7 +52,7 @@ ANSWER_SCHEMA = {
         "reason": {"type": "string", "description": "Reason for escalation"},
     },
     "required": ["session_id", "form_id"],
-    "description": "Answer a pending ask-user form via the form-reply endpoint",
+    "description": "Answer a pending ask-user form via the form-reply endpoint. Every return carries rearm + next_action: rearm 're-arm-fresh' after a successful reply, 'drop' when escalated or on error — never auto-answer (AF-7); the user decides on escalation.",
 }
 
 SUBSCRIBE_EVENTS_SCHEMA = {
@@ -61,10 +61,10 @@ SUBSCRIBE_EVENTS_SCHEMA = {
         "session_id": {"type": "string", "description": "OpenCode session id (ses_... — a herdr workspace id like w14 is NOT a session id and yields count 0)"},
         "max_events": {"type": "integer", "default": 20, "description": "max events to collect"},
         "max_wait_seconds": {"type": "number", "default": 5.0, "description": "wall-clock deadline in seconds"},
-        "event_types": {"type": "array", "items": {"type": "string"}, "description": "filter event types; passed as comma-joined types query param"},
+        "event_types": {"type": "array", "items": {"type": "string"}, "description": "filter event types; each type is sent as its own repeated types query parameter (a comma-joined value is rejected by OpenCode v2.4.5 with HTTP 400)"},
     },
     "required": ["session_id"],
-    "description": "ONE-SHOT bounded poll of the OpenCode SSE event stream, filtered to a session: collects up to max_events within max_wait_seconds then returns. It does NOT register a wake — nothing re-invokes it between turns. For an event-driven wake on done/blocked use watch_session (detached OpenCode SSE waiter paired with notify-on-complete, issues #2/#3).",
+    "description": "ONE-SHOT bounded poll of the OpenCode SSE event stream, filtered to a session: collects up to max_events within max_wait_seconds then returns. It does NOT register a wake — nothing re-invokes it between turns. For an event-driven wake on done/blocked use watch_session (gateway-run OpenCode-native waiter paired with notify-on-complete, issues #2/#3).",
 }
 
 class EventModel(BaseModel):
@@ -103,13 +103,13 @@ WATCH_SESSION_SCHEMA = {
     "properties": {
         "agent_name": {"type": "string", "description": "Agent label (^[a-z][a-z0-9_-]{0,31}$) — from launch_session; resolved to an OpenCode session id via the session list (herdr as fallback). Ignored for routing when session_id is given, except in herdr watch_mode."},
         "session_id": {"type": "string", "description": "OpenCode session id (ses_...) — preferred; watches the session directly via the OpenCode event stream"},
-        "watch_mode": {"type": "string", "default": "opencode", "description": "'opencode' (default): detached python waiter consuming the OpenCode SSE stream (GET /event) filtered to the session + API-poll fallback — token-free, no herdr. 'herdr': legacy `herdr agent wait` waiter (requires agent_name)."},
+        "watch_mode": {"type": "string", "default": "opencode", "description": "'opencode' (default): gateway-run OpenCode-native waiter consuming the OpenCode SSE stream (GET /event) filtered to the session + API-poll fallback — token-free, no herdr. 'herdr': legacy `herdr agent wait` waiter (requires agent_name)."},
         "until": {"type": "array", "items": {"type": "string"}, "default": ["done", "blocked"], "description": "Statuses to wait for (idle|working|blocked|done|unknown); in herdr mode each becomes a repeat --until flag"},
         "timeout_ms": {"type": "integer", "default": 1800000, "description": "Waiter timeout in ms (clamp 1000..86400000); the waiter exits non-zero on timeout. In loop mode (loop_through_blocked=true) it is the TOTAL lifetime of the whole blocked-to-done arc (D-05) — there is no separate loop timeout; a mid-arc expiry exits 2 carrying the arc state (last_status, blocked_reached) and rearm 'drop'."},
         "loop_through_blocked": {"type": "boolean", "default": False, "description": "Per-call opt-in (default false; no persistent config — D-02) for the bounded-loop arc (WAKE-05): when true the watcher does NOT wake on blocked — it records the waypoint, waits for form resolution (form.replied / form.cancelled / permission.replied in-stream, API form poll as fallback), keeps listening until done, and emits exactly ONE wake for the whole blocked-to-done arc. Supported in watch_mode 'opencode' only; herdr rejects the flag."},
     },
     "required": [],
-    "description": "Arm a background wake waiter detached and return {handle, pid, command, watch_mode}. Default (opencode mode): a token-free python waiter on the OpenCode SSE stream — herdr is only a launch workaround and is not needed to watch. Pair with notify-on-complete so the Hermes gateway wakes on done/blocked; launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
+    "description": "Arm a wake waiter and return {handle, pid: null, command, wake_requires, rearm, next_action} — opencode mode spawns nothing (pid is null); the gateway runs command as a background terminal with notify-on-complete. Default (opencode mode): a token-free OpenCode-native waiter on the OpenCode SSE stream — herdr is only a launch workaround and is not needed to watch. Re-arm rule: obey the wake payload's rearm — 'drop' means do NOT re-arm (the session is finished or the watch expired); 're-arm-fresh' means answer the pending form first (list_pending_forms, then answer_form) and only then arm a fresh watch. launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
 }
 
 ONESHOT_SESSION_SCHEMA = {

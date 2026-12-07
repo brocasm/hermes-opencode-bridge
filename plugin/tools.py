@@ -224,12 +224,17 @@ def subscribe_events(params: dict | None = None, **kwargs) -> str:
     except Exception:
         max_wait = 5.0
     event_types = params.get("event_types") or kwargs.get("event_types")
-    query = {}
+    query = None
     if event_types:
         if not isinstance(event_types, list) or not all(isinstance(t, str) for t in event_types):
             return json.dumps({"status": "error",
                                "detail": "event_types must be a list of strings"})
-        query["types"] = ",".join(event_types)
+        # Repeated params, NEVER comma-joined: OpenCode v2.4.5 rejects a
+        # comma-joined types value with HTTP 400 (09-RESEARCH.md Pitfall 7 /
+        # Live-Enum #3-#4). httpx serialises the two-tuple list as repeated
+        # ?types=<t>&types=<t> pairs; no single value can smuggle a filter
+        # list (T-9-09).
+        query = [("types", t) for t in event_types]
 
     events = []
     try:

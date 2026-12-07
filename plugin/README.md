@@ -66,6 +66,8 @@ Contract:
 - Success → `{status: ok, replied: true}`.
 - Server rejection → `{status: error, detail, http_status}`.
 - Missing `session_id`/`form_id` → `{status: error}`.
+- Every return carries `rearm` + `next_action` (WAKE-04): ok → `re-arm-fresh` (arm a fresh `watch_session` to catch done, or read the result via `list_sessions`); escalate → `drop` — never auto-answer (AF-7) and do not re-arm until the user decides (a still-pending form wakes immediately on blocked); error → `drop` — inspect the form and session, then decide explicitly.
+- `next_action` is plugin-authored guidance (never server text); for watches, the wake payload's own `rearm` stays authoritative.
 
 Host/port/password via `config.resolve_service()` (see Configuration).
 
@@ -74,7 +76,7 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 `subscribe_events(session_id, max_events?, max_wait_seconds?, event_types?)` — consumes `GET /api/event` SSE stream, filtered to `data.sessionID == session_id`. Returns `{"status": "ok", "count": N, "events": [...], "truncated": bool}` (or `{"status": "error", "detail": ...}`).
 - Heartbeat/comment lines (`: ...`) and non-matching frames are skipped server-side; `server.connected` frames carry no `sessionID` and are ignored.
 - Bounded: stops at `max_events` (default 20, clamp 1–100) or `max_wait_seconds` (default 5.0, clamp 0.5–60); `truncated` is true when the max was hit.
-- Optional `event_types` passed as comma-joined `types=` query param.
+- Optional `event_types` sent as **repeated** `types` query parameters (`?types=a&types=b`, two-tuple list) — a comma-joined `types=` value is rejected by OpenCode v2.4.5 with HTTP 400 (09-RESEARCH.md Pitfall 7). With no filter the request is unchanged.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
 > **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (OpenCode-native SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
@@ -152,6 +154,12 @@ The tool **returns argv and spawns nothing** — the gateway owns the runtime. I
 
 ### Arm-time behavior
 `watch_session` checks the session's CURRENT state before it subscribes. If the session is **already done** or **already blocked** (a pending form), the waiter exits **0 immediately** with `detail: "already in target state"` — it never waits for a transition that already happened (issue #5). An already-done session wakes `done` with `rearm: "drop"`; an already-blocked session wakes `blocked` with `rearm: "re-arm-fresh"` and `form_confirmed: true`.
+
+### Re-arm guidance
+The armed return carries `rearm` + `next_action` (WAKE-04): `re-arm-fresh` by default, `drop` when `loop_through_blocked` is on (the arc ends with one wake at done, so no re-arm is expected). The **wake payload's own `rearm` is authoritative** — it overrides the arm-time hint: `drop` means do NOT re-arm (the session is finished or the watch expired); `re-arm-fresh` means answer the pending form first (`list_pending_forms` → `answer_form`) and only then arm a fresh watch. Blindly re-arming a done session is exactly the wake loop this guidance exists to prevent (research Pitfall 5). Both fields are plugin-authored constants — never server text.
+
+### Wake payload contract
+Every wake is **one line of JSON** (WAKE-06/D-04). The ten contractual keys appear in this fixed essentials-first order: `status, matched, session_id, rearm, fired_event, outcome, form_confirmed, until, detail, next_action` — the D-04 snapshot and the `rearm` decision precede the free-text `detail`, so gateway truncation can never eat them. `rearm` is the two-value enum `re-arm-fresh | drop`; `next_action` is plugin-authored (never server text); `detail` is bounded (300 chars, CR/LF stripped). Loop-mode fields (`loop_through_blocked`, `last_status`, `blocked_reached`) appear only AFTER the contractual ten. Under the gateway's default `concise` verbosity only one line plus a failure tail is guaranteed — set `HERMES_BACKGROUND_NOTIFICATIONS=result` (or `all`) when the full payload is wanted.
 
 ### Confirmed vs unconfirmed pending form
 The `form_confirmed` field disambiguates a `blocked` wake:
