@@ -7,7 +7,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `__init__.py` — `register(ctx)` registering 10 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
-- `watcher.py` — OpenCode-native wake waiter (SSE + API fallback); the gateway runs it as a background terminal with notify-on-complete
+- `watcher.py` — OpenCode-native SSE wake waiter with API fallback; the gateway runs it as a background terminal with notify-on-complete — it is not a spawned child process
 - `config.py` — pydantic config models + `resolve_service()` discovery (state file → config file → env port)
 - `client.py` — httpx `Client` (Basic auth `("opencode", password)`)
 
@@ -30,7 +30,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `answer_form` — reply to a pending form (or escalate without POSTing).
 - `subscribe_events` — bounded one-shot SSE poll (not a wake waiter).
 - `launch_session` — launch an agent (herdr default; REST-native in api mode).
-- `watch_session` — arm a token-free OpenCode-native wake waiter (done/blocked).
+- `watch_session` — arm a gateway-run OpenCode-native wake waiter (done/blocked; optional loop through blocked).
 - `close_session` — close a finished bridge agent tab (OpenCode session untouched).
 - `oneshot_session` — launch, wait, extract final answer, close tab.
 - `pilot_workflow` — verify a GSD workflow launched / delegate if stuck.
@@ -76,10 +76,10 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 `subscribe_events(session_id, max_events?, max_wait_seconds?, event_types?)` — consumes `GET /api/event` SSE stream, filtered to `data.sessionID == session_id`. Returns `{"status": "ok", "count": N, "events": [...], "truncated": bool}` (or `{"status": "error", "detail": ...}`).
 - Heartbeat/comment lines (`: ...`) and non-matching frames are skipped server-side; `server.connected` frames carry no `sessionID` and are ignored.
 - Bounded: stops at `max_events` (default 20, clamp 1–100) or `max_wait_seconds` (default 5.0, clamp 0.5–60); `truncated` is true when the max was hit.
-- Optional `event_types` sent as **repeated** `types` query parameters (`?types=a&types=b`, two-tuple list) — a comma-joined `types=` value is rejected by OpenCode v2.4.5 with HTTP 400 (09-RESEARCH.md Pitfall 7). With no filter the request is unchanged.
+- Optional `event_types` sent as **repeated** `types` query parameters (`?types=a&types=b`, two-tuple list) — a single joined `types=` value is rejected by OpenCode v2.4.5 with HTTP 400 (09-RESEARCH.md Pitfall 7). With no filter the request is unchanged.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
-> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (OpenCode-native SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
+> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (the gateway-run OpenCode-native SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
 
 ## launch_session
 
@@ -127,8 +127,8 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 `watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?, loop_through_blocked?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
 
 1. `launch_session(...)` → `{agent_name, session_id}`
-2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","loop_through_blocked","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)"}`
-3. Run `command` as a gateway **background terminal** with `notify_on_complete=true` → the gateway wakes Hermes when the waiter exits. The gateway process timeout must be at least the waiter's `timeout_ms` + a **5-minute margin**, so the waiter's own deadline fires before the terminal is killed.
+2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","loop_through_blocked","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)","rearm","next_action"}`
+3. Run `command` as a gateway **background terminal** with `notify_on_complete=true` → the gateway wakes Hermes when the waiter exits. The gateway's own process timeout must be at least the waiter's `timeout_ms` plus a **5-minute margin**, so the gateway never kills the waiter before its own budget — the 30-minute default `timeout_ms` therefore needs at least a 35-minute gateway process timeout.
 
 ### Parameters
 - `session_id` (string, optional; **preferred**): OpenCode session id (`ses_...`). In the default `opencode` mode the waiter watches this session directly — no herdr involved.
@@ -139,7 +139,7 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 - `loop_through_blocked` (boolean, default **false**, per-call — no persistent config): opt in to the bounded-loop arc — the waiter does NOT wake on blocked, waits for form resolution, and emits exactly one wake for the whole blocked→done arc. `watch_mode: "opencode"` only; herdr rejects the flag. See [Loop mode (opt-in)](#loop-mode-opt-in).
 
 ### Behavior (default: opencode mode)
-The tool **returns argv and spawns nothing** — the gateway owns the runtime. It returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"watch-<session_id>", pid:null, command, wake_requires}`. The `command` is `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` (by file path, not `-m`, so it works from any cwd); the gateway runs it as a background terminal with `notify_on_complete=true`. The waiter (`plugin/watcher.py`) subscribes to `GET /event` with repeated `types` params and exits **0** on done/blocked (terminal event or API-fallback check), **2** on timeout, **3** when the session is unreachable. **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. The live server sends a `: heartbeat` comment every 15 s; the read timeout (25 s) sits above it, so a quiet stream stays alive and `timeout_ms` is honored on quiet streams (exit 2, not 3). There is no cancel tool (Phase 10) — the waiter self-terminates at its deadline.
+The tool **returns argv and spawns nothing** — the gateway owns the runtime. It returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"watch-<session_id>", pid:null, command, wake_requires, rearm, next_action}`. The `command` is `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` (by file path, not `-m`, so it works from any cwd); the gateway runs it as a background terminal with `notify_on_complete=true`. The waiter (`plugin/watcher.py`) subscribes to `GET /event` with repeated `types` params and exits **0** on a done/blocked match (terminal event, API-fallback check, or arc-end done in loop mode), **2** on timeout, **3** when the session is unreachable. **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. The live server sends a `: heartbeat` comment every 15 s; the 25 s read timeout sits above it and a per-line deadline check keeps a quiet stream inside its budget, so `timeout_ms` is honored on quiet streams (exit 2, not 3). There is no cancel tool yet (Phase 10) — the waiter self-terminates at its deadline.
 
 ### Loop mode (opt-in)
 `loop_through_blocked` (boolean, default **false**, per-call — there is NO persistent config or env switch) changes the wake contract from "wake on the first target state" to **exactly one wake for the whole blocked→done arc**. Set it per `watch_session` call when you want the orchestrator woken once at done, not again at every form block.
@@ -170,9 +170,23 @@ The `form_confirmed` field disambiguates a `blocked` wake:
 
 > **Why not herdr?** herdr is only a *launch* workaround (OpenCode #6573 shell-tool freeze with REST-only creation). Watching is an OpenCode-native concern — once OpenCode is patched and launching goes fully REST-native, this watcher keeps working unchanged. `watch_mode="herdr"` remains as an explicit compatibility fallback.
 
-On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pending_forms(session_id)` → `answer_form(...)`, then re-arm `watch_session`. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
+On a `blocked` wake, check the payload's `form_confirmed` first: `true` means a pending form was seen — `list_pending_forms(session_id)` → `answer_form(...)`; `false` means the form check failed — verify with `list_pending_forms` before answering and never auto-answer (AF-7). Answer only after the user/orchestrator decision, then re-arm `watch_session` **only when the wake said `rearm: "re-arm-fresh"`** — `drop` forbids a re-arm. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
 
 > **Syntax pitfall (herdr mode only):** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
+
+## Verifying the wake contract
+
+The wake contract is a **deployment** property: a live result from a stale install is meaningless (research Pitfall 6). The install root is a deployment target and is **never edited directly** — the flow is always repo → sync → reload → verify.
+
+1. **Offline suite** (no live flags): `python3 -m pytest tests/ -x` — the full repo suite; any failure halts the gate.
+2. **Live watcher suite** (opt-in): `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_watcher.py -x` — the live enum drift guard (`test_live_enum_contains_table`) runs against the real v2.4.5 server resolved from the state file on **port 49374** (never the 4096 fallback). A skipped live node is a gate failure, not a pass.
+3. **Deployment gate** — one-way sync, then prove the copy:
+   - `rsync -a --exclude '__pycache__' plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/"` (tracked repo is the source; the install tree is never the source of truth).
+   - `diff -rq plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/" -x __pycache__` must print nothing.
+   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **10** in both the tracked and the installed `__init__.py` (D-01: this phase adds no tool; `watch_session` is the only watch tool).
+   - Reload: `hermes gateway restart` (or a fresh Hermes session), confirmed with `hermes gateway status` — required before any *manual* live orchestration through the agent's tool list. The pytest runs below use their own interpreters.
+4. **Live watcher round-trip** (opt-in): `HERMES_WATCH_OPENCODE_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_watch_opencode_live_smoke -x` — api-mode launch → `watch_session` arm → run the returned waiter command → exit 0 on a real session reaching done. This is the real-installation proof of the wake chain.
+5. **End-to-end smoke** (opt-in): `HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -x` — a real launch plus an ask-user form against the **installed** copy. It polls `list_pending_forms` directly (never `watch_session`), so it proves the launch/form path and the gateway pairing, not the watcher wake chain (step 4 does that). A skipped smoke is a failure — fix the environment, never record a skip as success.
 
 ## close_session
 
