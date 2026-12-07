@@ -6,6 +6,7 @@ server needed. Live drift guards opt in via ``HERMES_OPENCODE_LIVE=1``.
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 # Plugin source lives in the repo (plugin/) and is the source of truth; the
@@ -64,14 +65,16 @@ class _FakeWatcherClient:
     assertions). The default session is NOT done (time.created, no idle).
     """
 
-    def __init__(self, session=None, forms=None, frames=None,
-                 session_exc=None, forms_exc=None):
+    def __init__(self, session=None, forms=None, frames=None, raw_lines=None,
+                 session_exc=None, forms_exc=None, stream_exc=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
         self.frames = frames if frames is not None else []
+        self.raw_lines = raw_lines
         self.session_exc = session_exc
         self.forms_exc = forms_exc
+        self.stream_exc = stream_exc
         self.last_params = None
         self.stream_opened = False
         self.form_attempts = 0
@@ -95,15 +98,22 @@ class _FakeWatcherClient:
     def stream(self, method, path, params=None, timeout=None, **kw):
         self.stream_opened = True
         self.last_params = params
-        lines = ["data: " + json.dumps(f) for f in self.frames]
+        if self.stream_exc is not None:
+            raise self.stream_exc
+        if self.raw_lines is not None:
+            lines = list(self.raw_lines)
+        else:
+            lines = ["data: " + json.dumps(f) for f in self.frames]
         return _FakeResp(lines=lines)
 
 
 def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
-                  session_exc=None, forms_exc=None):
+                  session_exc=None, forms_exc=None, raw_lines=None,
+                  stream_exc=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
-                              session_exc=session_exc, forms_exc=forms_exc)
+                              raw_lines=raw_lines, session_exc=session_exc,
+                              forms_exc=forms_exc, stream_exc=stream_exc)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -406,3 +416,91 @@ def test_form_check_error_unconfirmed(monkeypatch, capsys):
     assert "list_pending_forms" in payload["next_action"]
     assert fake.form_attempts == watcher._FORM_CHECK_ATTEMPTS, \
         f"expected exactly {watcher._FORM_CHECK_ATTEMPTS} form attempts, got {fake.form_attempts}"
+
+
+def test_quiet_stream_deadline(monkeypatch, capsys):
+    """09-02-03 (WAKE-02, Pitfall 2 / T-9-06): a quiet (heartbeat-only) or
+    silent stream exits 2 at the budget, never 3 early. The read timeout sits
+    above the verified 15 s heartbeat tick, and the deadline is enforced both
+    per line (before comment/blank skip) and on the exception path. 300 ms
+    budgets keep the whole test under a few seconds.
+    """
+    # (0) The SSE read timeout must exceed the 15 s heartbeat tick, or every
+    #     quiet window aborts the read (the churn this fixes).
+    assert watcher.SSE_READ_TIMEOUT_S > 15.0, \
+        f"read timeout {watcher.SSE_READ_TIMEOUT_S} <= 15 s heartbeat tick"
+
+    # (1) Quiet stream: comment-only heartbeats, no terminal event.
+    _mock_watcher(monkeypatch, raw_lines=[": heartbeat", ": heartbeat"])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2, f"quiet stream must exit 2 (timeout), got {code}"
+    assert code != 3, "quiet stream must NOT exit 3 (error) before the budget"
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["rearm"] == "drop"
+
+    # (2) Silent stream: the stream raises ReadTimeout on every open.
+    _mock_watcher(monkeypatch, stream_exc=httpx.ReadTimeout("silent stream"))
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2, f"silent stream must exit 2 (timeout), got {code}"
+    assert code != 3, "silent stream must NOT exit 3 (error) before the budget"
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert json.loads(lines[0])["status"] == "timeout"
+
+    # (3) Per-line deadline check: a deadline already in the past raises
+    #     _DeadlineReached BEFORE the valid event on the next line is yielded.
+    fake = _FakeWatcherClient(
+        raw_lines=[": heartbeat",
+                   "data: " + json.dumps(_done_frame("ses_a"))])
+    past_deadline = time.monotonic() - 1.0
+    with pytest.raises(watcher._DeadlineReached):
+        list(watcher._iter_sse(fake, ["session.execution.succeeded"],
+                               deadline=past_deadline))
+
+
+def test_exit_payload_matrix(monkeypatch, capsys):
+    """09-02-03 (WAKE-02): every exit code (0 done, 0 blocked, 2 timeout,
+    3 error) prints exactly one line of valid JSON carrying the six
+    contractual keys (status, matched, session_id, until, rearm, next_action)
+    and a rearm value from the locked enum {re-arm-fresh, drop}.
+    """
+    contract_keys = {"status", "matched", "session_id", "until", "rearm",
+                     "next_action"}
+    rearm_enum = {"re-arm-fresh", "drop"}
+
+    def _one_line_payload():
+        out = capsys.readouterr().out
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+        payload = json.loads(lines[0])  # valid JSON or fail
+        assert contract_keys <= set(payload), \
+            f"missing contract keys: {contract_keys - set(payload)}"
+        assert payload["rearm"] in rearm_enum, \
+            f"rearm {payload['rearm']!r} not in {rearm_enum}"
+        return payload
+
+    # (1) exit 0 matched done — in-stream done event.
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    assert _one_line_payload()["status"] == "done"
+
+    # (2) exit 0 matched blocked — in-stream form.created (data.form.sessionID).
+    _mock_watcher(monkeypatch, frames=[_form_created_frame("ses_a")])
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    assert _one_line_payload()["status"] == "blocked"
+
+    # (3) exit 2 timeout — heartbeat-only quiet stream, 300 ms budget.
+    _mock_watcher(monkeypatch, raw_lines=[": heartbeat", ": heartbeat"])
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "300"]) == 2
+    assert _one_line_payload()["status"] == "timeout"
+
+    # (4) exit 3 error — the session GET raises at arm time (unreachable).
+    _mock_watcher(monkeypatch,
+                  session_exc=httpx.ReadTimeout("session unreachable"))
+    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 3
+    assert _one_line_payload()["status"] == "error"

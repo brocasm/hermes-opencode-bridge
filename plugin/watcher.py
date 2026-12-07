@@ -61,8 +61,20 @@ def _subscription_types():
 
 
 POLL_INTERVAL_S = 2.0
-SSE_READ_TIMEOUT_S = 10.0
+# Must stay well above the verified 15 s server heartbeat tick (OpenCode
+# Stream.tick("15 seconds")): the old 10.0 aborted every quiet window and
+# caused reconnect churn on a live-but-quiet session (Pitfall 2 / T-9-06).
+SSE_READ_TIMEOUT_S = 25.0
 MAX_CONSECUTIVE_ERRORS = 15
+
+
+class _DeadlineReached(Exception):
+    """Private signal: the run() budget expired.
+
+    Raised by ``_iter_sse`` at the top of every line (comment-only heartbeats
+    included) and caught by ``run()`` so a quiet or silent stream exits 2 at
+    ``timeout_ms`` instead of churning reconnects or exiting 3 early (T-9-06).
+    """
 
 # Machine-readable re-arm rule (D-03): exactly re-arm-fresh | drop.
 _REARM_BY_STATUS = {
@@ -226,8 +238,14 @@ def _check_api(client, session_id, until, session=None):
     return (None, None)
 
 
-def _iter_sse(client, types):
-    """Yield parsed SSE events (dicts with type/data) for the given types."""
+def _iter_sse(client, types, deadline=None):
+    """Yield parsed SSE events (dicts with type/data) for the given types.
+
+    ``deadline`` is a ``time.monotonic()`` budget checked at the top of every
+    line — BEFORE the blank/comment/data-prefix skip — so comment-only
+    heartbeats also observe it and a quiet stream raises ``_DeadlineReached``
+    instead of blocking past the budget (Pitfall 2 / T-9-06).
+    """
     import httpx
 
     # Repeated ``types`` query parameters (live-verified v2.4.5 wire
@@ -239,6 +257,8 @@ def _iter_sse(client, types):
                                              write=None, pool=5.0)) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
+            if deadline is not None and time.monotonic() >= deadline:
+                raise _DeadlineReached()
             if not line or line.startswith(":") or not line.startswith("data: "):
                 continue
             try:
@@ -280,7 +300,7 @@ def run(session_id, until, timeout_ms):
 
         while time.monotonic() < deadline:
             try:
-                for ev in _iter_sse(client, types):
+                for ev in _iter_sse(client, types, deadline):
                     errors = 0
                     if _event_session_id(ev) != session_id:
                         continue
@@ -294,8 +314,11 @@ def run(session_id, until, timeout_ms):
                                              fired_event=etype, form_confirmed=True)
                     if time.monotonic() >= deadline:
                         break
-                # SSE stream ended/closed without a terminal event: fall
-                # back to an API check, then reconnect the stream.
+                # SSE stream ended/closed without a terminal event. Re-check
+                # the deadline BEFORE the API fallback so an expired budget
+                # never churns another cycle (T-9-06).
+                if time.monotonic() >= deadline:
+                    break
                 sess = _session_payload(client, session_id)
                 matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                 if matched:
@@ -305,7 +328,15 @@ def run(session_id, until, timeout_ms):
                 # IN-04: clean close with no match — back off before
                 # reconnecting (mirror the error path), clamped to deadline.
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
+            except _DeadlineReached:
+                # Budget expired (per-line check in _iter_sse): exit 2, never
+                # exit 3 (T-9-06).
+                return 2, _mk_result("timeout", None, "timeout")
             except Exception:
+                # An expired budget must never be reported as exit 3: check
+                # the deadline BEFORE counting the error (T-9-06).
+                if time.monotonic() >= deadline:
+                    return 2, _mk_result("timeout", None, "timeout")
                 errors += 1
                 if errors > MAX_CONSECUTIVE_ERRORS:
                     return 3, _mk_result("error", None, "OpenCode event stream unreachable")
