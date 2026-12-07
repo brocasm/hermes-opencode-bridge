@@ -254,3 +254,58 @@ def test_live_repeated_param_filter_delivers_inert_type():
                 break
     assert ("session.created", target_sid) in delivered, \
         f"session.created for {target_sid} never delivered; got {delivered!r}"
+
+
+def test_wire_format_repeated_params(monkeypatch):
+    """09-01-02: the SSE filter goes on the wire as repeated ("types", t)
+    params — never a dict, a joined string, or a comma-containing value
+    (comma-joined is HTTP 400 on v2.4.5; 09-RESEARCH.md Live-Enum #3–#4)."""
+    fake = _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"])
+    assert code == 0
+    params = fake.last_params
+    expected = [("types", t) for t in watcher._subscription_types()]
+    assert params == expected, f"wire format drift: {params!r} != {expected!r}"
+    assert not isinstance(params, (dict, str))
+    for item in params:
+        assert isinstance(item, tuple) and len(item) == 2
+        assert item[0] == "types"
+        assert "," not in item[1]
+
+
+def test_blocked_form_event_nested_session_id(monkeypatch, capsys):
+    """form.created nests the session id at data.form.sessionID (no top-level
+    data.sessionID); the watcher must still match it and wake blocked with
+    re-arm-fresh (09-RESEARCH.md Live-Enum #6)."""
+    _mock_watcher(monkeypatch, frames=[_form_created_frame("ses_a")])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "blocked"
+    assert payload["matched"] == "blocked"
+    assert payload["fired_event"] == "form.created"
+    assert payload["form_confirmed"] is True
+    assert payload["rearm"] == "re-arm-fresh"
+
+
+def test_watch_session_returns_no_pid_in_opencode_mode(monkeypatch):
+    """WAKE-02 single-runtime contract at the tool surface (T-9-03): opencode
+    mode spawns nothing, returns a gateway-runnable command and wake_requires."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+    out = json.loads(tools.watch_session({"session_id": "ses_a"}))
+    assert out["status"] == "armed"
+    assert out["pid"] is None
+    assert out["watch_mode"] == "opencode"
+    argv = out["command"]
+    assert argv[1].endswith("tools.py")
+    assert argv[2] == "watch"
+    assert "notify_on_complete" in out["wake_requires"]
+    assert isinstance(out["handle"], str) and out["handle"]
