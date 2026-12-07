@@ -11,7 +11,12 @@ no CLI injection). The waiter consumes the OpenCode SSE stream
 session reaches one of the requested terminal states (done|blocked),
 printing exactly one single-line JSON wake payload: status, matched,
 session_id, rearm, until, detail, fired_event, outcome, form_confirmed,
-next_action. It polls the session/forms API only as a fallback (SSE drop) —
+next_action. With ``--loop-through-blocked`` (per-call opt-in, WAKE-05/D-02)
+blocked is a waypoint instead of a terminal state: the watcher records the
+arc, waits for form resolution (in-stream RESOLUTION_EVENTS or the API form
+poll), and exits 0 exactly once at done — one wake for the whole arc, under
+the single ``--timeout-ms`` global budget (D-05/D-06). It polls the
+session/forms API only as a fallback (SSE drop) —
 plain HTTP, zero LLM tokens. It never answers forms itself (AF-7): on a
 blocked wake the orchestrator (LLM, woken by the gateway) calls
 ``list_pending_forms``/``answer_form`` and re-arms the watch per the
@@ -50,14 +55,27 @@ BLOCKED_EVENTS = {
     "permission.asked": "blocked",
 }
 
+# Loop-mode-only resolution events (WAKE-05): live-verified members of the
+# v2.4.5 enum that tell the bounded-loop arc the blocked phase ended. Never
+# terminal on their own; never subscribed unless loop_through_blocked is on
+# (D-02 per-call opt-in — the no-argument subscription list stays 09-01's).
+RESOLUTION_EVENTS = {
+    "form.replied",
+    "form.cancelled",
+    "permission.replied",
+}
 
-def _subscription_types():
+
+def _subscription_types(loop_through_blocked=False):
     """Deterministic SSE type filter: sorted union of the event tables.
 
     Sent as repeated ``types`` query parameters (see _iter_sse); a single
     comma-joined string is rejected by OpenCode v2.4.5 with HTTP 400.
+    The resolution types join the union only when loop mode is explicitly
+    enabled; the no-argument call is byte-identical to the 09-01 list.
     """
-    return sorted(set(DONE_EVENTS) | set(BLOCKED_EVENTS))
+    return sorted(set(DONE_EVENTS) | set(BLOCKED_EVENTS)
+                  | (RESOLUTION_EVENTS if loop_through_blocked else set()))
 
 
 POLL_INTERVAL_S = 2.0
@@ -269,19 +287,47 @@ def _iter_sse(client, types, deadline=None):
                 yield ev
 
 
-def run(session_id, until, timeout_ms):
+def _arc_result(result, arc):
+    """Attach the additive loop-mode keys to a run() result (D-04).
+
+    Loop-mode results carry loop_through_blocked/last_status/blocked_reached
+    AFTER the contractual key set; non-loop results are returned untouched so
+    the 09-02 payload stays byte-identical.
+    """
+    if not arc.get("loop_through_blocked"):
+        return result
+    result["loop_through_blocked"] = True
+    result["last_status"] = arc.get("last_status")
+    result["blocked_reached"] = arc.get("blocked_reached")
+    return result
+
+
+def run(session_id, until, timeout_ms, loop_through_blocked=False):
     """Block until the session matches an `until` state, timeout, or error.
 
     Returns (exit_code, result_dict) where result_dict always carries
     status, matched, detail, fired_event, outcome, form_confirmed.
     Exit codes: 0 matched, 2 timeout, 3 error.
+
+    ``loop_through_blocked`` (WAKE-05/D-02, per-call opt-in, default OFF)
+    turns the watch into one bounded arc: a blocked match is a WAYPOINT
+    (recorded in the local ``arc`` dict, never terminal, never a wake),
+    resolution events mark the session working again, and the process exits
+    0 exactly once at done. ``timeout_ms`` is the SINGLE global budget for
+    the whole blocked->done arc (D-05); a mid-arc expiry exits 2 with the
+    arc state (D-06). Non-loop behavior is unchanged.
     """
     bad = _validate_session_id_generic(session_id)
     if bad:
         return 3, _mk_result("error", None, bad)
     until = list(until or ["done", "blocked"])
+    loop_through_blocked = bool(loop_through_blocked)
+    # Arc state lives ONLY inside this call (D-02: no module-level state, no
+    # persistent config) — one dict per watch, never shared across sessions.
+    arc = {"blocked_reached": False, "last_status": None,
+           "form_confirmed": None, "loop_through_blocked": loop_through_blocked}
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
-    types = _subscription_types()
+    types = _subscription_types(loop_through_blocked)
     errors = 0
     with _client.build_client(timeout=15.0) as client:
         # Fail fast on an unknown session id instead of waiting forever.
@@ -293,10 +339,22 @@ def run(session_id, until, timeout_ms):
             return 3, _mk_result("error", None, f"session {session_id} not found")
 
         matched, form_confirmed = _check_api(client, session_id, until, session=initial)
-        if matched:
-            return 0, _mk_result(matched, matched, "already in target state",
-                                 outcome=_match_outcome(initial, matched),
-                                 form_confirmed=form_confirmed)
+        if matched == "done":
+            return 0, _arc_result(_mk_result("done", "done", "already in target state",
+                                             outcome=_match_outcome(initial, matched),
+                                             form_confirmed=form_confirmed), arc)
+        if matched == "blocked" and loop_through_blocked:
+            # Already blocked at arm time: enter the arc instead of waking
+            # (WAKE-05). The API form-poll fallback (Task 2) waits for the
+            # form to be confirmed empty; for now the watcher continues into
+            # the stream with the waypoint recorded.
+            arc["blocked_reached"] = True
+            arc["last_status"] = "blocked"
+            arc["form_confirmed"] = form_confirmed
+        elif matched:
+            return 0, _arc_result(_mk_result(matched, matched, "already in target state",
+                                             outcome=_match_outcome(initial, matched),
+                                             form_confirmed=form_confirmed), arc)
 
         while time.monotonic() < deadline:
             try:
@@ -305,13 +363,31 @@ def run(session_id, until, timeout_ms):
                     if _event_session_id(ev) != session_id:
                         continue
                     etype = str(ev.get("type") or "")
-                    if etype in DONE_EVENTS and "done" in until:
-                        return 0, _mk_result("done", "done", f"event {etype}",
-                                             fired_event=etype,
-                                             outcome=etype.rsplit(".", 1)[-1])
-                    if etype in BLOCKED_EVENTS and "blocked" in until:
-                        return 0, _mk_result("blocked", "blocked", f"event {etype}",
-                                             fired_event=etype, form_confirmed=True)
+                    if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
+                        return 0, _arc_result(_mk_result("done", "done", f"event {etype}",
+                                                         fired_event=etype,
+                                                         outcome=etype.rsplit(".", 1)[-1]), arc)
+                    if etype in BLOCKED_EVENTS:
+                        if not loop_through_blocked:
+                            if "blocked" in until:
+                                return 0, _arc_result(_mk_result("blocked", "blocked", f"event {etype}",
+                                                                 fired_event=etype, form_confirmed=True), arc)
+                        else:
+                            # Loop mode: blocked is a waypoint, never a wake
+                            # (WAKE-05/D-06). In-stream blocked is confirmed
+                            # by definition (D-08) — keep listening for the
+                            # resolution / done.
+                            arc["blocked_reached"] = True
+                            arc["last_status"] = "blocked"
+                            arc["form_confirmed"] = True
+                            continue
+                    if etype in RESOLUTION_EVENTS and loop_through_blocked:
+                        # Resolution observed in-stream (primary path, D-08):
+                        # the blocked phase ended, the session is working
+                        # again — keep listening for done, never terminal.
+                        arc["last_status"] = "working"
+                        arc["form_confirmed"] = None
+                        continue
                     if time.monotonic() >= deadline:
                         break
                 # SSE stream ended/closed without a terminal event. Re-check
@@ -359,6 +435,9 @@ def _build_payload(result, session_id, until):
     ``status`` uses the unified done|blocked|timeout|error vocabulary;
     ``matched`` is kept as the additive alias of the matched state.
     ``rearm``/``next_action`` come from the constant maps only.
+    Loop-mode results (D-04 additive enrichment) append loop_through_blocked,
+    last_status, blocked_reached AFTER the contractual key set; non-loop
+    payloads keep the exact 09-02 key order and set.
     """
     status = result.get("status") or "error"
     next_action = _NEXT_ACTION_BY_STATUS.get(status, "")
@@ -366,7 +445,7 @@ def _build_payload(result, session_id, until):
         # Unconfirmed blocked (form check failed): verify-first guidance
         # (D-07/T-9-04), distinct from the confirmed-form next_action.
         next_action = _NEXT_ACTION_UNCONFIRMED_BLOCKED
-    return {
+    payload = {
         "status": status,
         "matched": result.get("matched"),
         "session_id": session_id,
@@ -378,6 +457,13 @@ def _build_payload(result, session_id, until):
         "form_confirmed": result.get("form_confirmed"),
         "next_action": next_action,
     }
+    if result.get("loop_through_blocked"):
+        # Additive arc enrichment, single-line safe (D-04): the contractual
+        # snapshot above stays first and unchanged.
+        payload["loop_through_blocked"] = True
+        payload["last_status"] = result.get("last_status")
+        payload["blocked_reached"] = result.get("blocked_reached")
+    return payload
 
 
 def main(argv=None):
@@ -386,9 +472,14 @@ def main(argv=None):
     parser.add_argument("--until", default="done,blocked",
                         help="comma-separated statuses (done,blocked,...)")
     parser.add_argument("--timeout-ms", type=int, default=1800000)
+    parser.add_argument("--loop-through-blocked", action="store_true",
+                        help="opt-in bounded loop (WAKE-05/D-02): blocked is a "
+                             "waypoint, not terminal; --timeout-ms is the whole "
+                             "blocked->done arc budget; exactly one wake at done")
     args = parser.parse_args(argv)
     until = [u.strip() for u in str(args.until).split(",") if u.strip()]
-    code, result = run(args.session_id, until, args.timeout_ms)
+    code, result = run(args.session_id, until, args.timeout_ms,
+                       loop_through_blocked=args.loop_through_blocked)
     # Exactly one stdout line: the wake payload the gateway delivers.
     print(json.dumps(_build_payload(result, args.session_id, until)))
     return code

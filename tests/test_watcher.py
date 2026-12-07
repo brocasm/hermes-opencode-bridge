@@ -504,3 +504,86 @@ def test_exit_payload_matrix(monkeypatch, capsys):
                   session_exc=httpx.ReadTimeout("session unreachable"))
     assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 3
     assert _one_line_payload()["status"] == "error"
+
+
+# --- WAKE-05 loop mode: bounded one-arc-per-watch ---------------------------------
+
+
+def test_loop_one_wake_arc(monkeypatch, capsys):
+    """WAKE-05/D-06: one form.created→form.replied→succeeded arc = ONE done
+    wake: exit 0, exactly one stdout line, status done, fired_event the
+    succeeded event, rearm drop, and the additive arc keys (blocked_reached
+    true, last_status working, loop_through_blocked true). The SSE filter
+    subscribes the three resolution types (repeated params, all in the frozen
+    fixture enum); form_confirmed resets to None on resolution."""
+    frames = [
+        {"id": "evt_0", "created": 1796666807000, "type": "message.part.updated",
+         "data": {"sessionID": "ses_a"}},
+        _form_created_frame("ses_a"),
+        {"id": "evt_3", "created": 1796666807100, "type": "form.replied",
+         "data": {"sessionID": "ses_a", "formID": "form_1"}},
+        _done_frame("ses_a"),
+    ]
+    fake = _mock_watcher(monkeypatch, frames=frames)
+    fixture = set(_fixture()["types"])
+
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "5000", "--loop-through-blocked"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["matched"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["outcome"] == "succeeded"
+    assert payload["rearm"] == "drop"
+    assert payload["session_id"] == "ses_a"
+    # Additive arc enrichment (D-04), after the contractual key set.
+    assert payload["loop_through_blocked"] is True
+    assert payload["blocked_reached"] is True
+    assert payload["last_status"] == "working"  # form.replied cleared it
+    assert payload["form_confirmed"] is None
+    # Wire format: repeated ("types", t) params incl. the resolution types.
+    params = fake.last_params
+    assert params is not None and isinstance(params, list)
+    subscribed = {v for k, v in params if k == "types"}
+    assert {"form.replied", "form.cancelled", "permission.replied"} <= subscribed
+    assert {"form.created", "permission.asked", "session.execution.succeeded"} <= subscribed
+    assert subscribed <= fixture, f"phantoms in loop subscription: {subscribed - fixture}"
+    assert fake.stream_opened is True
+
+
+def test_watch_session_loop_flag_reaches_argv(monkeypatch):
+    """tools.watch_session (WAKE-05/D-02): loop flag true → done appended to
+    until, --loop-through-blocked in argv after the --timeout-ms value, armed
+    echo; default call → flag false/absent; herdr + flag → the exact rejection
+    detail as the FIRST statement of the herdr branch (no probes, no herdr
+    needed on the host)."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "loop_through_blocked": True}))
+    assert out["status"] == "armed"
+    assert out["loop_through_blocked"] is True
+    assert "done" in out["until"]  # loop mode always ends at done
+    cmd = out["command"]
+    assert "--loop-through-blocked" in cmd
+    assert cmd[cmd.index("--timeout-ms") + 1] == str(out["timeout_ms"])
+
+    out_default = json.loads(tools.watch_session({"session_id": "ses_a"}))
+    assert out_default["status"] == "armed"
+    assert out_default["loop_through_blocked"] is False
+    assert "--loop-through-blocked" not in out_default["command"]
+
+    out_herdr = json.loads(tools.watch_session(
+        {"agent_name": "alpha", "watch_mode": "herdr", "loop_through_blocked": True}))
+    assert out_herdr["status"] == "error"
+    assert out_herdr["detail"] == \
+        "loop_through_blocked is only supported in watch_mode='opencode'"

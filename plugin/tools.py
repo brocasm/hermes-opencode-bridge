@@ -416,6 +416,15 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     Pass ``watch_mode="herdr"`` for the legacy ``herdr agent wait`` waiter
     (requires an agent_name; herdr only). There is no cancel tool — the
     waiter self-terminates on an ``until`` match, timeout, or error.
+
+    ``loop_through_blocked=True`` (per-call opt-in, default OFF — D-02) arms
+    the bounded-loop arc (WAKE-05): a blocked match is a waypoint, not a wake;
+    the watcher waits for form resolution (in-stream events, API form poll as
+    fallback) and exits 0 exactly once at done — one wake for the whole arc,
+    never at blocked. ``timeout_ms`` is then the total lifetime of the whole
+    blocked->done arc (D-05); a mid-arc expiry exits 2 with the arc state and
+    ``rearm: "drop"`` (D-06) — inspect the state before deciding, never
+    auto-rearm. OpenCode mode only — herdr rejects the flag (exact detail).
     """
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -448,6 +457,14 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     # de-duplicate, preserve order
     until = list(dict.fromkeys(until))
 
+    # WAKE-05 / D-02: loop_through_blocked is a PER-CALL opt-in (default OFF) —
+    # no persistent config, no module-level state; each watch carries its own
+    # decision. Loop mode always ends at done: guarantee done in until.
+    loop_through_blocked = bool(params.get("loop_through_blocked",
+                                           kwargs.get("loop_through_blocked", False)))
+    if loop_through_blocked and "done" not in until:
+        until = until + ["done"]
+
     try:
         timeout_ms = int(params.get("timeout_ms", kwargs.get("timeout_ms", 1800000)) or 1800000)
         timeout_ms = max(1000, min(86400000, timeout_ms))
@@ -455,6 +472,13 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         timeout_ms = 1800000
 
     if watch_mode == "herdr":
+        # WAKE-05: the loop arc is OpenCode-native (resolution events + form
+        # poll). Reject the flag as the FIRST statement of the herdr branch —
+        # before the agent_name/PATH/reachability probes — so the rejection is
+        # deterministic and unit-testable on a host with no herdr (W-1).
+        if loop_through_blocked:
+            return json.dumps({"status": "error",
+                               "detail": "loop_through_blocked is only supported in watch_mode='opencode'"})
         if not agent_name:
             return json.dumps({"status": "error",
                                "detail": "watch_mode='herdr' requires agent_name "
@@ -519,6 +543,8 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                 "--session-id", session_id,
                 "--until", ",".join(until),
                 "--timeout-ms", str(timeout_ms)]
+        if loop_through_blocked:
+            argv.append("--loop-through-blocked")
         # AF-4 / Pitfall 3: opencode mode spawns NOTHING here — the gateway
         # background terminal running `command` is the single wake-capable
         # runtime (a duplicate detached waiter caused a production incident
@@ -530,6 +556,7 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "watch_mode": watch_mode,
             "until": until,
             "timeout_ms": timeout_ms,
+            "loop_through_blocked": loop_through_blocked,
             "handle": f"watch-{session_id}",
             "pid": None,
             "command": argv,
