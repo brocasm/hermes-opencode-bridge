@@ -7,7 +7,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `__init__.py` — `register(ctx)` registering 10 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
-- `watcher.py` — detached wake waiter (OpenCode SSE + API fallback)
+- `watcher.py` — OpenCode-native wake waiter (SSE + API fallback); the gateway runs it as a background terminal with notify-on-complete
 - `config.py` — pydantic config models + `resolve_service()` discovery (state file → config file → env port)
 - `client.py` — httpx `Client` (Basic auth `("opencode", password)`)
 
@@ -30,7 +30,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `answer_form` — reply to a pending form (or escalate without POSTing).
 - `subscribe_events` — bounded one-shot SSE poll (not a wake waiter).
 - `launch_session` — launch an agent (herdr default; REST-native in api mode).
-- `watch_session` — arm a token-free detached wake waiter (done/blocked).
+- `watch_session` — arm a token-free OpenCode-native wake waiter (done/blocked).
 - `close_session` — close a finished bridge agent tab (OpenCode session untouched).
 - `oneshot_session` — launch, wait, extract final answer, close tab.
 - `pilot_workflow` — verify a GSD workflow launched / delegate if stuck.
@@ -77,7 +77,7 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 - Optional `event_types` passed as comma-joined `types=` query param.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
-> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (detached OpenCode SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
+> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (OpenCode-native SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
 
 ## launch_session
 
@@ -125,18 +125,28 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 `watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
 
 1. `launch_session(...)` → `{agent_name, session_id}`
-2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","handle","pid","command"}`
-3. Run `command` as a background process with notify-on-complete → the Hermes gateway wakes Hermes when the waiter exits.
+2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)"}`
+3. Run `command` as a gateway **background terminal** with `notify_on_complete=true` → the gateway wakes Hermes when the waiter exits. The gateway process timeout must be at least the waiter's `timeout_ms` + a **5-minute margin**, so the waiter's own deadline fires before the terminal is killed.
 
 ### Parameters
 - `session_id` (string, optional; **preferred**): OpenCode session id (`ses_...`). In the default `opencode` mode the waiter watches this session directly — no herdr involved.
 - `agent_name` (string, optional): agent label from `launch_session`. Resolved to a session id via the OpenCode session list (`list_sessions`, agent/id match); herdr `agent list` is only a fallback. Required only for `watch_mode="herdr"`.
-- `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = detached python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
+- `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = OpenCode-native python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
 - `until` (array of strings, default `["done", "blocked"]`): statuses to wait for. Valid: `idle | working | blocked | done | unknown`. In herdr mode each becomes a repeat `--until` flag.
 - `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout.
 
 ### Behavior (default: opencode mode)
-Spawns `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. (By file path, not `-m`, so the armed command works from any cwd.) The waiter (`plugin/watcher.py`) consumes `GET /event` SSE filtered to the session and exits 0 on a terminal event (`session.execution.*`) or when the API fallback check sees the session done (`time.idle` after `time.busy`) / a pending form (blocked). **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. If the SSE stream drops it reconnects after an API check; persistent failure exits non-zero. There is no cancel tool — the waiter self-terminates.
+The tool **returns argv and spawns nothing** — the gateway owns the runtime. It returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"watch-<session_id>", pid:null, command, wake_requires}`. The `command` is `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` (by file path, not `-m`, so it works from any cwd); the gateway runs it as a background terminal with `notify_on_complete=true`. The waiter (`plugin/watcher.py`) subscribes to `GET /event` with repeated `types` params and exits **0** on done/blocked (terminal event or API-fallback check), **2** on timeout, **3** when the session is unreachable. **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. The live server sends a `: heartbeat` comment every 15 s; the read timeout (25 s) sits above it, so a quiet stream stays alive and `timeout_ms` is honored on quiet streams (exit 2, not 3). There is no cancel tool (Phase 10) — the waiter self-terminates at its deadline.
+
+### Arm-time behavior
+`watch_session` checks the session's CURRENT state before it subscribes. If the session is **already done** or **already blocked** (a pending form), the waiter exits **0 immediately** with `detail: "already in target state"` — it never waits for a transition that already happened (issue #5). An already-done session wakes `done` with `rearm: "drop"`; an already-blocked session wakes `blocked` with `rearm: "re-arm-fresh"` and `form_confirmed: true`.
+
+### Confirmed vs unconfirmed pending form
+The `form_confirmed` field disambiguates a `blocked` wake:
+- `form_confirmed: true` — a pending form was **seen** (by the API check or an in-stream `form.created` event). Trust it; `list_pending_forms` → `answer_form`.
+- `form_confirmed: false` — the form check **failed** (endpoint unreachable after retries). The session is *tentatively* blocked but unconfirmed. **Verify with `list_pending_forms` before answering**; never auto-answer (AF-7). The `next_action` carries this verify-first guidance.
+
+> **Native-waiter-only re-arm rule.** Re-arm **always** via `watch_session`, never an ad-hoc SSE/polling script — the native-waiter-only discipline (issue #5 repro: a hand-rolled poller misses the arm-time state and the transition). The native waiter does the arm-time check, enforces one deadline, and wakes exactly once.
 
 > **Why not herdr?** herdr is only a *launch* workaround (OpenCode #6573 shell-tool freeze with REST-only creation). Watching is an OpenCode-native concern — once OpenCode is patched and launching goes fully REST-native, this watcher keeps working unchanged. `watch_mode="herdr"` remains as an explicit compatibility fallback.
 
