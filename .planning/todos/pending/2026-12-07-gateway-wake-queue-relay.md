@@ -112,3 +112,13 @@ While no gateway-side consumer exists, **every SSE waiter is armed from Hermes i
 background process (`terminal(background=true, notify_on_complete=true)`), re-arming after
 each exit. Never let the plugin spawn the waiter — a detached child's exit notifies nobody.
 The relay in this todo replaces exactly that manual re-arm cycle.
+
+### Piloting strategy: prompt the orchestrator, never spawn a step (PO, 2026-12-07)
+
+Hermes acts **only** on the existing OpenCode orchestrator (the herdr-pane session), by sending
+it a prompt. It never launches a fresh phase/wave session and never starts an executor itself:
+the orchestrator is the one component that knows whether a wave or subagent is already in
+flight, so it is the only safe arbiter against duplicates (the 2026-12-07 double-execution is
+the counter-example). Hermes' role is steer → observe (exit payloads, commits, `STATE.md`,
+tests) → verify. This also sets the shape of the phase 10 relay output: a wake should be a
+**prompt for the orchestrator**, not an instruction for Hermes to spawn anything.
