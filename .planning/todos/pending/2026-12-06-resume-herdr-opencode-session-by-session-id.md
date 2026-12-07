@@ -3,6 +3,7 @@ created: 2026-12-06T20:38:58
 title: Resume HERDR OpenCode session by session ID
 area: tooling
 severity: minor
+resolves_phase: 11
 files:
   - plugin/tools.py
   - plugin/client.py

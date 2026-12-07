@@ -3,6 +3,7 @@ created: 2026-12-06T20:39:05
 title: "watch_session: wake immediately when armed after session is already done/blocked"
 area: tooling
 severity: high
+resolves_phase: 9
 files:
   - plugin/watcher.py
   - plugin/tools.py

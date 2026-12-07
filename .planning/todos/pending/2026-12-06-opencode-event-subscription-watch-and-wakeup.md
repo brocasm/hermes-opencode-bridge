@@ -3,6 +3,7 @@ created: 2026-12-06T20:43:00
 title: Subscribe to OpenCode events with session watcher and wake-up on fire
 area: tooling
 severity: minor
+resolves_phase: 9
 files:
   - plugin/tools.py
   - plugin/watcher.py
