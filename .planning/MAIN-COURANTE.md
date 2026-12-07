@@ -306,3 +306,4 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Deuxième leçon** : `busy: true` n'est pas « travaille » — c'est un marqueur posé et jamais
   retiré quand le run meurt. Un booléen `running` dérivé de l'âge de `updated` est la seule
   information fiable (déjà noté en E-06, confirmé ici par la mesure).
+- **E-07 confirmé par la mesure (2026-12-08T00:28)** : la sonde de staleness a déclenché exactement comme prévu — `{"status":"stale","silent_s":1500,"last_updated":1796672981693}` après 25 min sans changement. C'est la **preuve que WAKE-11 est une primitive manquante** et pas une idée d'architecte : le mécanisme existe (30 lignes de bash), le bridge ne l'a pas. Ré-armée pour la suite.
