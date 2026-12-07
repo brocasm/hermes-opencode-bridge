@@ -149,11 +149,11 @@ Plans:
   4. `watch_session` and `answer_form` return explicit `next_action` (re-arm-fresh vs drop); wake payload carries machine-readable `rearm` field; blind re-arm on a done session cannot cause a wake loop (WAKE-04)
   5. Opt-in bounded-loop watcher (`loop_through_blocked`, default OFF): after blocked, waits for form resolution then keeps listening until done or global timeout — one wake for the whole blocked→done arc (WAKE-05)
   6. Wake payload carries `fired_event` + state snapshot; minimal fields contractual; deeper enrichment additive and single-line-JSON survivable in gateway concise mode (WAKE-06)
-**Plans**: 5 plans
+**Plans**: 1/5 plans executed
 
 Plans:
 **Wave 1**
-- [ ] 09-01-PLAN.md — Real OpenCode event types + single-line wake on one done event (WAKE-01, WAKE-02)
+- [x] 09-01-PLAN.md — Real OpenCode event types + single-line wake on one done event (WAKE-01, WAKE-02)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 09-02-PLAN.md — Arm-time immediate wake + confirmed/unconfirmed form check + quiet-stream deadline (WAKE-03, WAKE-02)
@@ -203,7 +203,7 @@ Plans:
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 9. Event Watch & Wake | 0/1 | Not started | — |
+| 9. Event Watch & Wake | 1/5 | In Progress | — |
 | 10. Watch Lifecycle Ops | 0/1 | Not started | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |

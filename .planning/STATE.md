@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 09
 current_phase_name: Event Watch & Wake
 status: executing
-stopped_at: Phase 9 context gathered
-last_updated: "2026-12-07T17:35:46.627Z"
+stopped_at: Completed 09-01-PLAN.md
+last_updated: "2026-12-07T18:23:00.173Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 09 execution started
-state_head: c23bd51c4168c09725a2ab0fdec35fe4220b89bb
+state_head: 4a23109032cba90709489444cbedac8348ce7255
 progress:
   total_phases: 4
   completed_phases: 8
   total_plans: 5
-  completed_plans: 0
-  percent: 0
+  completed_plans: 1
+  percent: 20
 ---
 
 # Project State
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 09 (Event Watch & Wake) — EXECUTING
-Plan: 1 of 5
-Status: Executing Phase 09
+Plan: 2 of 5
+Status: Ready to execute
 Last activity: 2026-12-07 — Phase 09 execution started
 
 ## Performance Metrics
@@ -53,6 +53,11 @@ Last activity: 2026-12-07 — Phase 09 execution started
 | 6 | 1 | - | - |
 | 7 | 1 | - | - |
 | 8 | 1 | - | - |
+**Per-Plan Metrics:**
+
+| Plan | Duration | Tasks | Files |
+|------|----------|-------|-------|
+| Phase 09 P01 | 15min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -64,6 +69,9 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - Runtime service.json read, never hardcoded — 2026-12-05
 - Sequential delegation — 2026-12-05
 - Test against real local installation — 2026-12-05
+- [Phase 09]: 09-01: status vocabulary unified to done|blocked|timeout|error with matched as additive alias (OQ2)
+- [Phase 09]: 09-01: rearm/next_action are plugin-authored constant maps keyed by status; no server-derived text steers the waking agent (T-9-02)
+- [Phase 09]: 09-01: watch_session opencode mode returns pid null + gateway command + wake_requires; Popen confined to herdr branch (AF-4)
 
 ### Pending Todos
 
@@ -87,6 +95,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-07T14:35:54.893Z
-Stopped at: Phase 9 context gathered
-Resume file: .planning/phases/09-event-watch-wake/09-CONTEXT.md
+Last session: 2026-12-07T18:23:00.149Z
+Stopped at: Completed 09-01-PLAN.md
+Resume file: None
