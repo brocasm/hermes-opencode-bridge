@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 09
 current_phase_name: Event Watch & Wake
 status: executing
-stopped_at: Completed 09-01-PLAN.md
-last_updated: "2026-12-07T18:23:00.173Z"
+stopped_at: Completed 09-02-PLAN.md
+last_updated: "2026-12-07T18:59:16.865Z"
 last_activity: 2026-12-07
 last_activity_desc: Phase 09 execution started
-state_head: 4a23109032cba90709489444cbedac8348ce7255
+state_head: 105cabf3e89eed36bb25da84d025f568d77df3ee
 progress:
   total_phases: 4
   completed_phases: 8
   total_plans: 5
-  completed_plans: 1
-  percent: 20
+  completed_plans: 2
+  percent: 40
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 09 (Event Watch & Wake) — EXECUTING
-Plan: 2 of 5
+Plan: 3 of 5
 Status: Ready to execute
 Last activity: 2026-12-07 — Phase 09 execution started
 
@@ -58,6 +58,7 @@ Last activity: 2026-12-07 — Phase 09 execution started
 | Plan | Duration | Tasks | Files |
 |------|----------|-------|-------|
 | Phase 09 P01 | 15min | 3 tasks | 5 files |
+| Phase 09 P02 | 25min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -72,6 +73,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 09]: 09-01: status vocabulary unified to done|blocked|timeout|error with matched as additive alias (OQ2)
 - [Phase 09]: 09-01: rearm/next_action are plugin-authored constant maps keyed by status; no server-derived text steers the waking agent (T-9-02)
 - [Phase 09]: 09-01: watch_session opencode mode returns pid null + gateway command + wake_requires; Popen confined to herdr branch (AF-4)
+- [Phase 09]: Watcher enforces one whole-process deadline across both the SSE exception path and each quiet heartbeat cycle so a quiet stream cannot escalate to exit 3; exit codes stay 0/2/3 with no new knob.
+- [Phase 09]: Pending-form check retries once and reports additive form_confirmed:true|false; unconfirmed blocked wakes loudly (never silently not-blocked, never confirmed-blocked) with next_action directing list_pending_forms before answer_form.
+- [Phase 09]: Wake payload is a minimal additive contract {status,matched,session_id,until,rearm,next_action}; rearm is a plugin-authored enum re-arm-fresh|drop and server text never reaches the payload (T-9-02).
+- [Phase 09]: watch_session returns argv (wake_requires terminal(background=true, notify_on_complete=true)) and spawns nothing; the gateway owns the background runtime - no detached process, no pid handle, no phantom session.
+- [Phase 09]: SSE_READ_TIMEOUT_S 10 to 25 to survive the 15s heartbeat gap; server.connected and : heartbeat count as liveness and never toward MAX_CONSECUTIVE_ERRORS.
 
 ### Pending Todos
 
@@ -95,6 +101,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-07T18:23:00.149Z
-Stopped at: Completed 09-01-PLAN.md
+Last session: 2026-12-07T18:58:27.398Z
+Stopped at: Completed 09-02-PLAN.md
 Resume file: None
