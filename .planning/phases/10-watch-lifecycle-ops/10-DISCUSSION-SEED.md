@@ -33,15 +33,18 @@ confirm or amend them, and to settle the two genuinely open PO questions at the 
   `--until stale --stale-after-ms`, computed from `time.updated` age, so a frozen run wakes the
   pilot instead of expiring quietly.
 
-## Two questions that are genuinely the PO's
+## Decisions settled by the PO (2026-12-08)
 
-- **Q1 — Permission policy.** May the pilot auto-answer `once` for a *known-safe class*
-  (read-only inspection, test runs), or must **every** permission be escalated? `always` stays
-  PO-only either way.
-- **Q2 — Watch visibility.** The desktop "Watchers" pane was designed when panes were assumed
-  durable. After 2026-12-08 we know a pane is a **replayed command**, not a persistent process.
-  Does that pane still earn its place (a persistent surface the operator can look at from any
-  client), or is a `list_watches` tool + the logbook enough?
+- **Q1 — Permission policy: the pilot auto-answers.** `answer_permission(once)` may be applied by
+  the pilot without escalation for the known-safe class (read-only inspection, test runs, git
+  status/diff/log). Anything destructive or `always` stays PO-only. Rationale: a gate the pilot
+  cannot answer turns every permission into a stall (observed 2026-12-07: wake fired, nothing to
+  answer, run frozen).
+- **Q2 — Desktop "Watchers" pane: deferred, decided by the pilot.** Phase 10 ships the registry plus
+  a `list_watches` tool reading it; the visual pane is **not** in phase 10. Reason: the registry is
+  the deliverable and it is readable from the logbook and from `list_watches`; a second surface
+  (plugin_api + desktop plugin) is maintenance with no new data. It can be added later with no
+  schema change — the pane would only read `list_watches`.
 
 ## Out of scope (do not re-open)
 

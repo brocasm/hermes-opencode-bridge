@@ -18,7 +18,7 @@ assumptions were tested live today, which changes what discuss has to decide.
 
 ## What discuss must settle
 
-- **R1 — Channel ladder.** Confirm the order and the evidence required at each step:
+- **R1 — Channel ladder: CONFIRMED by the PO (2026-12-08).** Order and evidence required:
   1. `POST /prompt` on the existing session (cheapest, no new context);
   2. if `time.updated` does not advance within N seconds → TUI re-attach
      (`opencode --session <id>` in a pane, needs `PATH` with `/root/.opencode/bin`);
