@@ -422,3 +422,23 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   **10 / 10** outils dans les deux arbres. Commit `09698a1`.
 - **Reste au PO** : `hermes pm install` puis `hermes gateway restart` — le process (pid 273541, 16 h,
   `NRestarts=0`) tient encore l'ancien module en mémoire.
+
+### E-14 — Ask-user manqué : le formulaire vivait sur la session **fille**, pas sur l'orchestrateur
+- **Symptôme rapporté par le PO** : une question est affichée dans la TUI de l'orchestrateur, Hermes
+  n'a jamais été réveillé.
+- **Vérifié** : `GET /api/session/ses_db04294b…/form` → `[]` et `/permission` → `[]`, alors que la
+  TUI montre « Questions ». En balayant les **sessions filles** (`parentID` = orchestrateur) :
+  `ses_dab7cdc71ffeofVhJlbTKvRTUi` → **1 formulaire** `frm_2548b08ee0016MlQZkMpkbi0aj`,
+  `metadata.kind: "question"`, `fields.q0` = conflit de format MVP.
+- **Cause racine** : les deux veilles (SSE orchestrateur + arm-time check) ne regardent que la
+  **session surveillée**. Or les ask-user naissent sur la session du **sous-agent** ; l'événement
+  `form.created` est donc émis sur une session que personne n'écoute. Le `status` de l'orchestrateur
+  reste `idle/succeeded` — il n'y a rien à voir côté parent.
+- **Réponse donnée** (auto-answer pilote, Q1) : option 1 « Standard verification (Recommended) » —
+  la phase est complète (5/5, preuves sur disque), le garde-fou de format MVP est une technicalité ;
+  refuser de vérifier détruirait la valeur des preuves. Réponse envoyée **depuis le plugin déployé**
+  (`answer_form`) → `{"status":"ok","replied":true}`, `/form` de la fille repassé à `[]`, la
+  vérification repart (`↓ 1 subagent`).
+- **Correctif à porter en phase 10 (10-D)** : la veille doit couvrir l'**arbre** des sessions
+  (`--follow-children`), et l'arm-time check doit balayer les formulaires des filles. Sans ça, toute
+  question posée en milieu de wave est invisible — c'est le trou le plus coûteux trouvé à ce jour.
