@@ -407,3 +407,18 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   gates post-wave (§13a..§15) tournent encore, ce n'est pas une phase fermée.
 - **Rappel de méthode** : `status: executing` avec 5/5 n'est pas « phase finie ». On attend la
   clôture des gates, puis on vérifie les preuves nous-mêmes avant de déclarer la phase 9 terminée.
+
+### E-13 — Python aligné sur 3.14 : venv projet, interpréteur épinglé
+- **Constat** : `python3` dans ce shell est ambigu (venv gateway 3.14, `/usr/bin/python3` 3.12, toolchain
+  Hermes 3.14), et `PYTHONPATH` exporté par le gateway impose le `site-packages` 3.14 à n'importe quel
+  interpréteur → `_pydantic_core … unknown location` sur Python 3.12 (incompatibilité ABI, pas un bug).
+- **Correctif** : `.venv` projet créé depuis `/root/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3`
+  (donc le **même** interpréteur que celui du gateway), avec `pytest`, `httpx`, `pydantic`.
+  Suite offline : **121 passed, 14 skipped en 6,54 s**.
+- **Documenté** : `.gitignore` (`.venv/`), `README.md` § Test gates, `plugin/README.md`
+  § Verifying the wake contract (commande `env -u PYTHONPATH .venv/bin/python -m pytest`, raison de
+  l'épinglage, piège `PYTHONPATH`). **AGENTS.md refusé par l'approbation** (fichier protégé) → non modifié.
+- **Deploy gate re-passé après la modif doc** : `rsync -a --exclude __pycache__` → `diff -rq` **vide**,
+  **10 / 10** outils dans les deux arbres. Commit `09698a1`.
+- **Reste au PO** : `hermes pm install` puis `hermes gateway restart` — le process (pid 273541, 16 h,
+  `NRestarts=0`) tient encore l'ancien module en mémoire.
