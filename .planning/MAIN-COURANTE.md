@@ -468,3 +468,23 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   balaye **toutes** les sessions toutes les 45 s et sort au premier formulaire, JSON
   `{status, session_id, form, next_action}`. Armé `proc_9872ca32b831` pour 3 h. C'est un
   contournement assumé : 10-D doit le rendre inutile côté plugin.
+
+### E-17 — Filet de veille **scopé à l'arbre du projet** (pas à toute la machine) + leçon de file d'attente
+- **Correction PO** : « un form_sweep doit parcourir le tree du projet concerné, pas tous les agents —
+  sinon on interfère avec un autre pilote sur un autre projet ». Juste : plusieurs pilotes peuvent
+  tourner en parallèle contre le même service OpenCode.
+- **V1 (fautive)** : balayait **toutes** les sessions → a réveillé sur `ses_db9a223f2…`
+  « Pending form single question », **148 min** d'âge, résidu d'un smoke test des phases 4/8. Aucune
+  réponse envoyée : ce n'était pas notre run.
+- **V2** : filtre de fraîcheur (40 min) — réduit le bruit mais ne garantit **pas** l'isolation.
+- **V3 (retenue)** : `form_sweep.sh <root_session_id> [interval] [max_h]` — résout la **clôture
+  descendante** de `parentID` depuis la racine (12 niveaux max) et ne balaye que cet arbre.
+  **Tests réels** : (a) racine = session smoke → trouve **son** formulaire (âge 149 min) ;
+  (b) racine = notre orchestrateur → **rien** (timeout), donc **aucune fuite** vers un autre projet.
+  Armé `proc_847f9db2df86` (45 s, 3 h, racine `ses_db04294b…`).
+- **Leçon de canal (PO)** : les notifications de fond sont **mises en file** et livrées entre deux
+  tours — une notification arrivée pendant un tour long est donc **retardée**. Conséquence de
+  pilotage : garder les tours courts, et ne pas compter sur une notification pour une décision
+  urgente. À porter dans le rapport final (colonne stratégie).
+- **Orchestrateur** : mon prompt précédent (très long) a produit des tours **vides** (message
+  `assistant` sans texte, `idle` immédiat). Relancé avec un message **court** (`msg_254c14d96`, 200).
