@@ -520,3 +520,21 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   vide sur 12 s (exit 124) ⇒ pas de doublon possible avec la veille de racine.
 - **Règle générale** : deux veilles ne doivent jamais couvrir la même surface — sinon un même gate
   produit deux réveils et un pilote répond deux fois. C'est aussi le critère d'acceptation de 10-D.
+
+### E-20 — `form_sweep` promu en **script officiel du dépôt** (plus un workaround de session)
+- **Recadrage PO** : un filet de veille ne doit pas vivre dans `~/.hermes/cache/scratch` (invisible,
+  non versionné, non testé, non déployé) — il doit être un artefact officiel du plugin.
+- **Livré en script officiel** (`827d5b1`) :
+  - `scripts/session_tree.jq` — résolveur de clôture `parentID` (12 niveaux, racine **exclue**,
+    `time.updated` manquant = considéré frais).
+  - `scripts/form_sweep.sh <root_session_id> [interval_s] [max_hours]` — sortie JSON
+    `{status, root, session_id, session_age_min, form, next_action}`, exit 0/2/3.
+  - `tests/test_session_tree_jq.py` — **7 tests** : récursion, exclusion de la racine, isolation
+    d'un autre projet, filtre d'âge, racine inconnue, champs manquants.
+  - `README.md` § Scripts — usage + **critère de retrait** explicite.
+- **Pourquoi un script et pas encore un outil** : passer un 13ᵉ outil maintenant ferait bouger le
+  compte 10 → 12 que la phase 10 doit précisément corriger, et exigerait un reload du gateway (qui
+  n'a pas encore redémarré). 10-D / WAKE-10 transforme la veille d'arbre en capacité du plugin ; le
+  script sera alors **supprimé** avec son test.
+- **Suite de tests** : `128 passed, 14 skipped` (121 + 7 nouveaux) en 6,45 s.
+- **Bascule** : filet scratch tué (`pid 1639496`), filet officiel armé `proc_fe0f974e69a0`.
