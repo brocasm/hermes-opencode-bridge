@@ -366,3 +366,25 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Leçon** : un pane n'est pas un process ; c'est une **commande rejouée**. Il ne « garde » pas son
   agent — il le relance. D'où l'importance que l'état vive dans la session (OpenCode) et non dans le
   pane.
+
+### E-11 — Reprise réelle : service redémarré, puis **re-attach TUI par session id** (échelle R1 validée sur le terrain)
+- **Symptôme** : le re-dispatch 09-05 (`ses_dabf0ae33ffe…`, « Re-dispatch plan 09-05 wave 5 ») s'est figé
+  à son tour — un part `tool` resté en `running` sur les **deux** sessions 09-05 (ancienne et nouvelle),
+  aucune sortie pendant 21 min, aucun `pytest` en cours. Bug connu (#6573 : descendants gardant les
+  handles stdio, shell sans timeout suffisant).
+- **Étape 1 — `POST /prompt` : insuffisant cette fois.** Accepté (200, `updated` bouge une fois) puis
+  **plus rien** pendant 60 s. À 06:06 il avait suffi ; à 06:47 non. Ce n'est donc pas une garantie,
+  seulement un premier essai.
+- **Étape 2 — redémarrage du service** (`opencode service restart`) : purge les outils bloqués.
+  Session intacte (`Phase 9 discussion`, `busy+idle`, `updated` inchangé).
+- **Étape 3 — re-attach TUI par id** : `herdr workspace create --cwd <repo>` puis
+  `herdr pane send-text w16:p1 "opencode --session ses_db04294b6ffeglb5WOyAiZgQZe"` + `enter`.
+  **Résultat** : la session se réaffiche complète (historique + mon prompt), barre d'état
+  « v1.1 Session Wake & Resume · ↓ 2 subagents · 135,2K (52 %) · **80 % · executing** », et
+  `herdr agent list` → `working` sur `w16:p1`. **Le canal TUI est rétabli.**
+- **Décision (DP-19)** : l'échelle R1 validée par le PO est **la bonne, dans cet ordre exact** —
+  prompt REST → restart service si un `tool` reste `running` → re-attach TUI par id → nouvelle session
+  en dernier recours. On a coché les trois premières étapes en 40 minutes sur un cas réel.
+- **Détail opératoire** : `herdr pane send-keys` n'accepte **que** des noms de touches
+  (`invalid_key` sur du texte) ; c'est `herdr pane send-text` qui tape du texte, puis `send-keys …
+  enter`. À retenir pour tout futur scénario de reprise.
