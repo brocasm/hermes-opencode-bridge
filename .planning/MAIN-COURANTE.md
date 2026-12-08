@@ -442,3 +442,16 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Correctif à porter en phase 10 (10-D)** : la veille doit couvrir l'**arbre** des sessions
   (`--follow-children`), et l'arm-time check doit balayer les formulaires des filles. Sans ça, toute
   question posée en milieu de wave est invisible — c'est le trou le plus coûteux trouvé à ce jour.
+
+### E-15 — Phase 9 vérifiée **passed 6/6**, clôturée ; état passé en `planning` (phase 10)
+- `09-VERIFICATION.md` : `status: passed`, `score: 6/6 must-haves verified`, `verified:
+  2026-12-08T07:40:17Z`, 9 artefacts couverts (les 5 plans + leurs 5 summaries).
+- `ROADMAP.md` § Progress (v1.1) : `| 9. Event Watch & Wake | 5/5 | Complete | 2026-12-08 |` —
+  la ligne périmée à 4/5 est corrigée.
+- `STATE.md` : `status: planning`, `stopped_at: Phase 09 complete, ready to plan Phase 10`.
+- **Reste faux** : le bloc `progress` de STATE conserve `total_phases: 4` **et** `completed_phases: 8`,
+  `percent: 100`. La bannière TUI continue donc d'annoncer « milestone complete » alors que 10, 11 et
+  12 sont à `0/1 Not started`. Correction demandée, toujours pas appliquée — à reprendre si le
+  prochain commit ne la porte pas.
+- **Suite** : l'orchestrateur enchaîne seul sur la planification de la phase 10 (pas de prompt de
+  déclenchement). Les preuves de vérification sont sur disque, pas seulement déclarées.
