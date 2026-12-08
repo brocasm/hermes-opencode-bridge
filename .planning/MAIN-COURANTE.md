@@ -488,3 +488,22 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   urgente. À porter dans le rapport final (colonne stratégie).
 - **Orchestrateur** : mon prompt précédent (très long) a produit des tours **vides** (message
   `assistant` sans texte, `idle` immédiat). Relancé avec un message **court** (`msg_254c14d96`, 200).
+
+### E-18 — Gate de discussion phase 10 répondu (4 décisions) ; la veille SSE a **fonctionné**
+- **Événement** : le watcher SSE sur l'orchestrateur a réveillé sur `form.created`
+  (`form_confirmed: true`, `rearm: re-arm-fresh`) — premier gate de la session vu **par événement**
+  et non par balayage. Formulaire `frm_254c163b8001MhHh8FOaRbKZSP`, « Discuter P10 », 4 zones.
+- **Décisions du pilote** (formulaire multi-sélection, une seule réponse string) :
+  1. **WAKE-10** créé pour la veille d'arbre (WAKE-11 reste à la vivacité) — traçabilité propre,
+     tout ID de PLAN doit exister dans REQUIREMENTS.md.
+  2. **Arbre complet récursif** (`parentID`), et **la route children est vérifiée live avant** toute
+     planification de critère.
+  3. Comptage d'outils : corriger la formulation en **10 → 12** (10 actuels + `cancel_watch` +
+     `list_watches`, conformément à Q2).
+  4. **WAKE-11** : défaut `--stale-after-ms` = **30 min** (aligné D-05) ; mapping **status additif
+     `stale` + exit 2** (précédent additif de la phase 9, pas de nouveau code de sortie).
+- **Piège d'outillage découvert** : un champ `type: string` avec `custom: true` **refuse un tableau**
+  (`FormInvalidAnswerError: Expected string for form field: q0`). Une multi-sélection doit être
+  envoyée comme **une seule chaîne** (valeurs jointes) — à documenter dans `answer_form` (phase 10).
+- **Suite** : formulaire soldé (`/form` → `[]`), orchestrateur à `25% · planning`, 162,3 K (62 %).
+  Veille ré-armée `proc_b3a58b794b34` (90 min) + filet d'arbre `proc_847f9db2df86`.
