@@ -307,3 +307,25 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   retiré quand le run meurt. Un booléen `running` dérivé de l'âge de `updated` est la seule
   information fiable (déjà noté en E-06, confirmé ici par la mesure).
 - **E-07 confirmé par la mesure (2026-12-08T00:28)** : la sonde de staleness a déclenché exactement comme prévu — `{"status":"stale","silent_s":1500,"last_updated":1796672981693}` après 25 min sans changement. C'est la **preuve que WAKE-11 est une primitive manquante** et pas une idée d'architecte : le mécanisme existe (30 lignes de bash), le bridge ne l'a pas. Ré-armée pour la suite.
+
+### E-08 — Un prompt REST réveille un orchestrateur « figé » (et c'est la vraie réponse au blocage)
+- **Test demandé par le PO** (2026-12-08 06:06) : `POST /api/session/ses_db04294b6ffeglb5WOyAiZgQZe/prompt
+  {"text": "…”} → **200**, message `msg_2540bc77a001…` créé.
+- **Résultat mesuré** : `time.updated` est passé de `1796672981693` (figé 9 h) à `1796706388006`,
+  puis a continué d'avancer (`…420698`, `…434228`, `…475410`, `…535021`). Deux messages assistant
+  apparus : `text: "Je reprends la main : vérification de l'…"` + **3 parts tool**, puis
+  `reasoning: "Let's assess the state: 1. **STATE.md**…”` + tool. **La session travaille à nouveau.**
+- **Conclusion** : ce n'était pas une session morte, c'était un tour **suspendu** — et le canal de
+  réveil correct est `POST /session/{id}/prompt`, pas une nouvelle session. Le `busy: true` figé
+  n'interdit pas l'injection : il n'était qu'un marqueur périmé.
+- **Erreur corrigée** : j'ai conclu « run mort, il faut relancer » et refusé d'agir. La bonne
+  lecture était « pas de mise à jour ≠ pas de reprise possible ». Avant de proposer une relance,
+  **tester le prompt REST** — c'est gratuit, non destructif, et ça a suffi.
+- **Canal TUI** : `herdr` est **up** (`herdr.service` active depuis 18 h, socket présent) ; ce qui a
+  disparu est le **workspace/pane** `w1B` qui portait l'agent. Donc `herdr agent prompt` reste
+  impossible, mais **la session se pilote entièrement par REST** — le pane n'est qu'une vue.
+- **Décision (DP-18)** : réveil d'un orchestrateur = `POST /session/{id}/prompt` en premier recours ;
+  la relance d'un nouvel orchestrateur devient le **dernier** recours, pas le premier.
+- **Exigence bridge renforcée** : `prompt_session(session_id, text)` est **le** primitive manquant
+  — il remplace à lui seul le besoin de TUI, de pane et de re-launch. À porter en tête du rapport
+  final, devant WAKE-11.
