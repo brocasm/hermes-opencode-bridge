@@ -884,3 +884,68 @@ def test_answer_form_rearm_guidance(monkeypatch):
     assert out["status"] == "error"
     assert out["http_status"] == 400
     assert out["rearm"] == "drop"
+
+
+def test_tracer_cursor_one_event_two_arms(monkeypatch, capsys, watches_dir):
+    """Tracer (WAKE-07): one done event, two arms of the same watch_id.
+
+    Arm 1 (cold cursor) delivers the done wake and persists the cursor at
+    seq 42; arm 2 over the identical event stream exits 2 (timeout) with
+    zero done wakes because the cursor skip guard covers both events. The
+    registry holds exactly one watch-a entry at generation 2, and a
+    never-armed id reads as a cold cursor (last_seq 0, last_created 0).
+    """
+    # Frame 1 carries the durable seq (the cursor's primary sequence source);
+    # frame 2 is the done event with NO durable key and a created value one
+    # second later, so the created-fallback comparison does not treat it as
+    # covered by frame 1's cursor advance (equal created values would be).
+    frames = [
+        {"id": "evt_msg", "type": "message.updated", "created": 1796666807000,
+         "durable": {"seq": 42}, "data": {"sessionID": "ses_a"}},
+        {"id": "evt_done", "type": "session.execution.succeeded",
+         "created": 1796666808000, "data": {"sessionID": "ses_a"}},
+    ]
+    argv = ["--session-id", "ses_a", "--watch-id", "watch-a",
+            "--until", "done", "--timeout-ms", "2000"]
+
+    # Arm 1: message.updated advances the cursor (seq 42), the done frame
+    # wakes -> exit 0, exactly one stdout line.
+    _mock_watcher(monkeypatch, frames=frames)
+    assert watcher.main(argv) == 0
+    out1 = capsys.readouterr().out
+    lines1 = [ln for ln in out1.splitlines() if ln.strip()]
+    assert len(lines1) == 1, f"arm 1: expected one stdout line, got {lines1!r}"
+    p1 = json.loads(lines1[0])
+    assert p1["status"] == "done"
+    assert p1["fired_event"] == "session.execution.succeeded"
+
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_seq"] == 42
+    assert cur["session_id"] == "ses_a"
+    assert cur["types"] == ["done"]
+
+    # Arm 2: same argv, same frames (the fake's stream is single-pass, so a
+    # fresh _mock_watcher per arm). Both events are covered by the persisted
+    # cursor -> no wake, exit 2 timeout.
+    _mock_watcher(monkeypatch, frames=frames)
+    assert watcher.main(argv) == 2
+    out2 = capsys.readouterr().out
+    lines2 = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines2) == 1, f"arm 2: expected one stdout line, got {lines2!r}"
+    p2 = json.loads(lines2[0])
+    assert p2["status"] == "timeout"
+    assert p2["fired_event"] not in watcher.DONE_EVENTS
+
+    reg = json.loads((watches_dir / "registry.json").read_text())
+    assert list(reg.keys()) == ["watch-a"]
+    entry = reg["watch-a"]
+    assert entry["generation"] == 2
+    assert entry["session_id"] == "ses_a"
+    assert isinstance(entry["pid"], int)
+    assert entry["until"] == ["done"]
+    assert entry["tree"] is False
+
+    cold = watcher.read_cursor("never-armed")
+    assert cold["last_seq"] == 0
+    assert cold["last_created"] == 0
+
