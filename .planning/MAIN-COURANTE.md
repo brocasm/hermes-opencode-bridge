@@ -329,3 +329,21 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Exigence bridge renforcée** : `prompt_session(session_id, text)` est **le** primitive manquant
   — il remplace à lui seul le besoin de TUI, de pane et de re-launch. À porter en tête du rapport
   final, devant WAKE-11.
+
+### E-09 — Deux serveurs herdr en parallèle ; unification sur le service systemd
+- **Constat** : `pid 236` (service unit, démarré au boot 11:25) écoutait `/tmp/herdr/herdr.sock` ;
+  `pid 138857` (lancé à la main depuis un SSH, 13:46) écoutait `/root/.config/herdr/herdr.sock`.
+  `herdr status server` ne voyait que le second ⇒ **le service ne servait à rien** et les
+  workspaces vivaient dans une instance qui mourait avec la session SSH de l'opérateur.
+- **Cause** : l'unit n'avait **aucune** `Environment=` ; `HOME` non défini pour le service → chemin de
+  socket différent de celui du shell (`HOME=/root`, `XDG_RUNTIME_DIR=/run/user/0`).
+- **Correctif appliqué** : `Environment=HOME=/root` + `Environment=XDG_RUNTIME_DIR=/run/user/0` +
+  `WorkingDirectory=/root` dans `/etc/systemd/system/herdr.service`, `daemon-reload`,
+  `herdr server stop` (instance manuelle), `systemctl restart herdr`.
+- **Vérifié** : un seul process (`pid 1398096`, PPID 1), socket `/root/.config/herdr/herdr.sock`,
+  plus aucun socket `/tmp/herdr`, `systemctl show herdr -p MainPID` = 1398096. Les workspaces `wG`
+  et `w15` sont réapparus depuis `session.json` avec `agent_status: unknown` — **leurs panes sont
+  morts** (PC éteint), c'est attendu.
+- **Leçon** : « le serveur tourne » ne prouve rien si le client ne lui parle pas — toujours vérifier
+  **le socket** (`herdr status server` → `socket:`) avant de conclure. Et ne jamais lancer un agent
+  dépendant de l'uptime d'un pane : la **session OpenCode** survit, le pane non (E-06/E-08).
