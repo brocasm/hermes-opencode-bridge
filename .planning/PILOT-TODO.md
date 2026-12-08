@@ -1,0 +1,41 @@
+-- Pilot todo — hermes-opencode-bridge / milestone v1.1
+-- Source of truth when the Hermes todo panel is stale (deferred-tool bridge does not update the panel).
+-- Updated: 2026-12-08 14:31 CET. Revision 3 of the session todo.
+
+## Done
+- [x] Phase 9 — Event Watch & Wake : 5/5 plans, verification 6/6 (issue #5 arm-time wake, untracked waiter fixed)
+- [x] Python 3.14 — project .venv, suite 128 passed / 14 skipped
+- [x] form_sweep promoted to an official tested script (scripts/session_tree.jq + form_sweep.sh + 7 tests)
+- [x] Phase 10 discuss — 10-CONTEXT.md, decisions D-01..D-07
+- [x] Phase 10 plan — 8 plans + research 79.6K + patterns; checker verify->revise->re-check it.2 (0 blocker, 3 advisories); gates §13 (coverage 6/6, decision 12/12)
+- [x] Server reboot 13:56 — gateway/herdr/opencode back, sessions intact, 4 watches re-armed
+
+## In progress
+- [ ] 10-01 (wave 1, root) — registry + cursor + two-arms tracer ; failing tests committed `1ed7e1b` ; executor `ses_daa53d611ffeuiT8txrQkeO0ms`
+
+## Pending — phase 10 execution
+- [ ] 10-02 (wave 2, dep 10-01)
+- [ ] 10-03 (wave 3, dep 10-02)
+- [ ] 10-04 (wave 4, dep 10-03)
+- [ ] 10-05 (wave 5, dep 10-02)
+- [ ] 10-06 (wave 6, dep 10-04 + 10-05)
+- [ ] 10-07 (wave 7, dep 10-01)
+- [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
+
+## Pending — phase 10 gates
+- [ ] Verify the 7 criteria: cursor WAKE-07, registry-replaces, cancel/list_watches 12 tools WAKE-08, verified replay WAKE-09, answerable permissions GATE-01, tree WAKE-10, liveness WAKE-11
+- [ ] Close artefacts — ROADMAP § Progress (v1.1) still reads "10. | 0/1 | Not started", 10-VERIFICATION.md, SUMMARY
+- [ ] Metrics — STATE oscillates 1/25 <-> 8/38 on every write; gsd-core derivation bug to report upstream + normalise
+
+## Pending — phases 11 and 12
+- [ ] Phase 11 discuss + plan — resume_sessions by ID, prompt-live-first guard, actionable refusals (RESUME-01/02)
+- [ ] Phase 11 execute — resume_sessions + real tests in a throwaway workspace
+- [ ] Phase 11 close — verify RESUME-01/02
+- [ ] Phase 12 — Real Tests & Smoke v1.1 : watcher regression, resume smoke, repo->install sync + 12-tool count
+
+## Pending — backlog and wrap-up
+- [ ] Backlog outside any phase — generic dispatcher `tools.py call <tool> --json`
+- [x] ~~Desktop watch-status view~~ — OUT OF SCOPE (Q2), reactivatable without a schema change
+- [ ] Learning — gsd-extract-learnings, OpenViking/MemPalace, skill patch
+- [ ] Final report — piloting strategy vs bridge improvements, column by column
+- [ ] Gateway reload (hermes pm install + gateway restart) to load the 12 tools
