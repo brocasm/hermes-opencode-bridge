@@ -554,3 +554,22 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Acquis côté phase 10** : `WAKE-10` (veille d'arbre) et `WAKE-11` (vivacité) sont **entrés dans
   les artefacts** (`62cf7dc`), `stopped_at: Phase 10 context gathered`.
 - Veille ré-armée `proc_42f558614df9` (90 min) ; filet d'arbre `proc_fe0f974e69a0` toujours actif.
+
+### E-22 — Métriques : enquête fermée, la source est la **dérivation** de gsd-core, pas le magasin
+- **Faits mesurés** (sonde `node` sur `roadmap-parser.cjs`) :
+  - `state.json` ne contient **aucun** nombre (`contract, flavor, milestone, next, phases, updated_at`)
+  - `isMilestoneBoundedInRoadmap(ROADMAP, v1.1)` = **true** ; heading reconnu ;
+    `hasAnyMilestoneSection` = true — le parser borne bien la milestone
+  - le ratchet (`state-document.cjs` ~1190) ne s'applique que si `existing > derived` — or
+    `completed_phases` est passé de **1 → 8** à l'écriture `b2dfb0a` ⇒ ce n'est **pas** le ratchet :
+    c'est une **dérivation à 8**, très probablement le ROADMAP entier (la table Progress de la
+    v1.0 a 8 lignes Complete) au lieu de la section v1.1
+- **Conclusion** : bug de périmètre dans la dérivation du progrès (`state.cjs` ~3449) sur les
+  écritures de metadata. `gsd-core` vit **hors du repo bridge** — pas de patch silencieux : signalement
+  upstream demandé à l'orchestrateur + normalisation `4/1/25` à chaque écriture en attendant.
+- **Directive envoyée** (`msg_254d0b2f2`, 200), avec consigne de ne plus consommer de contexte sur ce
+  sujet et de continuer le plan phase 10.
+- **Acquis vérifié** : `ROADMAP.md` phase 10 porte maintenant **7 critères de succès** — curseur,
+  registre-remplace, `cancel_watch`+`list_watches` (10 → 12, off-by-one corrigé), replay vérifié,
+  permissions répondables (GATE-01), **10-D arbre des sessions (WAKE-10)**, **vivacité (WAKE-11,
+  30 min, status additif + exit 2)**. Toutes les décisions PO sont incorporées.
