@@ -618,3 +618,19 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   La veille SSE sur le parent sera ré-armée **avec un curseur** en phase 10 (WAKE-07), pas avant.
 - **Trou assumé** : une question posée **uniquement en TUI** (sans formulaire HTTP) ne serait plus
   détectée par une veille ; elle l'était déjà mal (le parent ne la voit pas, la fille oui — d'où 10-D).
+
+### E-26 — Reboot serveur (13:56) : services revenus, exécution reprise seule, veilles à ré-armer
+- **Reboot confirmé** : `system boot Dec 8 13:56` (noyau 7.0.14-28-pve), `uptime 25 min` au contrôle.
+  Tout est reparti sans intervention : `hermes-gateway` pid 342 (13:56:03, `NRestarts=0`),
+  `herdr` pid 236, `opencode serve` pid 2800 (v2.4.5, port 49374 inchangé).
+- **Veilles** : les quatre sont mortes au reboot (attendu — elles ne survivent pas à un boot).
+  Ré-armées : filet d'arbre (30 s / 4 h), inotify `STATE.md` (4 h), **veille SSE sur l'enfant qui
+  travaille** `ses_daa53d611…` (`--until blocked`, 2 h), sonde de vivacité sur ce même enfant.
+- **Sessions** : elles survivent au reboot (état sur disque) ; les panes herdr sont rejouées —
+  `w16:p1` = orchestrateur (revient en `idle`), `w15:p1` = discuss-20.
+- **Travail réel avant le reboot** : l'exécution de 10-01 avait **commencé** en TDD —
+  `1ed7e1b test(10-01): add failing tests for registry, cursor and two-arms tracer` (tests rouges
+  d'abord), plus `04f60ea` (normalisation STATE). **0 SUMMARY** : le plan n'était pas fini.
+- **Après le reboot** : l'enfant `ses_daa53d611…` (« Execute plan 10-01 ») est **`busy` sans `idle`**
+  et a bougé à 13:59:53, soit **après** le boot — le travail a repris sans prompt du pilote.
+  Règle appliquée : vérifier l'enfant avant de parler au parent ⇒ **aucun prompt envoyé**.
