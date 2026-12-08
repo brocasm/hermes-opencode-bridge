@@ -949,3 +949,78 @@ def test_tracer_cursor_one_event_two_arms(monkeypatch, capsys, watches_dir):
     assert cold["last_seq"] == 0
     assert cold["last_created"] == 0
 
+
+def test_armed_argv_carries_watch_id(monkeypatch):
+    """10-01 (WAKE-07): a supplied watch_id is threaded into the armed argv —
+    `--watch-id <id>` immediately after `--session-id <id>` and before
+    `--until` — and echoed in the armed return."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "watch_id": "watch-custom", "until": ["done"]}))
+    assert out["status"] == "armed"
+    assert out["watch_id"] == "watch-custom"
+    cmd = out["command"]
+    assert cmd[cmd.index("--watch-id") + 1] == "watch-custom"
+    assert cmd.index("--watch-id") > cmd.index("--session-id")
+    assert cmd.index("--watch-id") < cmd.index("--until")
+
+
+def test_watch_id_defaults_to_session(monkeypatch):
+    """10-01 (WAKE-07): no watch_id → default `watch-<session_id>` in argv and
+    in the armed return (handle stays the human-readable alias)."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session({"session_id": "ses_a"}))
+    assert out["status"] == "armed"
+    assert out["watch_id"] == "watch-ses_a"
+    assert out["handle"] == "watch-ses_a"
+    cmd = out["command"]
+    assert cmd[cmd.index("--watch-id") + 1] == "watch-ses_a"
+
+
+def test_invalid_watch_id_rejected(monkeypatch):
+    """10-01 (T-10-01): a watch_id failing ^[A-Za-z0-9_-]+$ is rejected with
+    {"status": "error"} naming watch_id — no argv, no client build."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "watch_id": "../escape"}))
+    assert out["status"] == "error"
+    assert "watch_id" in out["detail"]
+    assert "escape" in out["detail"]
+    assert "command" not in out
+    assert out.get("pid") is None
+
+
+def test_watch_id_rejected_in_herdr_mode(monkeypatch):
+    """10-01: watch_id is opencode-mode only — a non-empty watch_id in herdr
+    mode returns the exact error and builds no herdr command."""
+    def _no_spawn(*a, **kw):
+        raise AssertionError("herdr must not be spawned")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+    monkeypatch.setattr(tools, "_herdr_reachable", lambda *a, **kw: (True, "ok"))
+    monkeypatch.setattr(tools.shutil, "which", lambda name: "/usr/bin/herdr")
+
+    out = json.loads(tools.watch_session(
+        {"agent_name": "alpha", "watch_mode": "herdr", "watch_id": "watch-custom"}))
+    assert out["status"] == "error"
+    assert out["detail"] == "watch_id is supported in watch_mode 'opencode' only"
+    assert "command" not in out
+    assert "pid" not in out
