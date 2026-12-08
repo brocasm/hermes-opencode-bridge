@@ -573,3 +573,18 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   registre-remplace, `cancel_watch`+`list_watches` (10 → 12, off-by-one corrigé), replay vérifié,
   permissions répondables (GATE-01), **10-D arbre des sessions (WAKE-10)**, **vivacité (WAKE-11,
   30 min, status additif + exit 2)**. Toutes les décisions PO sont incorporées.
+
+### E-23 — Deux leçons de pilotage : injecter un prompt pendant un sous-agent en cours ; parler anglais à l'orchestrateur
+- **Erreur du pilote (corrigée)** : l'orchestrateur était `idle` parce qu'il **attendait son
+  sous-agent researcher** (`ses_dab2994cdffei0QGnQiN9qiRTB`, `busy` sans `idle`) — lecture
+  **« waiting »**, pas « stuck ». Mon prompt « écris 10-PLAN.md » (msg_254e2ef36) a été injecté
+  **pendant l'attente** ; il s'est mis en file sans être consommé. **Prompt correctif envoyé**
+  (msg_254e7da1c) : ignorer la directive tant que le researcher n'a pas rendu son résultat, fusionner,
+  puis planifier ; ne pas redémarrer ni doubler le researcher.
+- **Règle retenue** : un parent `idle` avec un **sous-agent vivant = attente légitime**. Avant tout
+  prompt : résoudre la clôture `parentID` et vérifier `time.busy` vs `time.idle` de chaque enfant, et
+  **lire le dernier message du parent** — il l'énonce lui-même (« researcher has been launched »).
+  Si un prompt est passé malgré tout : UN prompt correctif qui l'annule, jamais un redémarrage.
+- **Convention PO (2026-12-08)** : **tous les prompts vers l'orchestrateur OpenCode s'écrivent en
+  anglais** — il tourne sur un modèle IA local, plus compatible avec l'anglais qu'avec le français.
+  Réponses humaines : français. Versé dans le skill (Standing prefs).
