@@ -31,9 +31,12 @@ REST-native and this watcher keeps working unchanged.
 """
 import argparse
 import json
+import os
 import re
 import sys
+import tempfile
 import time
+from pathlib import Path
 
 try:
     from . import client as _client
@@ -141,6 +144,193 @@ def _validate_session_id_generic(session_id) -> str | None:
     if not isinstance(session_id, str) or not _GENERIC_ID_RE.match(session_id):
         return f"session_id {session_id!r} has invalid format"
     return None
+
+
+# --- Watch state (Phase 10 / WAKE-07) ------------------------------------
+# Per-watch registry entry + per-watch event cursor under
+# ~/.local/state/hermes-opencode-bridge/watches/. The cursor makes
+# "delivered once" a property of disk state, not of the process lifetime.
+# WATCHES_DIR is a module global read at call time — never bound as a
+# default argument or captured as a local at import time — so tests can
+# monkeypatch it and every accessor sees the override.
+WATCHES_DIR = Path.home() / ".local" / "state" / "hermes-opencode-bridge" / "watches"
+
+
+def _resolve_watch_id(session_id, watch_id):
+    """Default `watch-<session_id>`; fullmatch or None (T-10-01).
+
+    The charset is the existing `_GENERIC_ID_RE` (`^[A-Za-z0-9_-]+$`) — no
+    second regex for watch ids, so a caller-supplied id can never steer a
+    registry/cursor path outside WATCHES_DIR.
+    """
+    if not watch_id:
+        return f"watch-{session_id}"
+    if _GENERIC_ID_RE.match(watch_id):
+        return watch_id
+    return None
+
+
+def _registry_path():
+    return WATCHES_DIR / "registry.json"
+
+
+def _cursor_path(watch_id):
+    return WATCHES_DIR / f"{watch_id}.cursor.json"
+
+
+def _atomic_write_json(path, payload):
+    """Atomic JSON write: mkstemp in the same dir + os.replace (T-10-02).
+
+    A crash leaves either the old file or a stray `.tmp`, never a
+    half-written JSON that would read as cold start and re-deliver.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, sort_keys=True)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+
+
+def read_registry():
+    """Read the registry; missing/empty/corrupt/non-dict input -> {} (T-10-03)."""
+    try:
+        path = _registry_path()
+        if not path.exists():
+            return {}
+        raw = path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return {}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_registry_entry(watch_id, entry):
+    """One registry entry per watch_id; re-arm REPLACES (D-01).
+
+    generation = previous + 1 (never copied between different watch_ids);
+    armed_at stamps the write; status is always "armed" at arm time.
+    """
+    reg = read_registry()
+    previous = reg.get(watch_id, {})
+    generation = int(previous.get("generation", 0) or 0) + 1
+    merged = dict(entry)
+    merged["generation"] = generation
+    merged["armed_at"] = int(time.time() * 1000)
+    merged["status"] = "armed"
+    reg[watch_id] = merged
+    _atomic_write_json(_registry_path(), reg)
+    return merged
+
+
+def update_registry_entry(watch_id, fields):
+    """Merge fields into the existing entry; never touch generation.
+
+    Creates the entry with generation 0 only when it is absent — a status
+    recorded at exit must not bump the arm generation.
+    """
+    reg = read_registry()
+    entry = reg.get(watch_id)
+    if not isinstance(entry, dict):
+        entry = {"generation": 0}
+    entry = dict(entry)
+    for key, value in fields.items():
+        entry[key] = value
+    reg[watch_id] = entry
+    _atomic_write_json(_registry_path(), reg)
+    return entry
+
+
+def read_cursor(watch_id):
+    """Cold start on any failure — never interpreted as "all delivered".
+
+    Missing/unparseable/non-dict input yields the defaults; a corrupt file
+    must never cause events to be skipped (T-10-03).
+    """
+    defaults = {"session_id": None, "types": [], "last_seq": 0,
+                "last_created": 0, "updated_at": None}
+    try:
+        path = _cursor_path(watch_id)
+        if not path.exists():
+            return dict(defaults)
+        raw = path.read_text(encoding="utf-8")
+        if not raw.strip():
+            return dict(defaults)
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return dict(defaults)
+        cur = dict(defaults)
+        cur.update(data)
+        return cur
+    except Exception:
+        return dict(defaults)
+
+
+def write_cursor(watch_id, cursor):
+    """Stamp updated_at and write the cursor atomically."""
+    cur = dict(cursor)
+    cur["updated_at"] = int(time.time() * 1000)
+    _atomic_write_json(_cursor_path(watch_id), cur)
+    return cur
+
+
+def _event_seq(event):
+    """durable.seq from the top level, else from data.durable.seq; int or None."""
+    try:
+        if isinstance(event, dict):
+            durable = event.get("durable")
+            if not isinstance(durable, dict):
+                data = event.get("data")
+                durable = data.get("durable") if isinstance(data, dict) else None
+            if isinstance(durable, dict):
+                seq = durable.get("seq")
+                if seq is not None:
+                    return int(seq)
+    except Exception:
+        pass
+    return None
+
+
+def _event_created(event):
+    try:
+        return int(event.get("created", 0) or 0) if isinstance(event, dict) else 0
+    except Exception:
+        return 0
+
+
+def _cursor_covers(cursor, event):
+    """True when the cursor already covers the event — skip it.
+
+    Once any seq has been seen, only last_seq governs: a seq is never
+    compared against created, and vice versa (one rule per arm). Events
+    without a seq fall back to the created comparison.
+    """
+    seq = _event_seq(event)
+    if seq is not None:
+        return seq <= int(cursor.get("last_seq", 0) or 0)
+    last_created = int(cursor.get("last_created", 0) or 0)
+    return last_created > 0 and _event_created(event) <= last_created
+
+
+def _advance_cursor(cursor, event):
+    """Raise last_seq/last_created to the max with the event (max, never sort).
+
+    The SSE consumer never reorders events; arrival order == resume order.
+    """
+    seq = _event_seq(event)
+    if seq is not None:
+        cursor["last_seq"] = max(int(cursor.get("last_seq", 0) or 0), seq)
+    created = _event_created(event)
+    if created:
+        cursor["last_created"] = max(int(cursor.get("last_created", 0) or 0), created)
 
 
 def _event_session_id(event):
@@ -358,7 +548,7 @@ def _timeout_result(arc):
     return _arc_result(result, arc)
 
 
-def run(session_id, until, timeout_ms, loop_through_blocked=False):
+def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None):
     """Block until the session matches an `until` state, timeout, or error.
 
     Returns (exit_code, result_dict) where result_dict always carries
@@ -372,10 +562,21 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
     0 exactly once at done. ``timeout_ms`` is the SINGLE global budget for
     the whole blocked->done arc (D-05); a mid-arc expiry exits 2 with the
     arc state (D-06). Non-loop behavior is unchanged.
+
+    ``watch_id`` (Phase 10 / WAKE-07): registry key for this arm. Absent or
+    empty -> ``watch-<session_id>``; a value outside ``^[A-Za-z0-9_-]+$``
+    -> exit 3, the same setup-error shape as an invalid session id. At arm
+    time the registry entry is written (generation = previous + 1, D-01) and
+    the cursor is read; the in-scope cursor guard then resumes *after* what
+    the previous arm delivered.
     """
     bad = _validate_session_id_generic(session_id)
     if bad:
         return 3, _mk_result("error", None, bad)
+    resolved_watch_id = _resolve_watch_id(session_id, watch_id)
+    if resolved_watch_id is None:
+        return 3, _mk_result("error", None, f"watch_id {watch_id!r} has invalid format")
+    watch_id = resolved_watch_id
     until = list(until or ["done", "blocked"])
     loop_through_blocked = bool(loop_through_blocked)
     # Arc state lives ONLY inside this call (D-02: no module-level state, no
@@ -385,6 +586,17 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
     types = _subscription_types(loop_through_blocked)
     errors = 0
+    # Persist the arm BEFORE any API interaction (D-01): one registry entry
+    # per watch_id (re-arm REPLACES it; generation increments, never copied
+    # between different watch_ids) and a cursor carrying the session id and
+    # the persisted type list.
+    write_registry_entry(watch_id, {"pid": os.getpid(), "session_id": session_id,
+                                    "tree_root": session_id, "tree": False,
+                                    "until": list(until)})
+    cursor = read_cursor(watch_id)
+    cursor["session_id"] = session_id
+    cursor["types"] = sorted(until)
+    write_cursor(watch_id, cursor)
     with _client.build_client(timeout=15.0) as client:
         # Fail fast on an unknown session id instead of waiting forever.
         try:
@@ -423,14 +635,24 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
                     errors = 0
                     if _event_session_id(ev) != session_id:
                         continue
+                    # Cursor skip guard (WAKE-07): an event already covered
+                    # by the persisted cursor is skipped, never re-fired.
+                    # Events filtered out by session above are not advanced or
+                    # written either.
+                    if _cursor_covers(cursor, ev):
+                        continue
                     etype = str(ev.get("type") or "")
                     if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
+                        _advance_cursor(cursor, ev)
+                        write_cursor(watch_id, cursor)
                         return 0, _arc_result(_mk_result("done", "done", f"event {etype}",
                                                          fired_event=etype,
                                                          outcome=etype.rsplit(".", 1)[-1]), arc)
                     if etype in BLOCKED_EVENTS:
                         if not loop_through_blocked:
                             if "blocked" in until:
+                                _advance_cursor(cursor, ev)
+                                write_cursor(watch_id, cursor)
                                 return 0, _arc_result(_mk_result("blocked", "blocked", f"event {etype}",
                                                                  fired_event=etype, form_confirmed=True), arc)
                         else:
@@ -441,6 +663,8 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
                             arc["blocked_reached"] = True
                             arc["last_status"] = "blocked"
                             arc["form_confirmed"] = True
+                            _advance_cursor(cursor, ev)
+                            write_cursor(watch_id, cursor)
                             continue
                     if etype in RESOLUTION_EVENTS and loop_through_blocked:
                         # Resolution observed in-stream (primary path, D-08):
@@ -448,7 +672,13 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False):
                         # again — keep listening for done, never terminal.
                         arc["last_status"] = "working"
                         arc["form_confirmed"] = None
+                        _advance_cursor(cursor, ev)
+                        write_cursor(watch_id, cursor)
                         continue
+                    # Accepted event that does not return: advance + persist
+                    # the cursor after the dispatch, preserving arrival order.
+                    _advance_cursor(cursor, ev)
+                    write_cursor(watch_id, cursor)
                     if time.monotonic() >= deadline:
                         break
                 # SSE stream ended/closed without a terminal event. Re-check
@@ -580,10 +810,14 @@ def main(argv=None):
                         help="opt-in bounded loop (WAKE-05/D-02): blocked is a "
                              "waypoint, not terminal; --timeout-ms is the whole "
                              "blocked->done arc budget; exactly one wake at done")
+    parser.add_argument("--watch-id", default=None,
+                        help="registry key for the watch; default watch-<session_id>; "
+                             "charset ^[A-Za-z0-9_-]+$ (T-10-01)")
     args = parser.parse_args(argv)
     until = [u.strip() for u in str(args.until).split(",") if u.strip()]
     code, result = run(args.session_id, until, args.timeout_ms,
-                       loop_through_blocked=args.loop_through_blocked)
+                       loop_through_blocked=args.loop_through_blocked,
+                       watch_id=args.watch_id)
     # Exactly one stdout line: the wake payload the gateway delivers.
     print(json.dumps(_build_payload(result, args.session_id, until)))
     return code
