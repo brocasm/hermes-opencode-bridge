@@ -388,3 +388,22 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Détail opératoire** : `herdr pane send-keys` n'accepte **que** des noms de touches
   (`invalid_key` sur du texte) ; c'est `herdr pane send-text` qui tape du texte, puis `send-keys …
   enter`. À retenir pour tout futur scénario de reprise.
+
+### E-12 — Phase 9 : **5/5 plans, 100 %** — gate de vérification et de déploiement vert
+- **Commit** : `f53e523 docs(09-05): complete verification & docs gate — Task 3 four suites green`
+  (ROADMAP, STATE, `09-05-SUMMARY.md` 148 lignes, deferred-items).
+- **Preuves d'acceptation (dans le SUMMARY, pas une déclaration)** :
+  - offline **121 passed / 14 skipped**, exit 0, depuis la racine du repo
+  - live watcher **20 passed, 0 skip** contre le vrai serveur v2.4.5 sur le port du fichier d'état (49374)
+  - watch round-trip **1 passed, non skippé** (launch api → arm → waiter exit 0 sur un `done` réel, 1,56 s)
+  - real e2e smoke **1 passed, non skippé, 113,35 s** contre la **copie installée synchronisée**
+  - deploy gate : `rsync` unidirectionnel → `diff -rq` **vide** → grep **10 outils** dans les deux arbres
+    → sonde de chargement de l'arbre installé verte
+  - les skips conditionnés par env sont traités comme des **échecs** dans les quatre suites
+- **Transparence d'exécution** : le SUMMARY déclare que Task 1/Task 2 venaient de l'exécuteur
+  suspendu (purgé par le restart) et que l'orchestrateur a terminé Task 3 **inline**, sans créer de
+  nouvelle session — conforme à la consigne. Un seul commit de métadonnées.
+- **État** : `completed_plans: 5`, `stopped_at: Completed 09-05-PLAN.md`, `status: executing` — les
+  gates post-wave (§13a..§15) tournent encore, ce n'est pas une phase fermée.
+- **Rappel de méthode** : `status: executing` avec 5/5 n'est pas « phase finie ». On attend la
+  clôture des gates, puis on vérifie les preuves nous-mêmes avant de déclarer la phase 9 terminée.
