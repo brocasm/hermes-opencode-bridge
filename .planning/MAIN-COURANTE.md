@@ -588,3 +588,19 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Convention PO (2026-12-08)** : **tous les prompts vers l'orchestrateur OpenCode s'écrivent en
   anglais** — il tourne sur un modèle IA local, plus compatible avec l'anglais qu'avec le français.
   Réponses humaines : français. Versé dans le skill (Standing prefs).
+
+### E-24 — Revue des veilles : **deux mortes**, quatre ré-armées et vérifiées ; tab renommé
+- **Constat avant ré-armement** (`ps` au même tour) : **seul** l'inotify STATE.md survivait
+  (`pid 1694093`, 57 min). La veille **SSE** (`--until blocked`, armée 09:37) et le **filet de
+  arbre** (armé 09:31) avaient **disparu** sans notification d'échec exploitable — cause non établie
+  (probablement le nettoyage de processus de la tempête de notifications), rien de manqué côté
+  travail : l'orchestrateur était arrêté sur « Phase 10 context gathered », en attente du researcher.
+- **Leçon** : ne jamais répondre « toutes les veilles sont armées » depuis la mémoire — `ps` au même
+  tour, avec `pid + etime + argv`, pour chaque veille. Une veille morte ne prévient personne.
+- **État après ré-armement (vérifié `ps`)** :
+  - inotify `STATE.md` — `pid 1694093`, 57 min
+  - veille SSE `--until blocked` — `pid 1764611`
+  - filet d'arbre `scripts/form_sweep.sh <root>` — `pid 1764633`
+  - sonde de vivacité `stale_probe.sh <root> 30 3` — `pid 1764910` (30 min de seuil, 3 h)
+- **herdr** : `herdr tab rename w16:t1 "OC | Phase 10 plan"` — le CLI prend le titre **en positionnel**
+  (`--title "…"` devient littéralement le libellé `--title OC | …`). Libellé vérifié.
