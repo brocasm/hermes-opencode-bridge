@@ -455,3 +455,16 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   prochain commit ne la porte pas.
 - **Suite** : l'orchestrateur enchaîne seul sur la planification de la phase 10 (pas de prompt de
   déclenchement). Les preuves de vérification sont sur disque, pas seulement déclarées.
+
+### E-16 — Phase 10 lancée en discuss/plan ; filet « form sweep » armé en attendant 10-D
+- **Constat** : l'orchestrateur a clos la phase 9 puis s'est arrêté **idle** (`outcome: succeeded`,
+  ~30 min) sans enchaîner la planification de la phase 10. `current_phase: 10`, `status: planning`.
+- **Directive envoyée** (`msg_254bd5244`, 200) : discuss + plan de la phase 10 en gardant les 5
+  critères ROADMAP, **plus** 10-D (veille sur l'**arbre** des sessions, preuve E-14) et **WAKE-11**
+  (vivacité `--until stale` sur l'âge de `time.updated`). Rappel des décisions PO : Q1 auto-answer
+  `once` sur classe sûre, Q2 vue desktop hors périmètre. Contrainte : aucun critère de succès sur une
+  route jamais appelée — vérifier la route `event-log` sur le service vivant d'abord.
+- **Filet immédiat** : `~/.hermes/cache/scratch/form_sweep.sh` (syntaxe vérifiée, timeout testé) —
+  balaye **toutes** les sessions toutes les 45 s et sort au premier formulaire, JSON
+  `{status, session_id, form, next_action}`. Armé `proc_9872ca32b831` pour 3 h. C'est un
+  contournement assumé : 10-D doit le rendre inutile côté plugin.
