@@ -347,3 +347,22 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Leçon** : « le serveur tourne » ne prouve rien si le client ne lui parle pas — toujours vérifier
   **le socket** (`herdr status server` → `socket:`) avant de conclure. Et ne jamais lancer un agent
   dépendant de l'uptime d'un pane : la **session OpenCode** survit, le pane non (E-06/E-08).
+
+### E-10 — Les panes **revivent** bien : il manquait `PATH` à l'unité (le PO avait raison)
+- **Question du PO** : « si tu check les panes, ils vont se ré-up, non ? » → **oui**, et la preuve :
+  après le restart de l'unité, chaque pane **rejoue sa commande d'origine**. Avant correctif, ça
+  donnait `# /bin/sh: 1: opencode: not found` (et `pi: not found`) : le process du pane était un
+  shell mort, pas un agent.
+- **Cause** : l'unité systemd n'avait pas de `PATH` ; `/root/.opencode/bin` et `/root/.local/bin`
+  n'y figurent pas. Ajout de
+  `Environment=PATH=/root/.opencode/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`.
+- **Résultat après `daemon-reload` + `restart`** : `wG:p1` → agent **`pi`, idle** ;
+  `w15:p1` → agent **`opencode`, idle**, titre « OC | Discuss phase 20 gray areas ». Panes rétablis.
+- **Découverte majeure** : le pane rejoue **`opencode --session ses_db809647…`** — donc **reprendre
+  une session OpenCode par son id dans une TUI fonctionne**. C'est exactement RESUME-01/02 (phase 11)
+  et cela rouvre l'option de ré-héberger l'orchestrateur du bridge dans un pane
+  (`opencode --session ses_db04294b…`) pour retrouver `herdr agent prompt` — **non fait** : la
+  session tourne déjà via REST, et deux front-ends sur une même session est un risque à évaluer.
+- **Leçon** : un pane n'est pas un process ; c'est une **commande rejouée**. Il ne « garde » pas son
+  agent — il le relance. D'où l'importance que l'état vive dans la session (OpenCode) et non dans le
+  pane.
