@@ -19,7 +19,7 @@ Watch lifecycle ops for the Hermes↔OpenCode bridge: cursor-safe watching with 
 - **D-03:** No desktop "Watchers" pane in Phase 10 (PO Q2): the registry plus the `list_watches` tool is the deliverable; the pane can be added later with no schema change (it would only read `list_watches`).
 
 ### Tree watch (WAKE-10)
-- **D-04:** The watch covers the **full recursive descendant tree** via parentID chains (PO: "l'ARBRE"), not just direct children: resolve children at arm time, listen to their events (the same real-event enum as WAKE-01 — no phantom types), and sweep both forms AND permissions on every tree member at arm time.
+- **D-04:** The watch covers the **full recursive descendant tree** via parentID chains (PO: "l'ARBRE"), not just direct children: resolve children at arm time, listen to their events (the same real-event enum as WAKE-01 — no phantom types), and sweep both forms AND permissions on every tree member at arm time. **Prototype exists (E-20, commit `827d5b1`):** `scripts/session_tree.jq` (parentID closure resolver, 12 levels, root excluded, missing `time.updated` = fresh) + `scripts/form_sweep.sh <root_session_id> [interval_s] [max_hours]` (scoped sweep CLI, JSON output) + `tests/test_session_tree_jq.py` — Phase 10 productizes these into `watcher.py`; do not re-invent tree traversal.
 - **D-05:** The children-resolution route must be **live-verified against the running service before planning success criteria** (same constraint as the WAKE-09 event-log route): no criterion on a route never called. Fallback if no working children route exists: a session-list scan (`GET /api/session` carries parentID per session — researcher verifies); any degradation is stated in the payload, never silent.
 - **D-06:** Field evidence (2026-12-08, MAIN-COURANTE E-14): `GET /api/session/<orchestrator>/form` = `[]` and `/permission` = `[]` while a question was displayed in the TUI; the form `frm_2548b08ee0016MlQZkMpkbi0aj` lived on child session `ses_dab7cdc71ffeofVhJlbTKvRTUi`. A watch rooted only at the orchestrator misses every mid-wave question.
 
@@ -79,6 +79,7 @@ Watch lifecycle ops for the Hermes↔OpenCode bridge: cursor-safe watching with 
 - `plugin/tools.py` — 10 registered tools (watch_session, answer_form, subscribe_events, list_pending_forms, …); the new tools land here (cancel_watch, list_watches, list_pending_permissions, answer_permission)
 - `plugin/client.py` — httpx Basic-auth client from `~/.config/opencode/service.json` at runtime (FOUND-02)
 - `plugin/COVERAGE.md` — records confirmed route contracts; the event-log route confirmation + `200 text/html` SPA trap land here (10-B)
+- `scripts/session_tree.jq` + `scripts/form_sweep.sh` + `tests/test_session_tree_jq.py` — official stopgap assets (E-20, `827d5b1`): tested parentID closure resolver + scoped form/permission sweep; WAKE-10 productizes them into the watcher
 - `tests/` — offline suite green by default + opt-in live suites (TEST-01/02 pattern); live-enum drift guard exists (WAKE-01)
 
 </canonical_refs>
@@ -90,6 +91,7 @@ Watch lifecycle ops for the Hermes↔OpenCode bridge: cursor-safe watching with 
 - `plugin/watcher.py` — detached SSE waiter with contractual exit codes, `_check_api` fallback polling, session-id validation regex, single-line JSON stdout via `main()`; tree/stale/cursor logic extends `run()`
 - `plugin/tools.py` — tool shell patterns (JSON-string returns, strict id validation), herdr bridge helpers, `_api_session_status` mapping
 - `plugin/client.py` — `build_client()` with runtime service.json auth; reusable for permission/log probes
+- **Tree resolution prototype (E-20, `827d5b1`)** — `scripts/session_tree.jq` resolves the parentID closure (12 levels, root excluded, missing `time.updated` = fresh); `scripts/form_sweep.sh <root_session_id> [interval_s] [max_hours]` sweeps forms/permissions across a scoped project tree (PO correction: the tree of the concerned project, not all agents); covered by `tests/test_session_tree_jq.py`. WAKE-10 must productize these semantics into `watcher.py` (single watch covering the tree) rather than re-implement traversal.
 
 ### Established Patterns
 - Wake = process exit through gateway notify-on-complete; never a resident daemon (AF-1) — WAKE-11 stale detection must stay inside the finite waiter process
