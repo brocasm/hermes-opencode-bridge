@@ -130,7 +130,7 @@ Plans:
 
 ## Phases
 
-- [ ] **Phase 9: Event Watch & Wake** - Generic per-session event watch with contractual wake delivery, beyond done/blocked-only (completed —)
+- [x] **Phase 9: Event Watch & Wake** - Generic per-session event watch with contractual wake delivery, beyond done/blocked-only (completed 2026-12-08)
 - [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
 - [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
 - [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
@@ -149,7 +149,7 @@ Plans:
   4. `watch_session` and `answer_form` return explicit `next_action` (re-arm-fresh vs drop); wake payload carries machine-readable `rearm` field; blind re-arm on a done session cannot cause a wake loop (WAKE-04)
   5. Opt-in bounded-loop watcher (`loop_through_blocked`, default OFF): after blocked, waits for form resolution then keeps listening until done or global timeout — one wake for the whole blocked→done arc (WAKE-05)
   6. Wake payload carries `fired_event` + state snapshot; minimal fields contractual; deeper enrichment additive and single-line-JSON survivable in gateway concise mode (WAKE-06)
-**Plans**: 5/5 plans executed
+**Plans**: 5/5 plans complete
 
 Plans:
 **Wave 1**
@@ -206,7 +206,7 @@ Plans:
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 9. Event Watch & Wake | 4/5 | In Progress | — |
+| 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
 | 10. Watch Lifecycle Ops | 0/1 | Not started | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
