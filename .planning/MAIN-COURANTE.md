@@ -604,3 +604,17 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   - sonde de vivacité `stale_probe.sh <root> 30 3` — `pid 1764910` (30 min de seuil, 3 h)
 - **herdr** : `herdr tab rename w16:t1 "OC | Phase 10 plan"` — le CLI prend le titre **en positionnel**
   (`--title "…"` devient littéralement le libellé `--title OC | …`). Libellé vérifié.
+
+### E-25 — La veille SSE sur le parent **sans curseur** est un générateur de bruit : débranchée à dessein
+- **Deuxième fausse alerte de suite** : `permission.asked` re-tiré, alors que `GET /permission` → `[]`
+  et que la session tourne (`updated` à 12 s, `outcome: succeeded`, un nouveau tour en cours).
+  C'est exactement l'absence de curseur (U-03 / WAKE-07) : **chaque armement relit l'historique** et
+  re-tire le même événement.
+- **`--until done` n'est pas le contournement ici** : le parent repasse `done`/`succeeded` entre chaque
+  tour, donc un watch `done` sur le parent se déclenche immédiatement lui aussi.
+- **Décision de pilotage** : sur le **parent**, plus d'armement SSE `--until blocked` pendant une phase
+  active — il ne produit que des réveils sur historique. Restent trois veilles utiles :
+  filet d'arbre (formulaires), inotify `STATE.md` (progression), sonde de vivacité (figement).
+  La veille SSE sur le parent sera ré-armée **avec un curseur** en phase 10 (WAKE-07), pas avant.
+- **Trou assumé** : une question posée **uniquement en TUI** (sans formulaire HTTP) ne serait plus
+  détectée par une veille ; elle l'était déjà mal (le parent ne la voit pas, la fille oui — d'où 10-D).
