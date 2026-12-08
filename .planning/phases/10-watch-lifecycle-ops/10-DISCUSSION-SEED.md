@@ -29,6 +29,11 @@ confirm or amend them, and to settle the two genuinely open PO questions at the 
   in the payload; never silently miss events.
 - **10-C** `list_pending_permissions` + `answer_permission(once|always|reject)`; payload gains
   `gate: "form" | "permission"` so `next_action` names the right tool.
+- **10-D (added 2026-12-08, must-have)** **watch the session tree, not just the root.** A form lives
+  on the **subagent** session that asked it: `GET /api/session/<orchestrator>/form` returned `[]`
+  while a question was displayed in the TUI, and the orchestrator appeared `idle/succeeded`. The
+  watch must resolve `parentID` children, watch their events, and sweep their forms at arm time —
+  otherwise every mid-wave question is invisible (observed live; see MAIN-COURANTE E-14).
 - **WAKE-11 (candidate, likely belongs here)** liveness as a first-class signal:
   `--until stale --stale-after-ms`, computed from `time.updated` age, so a frozen run wakes the
   pilot instead of expiring quietly.
