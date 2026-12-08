@@ -169,15 +169,17 @@ Plans:
 
 ### Phase 10: Watch Lifecycle Ops
 **Mode:** mvp
-**Goal:** Watches are cursor-safe, deduped, cancellable, and catch-up capable — a re-arm never re-fires a stale event, orphan watchers and re-arm storms are structurally prevented, missed events are recovered, and every gate a wake reports (form **or** permission) is answerable.
+**Goal:** Watches are cursor-safe, deduped, cancellable, and catch-up capable — a re-arm never re-fires a stale event, orphan watchers and re-arm storms are structurally prevented, missed events are recovered, every gate a wake reports (form **or** permission) is answerable, watches cover the full session **tree** (forms live on sub-agent sessions), and **liveness** (staleness via `time.updated` age) is a first-class wake signal.
 **Depends on**: v1.1 Phase 9
-**Requirements**: WAKE-07, WAKE-08, WAKE-09, GATE-01 (new)
+**Requirements**: WAKE-07, WAKE-08, WAKE-09, WAKE-10 (new), WAKE-11 (new), GATE-01 (new)
 **Success Criteria** (what must be TRUE):
   1. **Cursor:** each watch persists a cursor (`(session_id, event-type-set)` → last seen sequence) under `~/.local/state/hermes-opencode-bridge/watches/`; re-arming resumes *after* the cursor, so an event already delivered never re-fires — the stale `permission.asked` re-fire observed on 2026-12-07 cannot recur (WAKE-07)
   2. **Registry replaces, never adds:** re-arming a session takes over its existing watch (`--watch-id` keyed stdlib pidfile); two arms leave exactly one live waiter (WAKE-07)
-  3. `cancel_watch` tool (11 → 12 tools); a killed run produces no spurious wake; ships together with the registry, never half-built (WAKE-08)
+  3. `cancel_watch` + `list_watches` tools (measured registry 10 → **12**; the earlier "11 → 12" wording was off-by-one); a killed run produces no spurious wake; `cancel_watch` ships together with the registry, never half-built; `list_watches` reads the registry (no desktop pane — PO Q2) (WAKE-08)
   4. Missed events recoverable: after arming, the durable log is read from the persisted cursor for catch-up; **the real route and `after`/`follow` shape are verified against the running service before this criterion is planned** (four probe variants returned `400 InvalidRequestError ["sessionID"]` — no success criterion on an uncalled route); graceful degradation to an API status+form poll when the experimental endpoint is unavailable, stated in the payload (WAKE-09)
   5. **Permission gates answerable:** `list_pending_permissions` (`GET /api/session/{id}/permission` → `{"data":[…]}`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (GATE-01)
+  6. **Tree coverage:** the watch resolves the full parentID descendant tree at arm time (children-resolution route live-verified before planning — no criterion on an uncalled route); it listens to tree members' events (real enum only, WAKE-01) and sweeps their forms and permissions at arm time — a question on a sub-agent session wakes the pilot (field evidence 2026-12-08: form `frm_2548b08ee0016MlQZkMpkbi0aj` on child `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the orchestrator `/form`+`/permission` returned `[]`) (WAKE-10)
+  7. **Liveness / stale:** `--until stale --stale-after-ms` (default 30 min) computed from `time.updated` age wakes the pilot on a frozen run with additive status `stale` + exit 2 (single-line JSON) instead of expiring silently (field evidence: 9 h frozen run, zero events, two silent 2 h expirations) (WAKE-11)
 **Out of scope:** gateway-side consumer / relay / wake queue (withdrawn: the gateway cannot host a long-lived event consumer nor wake a Hermes session; a wake is a prompt to the existing orchestrator); MQTT; multi-session watch (D-5).
 **Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
 
