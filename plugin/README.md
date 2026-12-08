@@ -178,7 +178,7 @@ On a `blocked` wake, check the payload's `form_confirmed` first: `true` means a 
 
 The wake contract is a **deployment** property: a live result from a stale install is meaningless (research Pitfall 6). The install root is a deployment target and is **never edited directly** — the flow is always repo → sync → reload → verify.
 
-1. **Offline suite** (no live flags): `python3 -m pytest tests/ -x` — the full repo suite; any failure halts the gate.
+1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **121 passed, 14 skipped** (the 14 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
 2. **Live watcher suite** (opt-in): `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_watcher.py -x` — the live enum drift guard (`test_live_enum_contains_table`) runs against the real v2.4.5 server resolved from the state file on **port 49374** (never the 4096 fallback). A skipped live node is a gate failure, not a pass.
 3. **Deployment gate** — one-way sync, then prove the copy:
    - `rsync -a --exclude '__pycache__' plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/"` (tracked repo is the source; the install tree is never the source of truth).

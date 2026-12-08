@@ -41,7 +41,7 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
 ## Test gates
 
-- **Offline suite** (default): `python3 -m pytest tests/ -q` — all live tests skip. Current: 103 passed, 12 skipped.
+- **Offline suite** (default): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -q` — all live tests skip. Current: 121 passed, 14 skipped. The `.venv` is Python 3.14.9 (Hermes toolchain interpreter); see `plugin/README.md` § *Verifying the wake contract* for why the interpreter and `PYTHONPATH` must be pinned.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
