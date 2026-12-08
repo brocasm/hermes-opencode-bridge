@@ -149,7 +149,7 @@ Plans:
   4. `watch_session` and `answer_form` return explicit `next_action` (re-arm-fresh vs drop); wake payload carries machine-readable `rearm` field; blind re-arm on a done session cannot cause a wake loop (WAKE-04)
   5. Opt-in bounded-loop watcher (`loop_through_blocked`, default OFF): after blocked, waits for form resolution then keeps listening until done or global timeout — one wake for the whole blocked→done arc (WAKE-05)
   6. Wake payload carries `fired_event` + state snapshot; minimal fields contractual; deeper enrichment additive and single-line-JSON survivable in gateway concise mode (WAKE-06)
-**Plans**: 4/5 plans executed
+**Plans**: 5/5 plans executed
 
 Plans:
 **Wave 1**
@@ -165,7 +165,7 @@ Plans:
 - [x] 09-04-PLAN.md — Re-arm guidance contract + payload contract + subscribe_events repeated-param fix (WAKE-04, WAKE-06)
 
 **Wave 5** *(blocked on Wave 4 completion)*
-- [ ] 09-05-PLAN.md — Verification & docs gate: README final pass, repo→install sync, 10-tool gate, offline+live acceptance (WAKE-02)
+- [x] 09-05-PLAN.md — Verification & docs gate: README final pass, repo→install sync, 10-tool gate, offline+live acceptance (WAKE-02)
 
 ### Phase 10: Watch Lifecycle Ops
 **Mode:** mvp

@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 09
 current_phase_name: Event Watch & Wake
 status: executing
-stopped_at: Completed 09-04-PLAN.md
-last_updated: "2026-12-07T19:44:01.504Z"
-last_activity: 2026-12-07
-last_activity_desc: Phase 09 execution started
-state_head: ba6008119481737bf2397e393c1514d6614446fd
+stopped_at: Completed 09-05-PLAN.md
+last_updated: "2026-12-08T06:14:38Z"
+last_activity: 2026-12-08
+last_activity_desc: 09-05 verification & docs gate complete — Task 3 four acceptance suites green (offline 121/14, live watcher 20 no-skip, watch round-trip 1 passed, real smoke 1 passed)
+state_head: f349cac0e21bd69cf842cee4889b0388b08131af
 progress:
   total_phases: 4
   completed_phases: 8
   total_plans: 5
-  completed_plans: 4
-  percent: 80
+  completed_plans: 5
+  percent: 100
 ---
 
 # Project State
@@ -29,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 
 ## Current Position
 
-Phase: 09 (Event Watch & Wake) — EXECUTING
+Phase: 09 (Event Watch & Wake) — EXECUTING (all plans done)
 Plan: 5 of 5
-Status: Ready to execute
-Last activity: 2026-12-07 — Phase 09 execution started
+Status: All 5 plans executed — pending phase verification (verify_phase_goal → phase.complete)
+Last activity: 2026-12-08 — 09-05 verification & docs gate complete (Task 3 four suites green)
 
 ## Performance Metrics
 
@@ -61,6 +61,7 @@ Last activity: 2026-12-07 — Phase 09 execution started
 | Phase 09 P02 | 25min | 3 tasks | 3 files |
 | Phase 09 P03 | 17min | 3 tasks | 5 files |
 | Phase 09 P04 | 10min | 3 tasks | 6 files |
+| Phase 09 P05 | 20min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -87,6 +88,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 09]: Arm-time rearm is a hint; the wake payload's own rearm is authoritative — armed-to-wake agreement pinned by test_rearm_guidance
 - [Phase 09]: Watcher payload contractual ten keys emitted essentials-first; loop-mode enrichment strictly appended after index 9 (WAKE-06/D-04)
 - [Phase 09]: subscribe_events event_types sent as repeated ('types', t) two-tuple params; comma-joined value is HTTP 400 on OpenCode v2.4.5
+- [Phase 09]: 09-05: install root is deployment-only (repo→sync→reload→verify); gateway reload (hermes gateway restart + status) remains the outstanding human step before live orchestration
+- [Phase 09]: 09-05 acceptance gate green on 2026-12-08 — offline 121 passed/14 skipped; live watcher 20 passed (0 skipped); watch round-trip 1 passed (1.56 s); real e2e smoke 1 passed (113.35 s); skip = failure enforced
 
 ### Pending Todos
 
@@ -110,6 +113,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-07T19:44:01.476Z
-Stopped at: Completed 09-04-PLAN.md
+Last session: 2026-12-08T06:14:38Z
+Stopped at: Completed 09-05-PLAN.md (5/5 plans) — pending phase verification
 Resume file: None
