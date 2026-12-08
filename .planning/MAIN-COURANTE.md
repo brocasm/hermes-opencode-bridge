@@ -507,3 +507,16 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   envoyée comme **une seule chaîne** (valeurs jointes) — à documenter dans `answer_form` (phase 10).
 - **Suite** : formulaire soldé (`/form` → `[]`), orchestrateur à `25% · planning`, 162,3 K (62 %).
   Veille ré-armée `proc_b3a58b794b34` (90 min) + filet d'arbre `proc_847f9db2df86`.
+
+### E-19 — Réveil **en double** sur le même formulaire : séparation des deux surfaces
+- **Constat** : le filet d'arbre a réveillé sur le formulaire « Discuter P10 » **déjà** réveillé par la
+  veille SSE et déjà répondu (E-18). Course entre deux veilles qui regardaient la même chose ; la
+  notification est arrivée après coup (file d'attente, cf. E-17).
+- **Vérifié après coup** : `/form` de la racine `[]` **et** aucun formulaire chez les 20 descendants →
+  rien à répondre, aucun travail perdu.
+- **Correctif de partage des rôles** : la veille **SSE couvre la racine** (form.created/permission sur
+  la session suivie) ; le **filet ne couvre que les descendants** (`map(select(.id != $root))`).
+  Vérifié : clôture de l'orchestrateur = **20 sessions**, racine explicitement exclue, exécution à
+  vide sur 12 s (exit 124) ⇒ pas de doublon possible avec la veille de racine.
+- **Règle générale** : deux veilles ne doivent jamais couvrir la même surface — sinon un même gate
+  produit deux réveils et un pilote répond deux fois. C'est aussi le critère d'acceptation de 10-D.
