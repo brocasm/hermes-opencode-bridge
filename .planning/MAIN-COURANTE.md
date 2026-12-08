@@ -538,3 +538,19 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   script sera alors **supprimé** avec son test.
 - **Suite de tests** : `128 passed, 14 skipped` (121 + 7 nouveaux) en 6,45 s.
 - **Bascule** : filet scratch tué (`pid 1639496`), filet officiel armé `proc_fe0f974e69a0`.
+
+### E-21 — Gate `permission.asked` auto-résolu ; **régression** des métriques (source, pas symptôme)
+- **Événement** : veille SSE réveillée sur `permission.asked` (`form_confirmed: true`). Au contrôle,
+  `GET /session/{id}/permission` → `[]` et `/form` → `[]` : la permission **s'est résolue seule**
+  (rien à répondre, aucune action). C'est le comportement déjà observé le 2026-12-07 — d'où la
+  nécessité de **contrôler avant de répondre** plutôt que de répondre à l'aveugle sur un événement.
+- **Régression mesurée** : `62cf7dc` (contexte phase 10 + WAKE-10/WAKE-11) et `b2dfb0a` (state) ont
+  réécrit `progress` avec `completed_phases: 8` et `percent: 100` — alors que `e841457` avait corrigé
+  à `1` / `25`. **Conclusion** : la valeur ne vient pas de STATE.md mais de `state.json` ou du
+  handler de phase, et elle est recalculée à chaque écriture. Corriger STATE.md était un pansement.
+- **Directive envoyée** (`msg_254cd17d7`, 200) : corriger la **source** pour que la v1.1 compte
+  `total_phases: 4` et `completed_phases: 1` (10/11/12 not started), sans toucher la phase 9 close ;
+  puis continuer le plan de la phase 10.
+- **Acquis côté phase 10** : `WAKE-10` (veille d'arbre) et `WAKE-11` (vivacité) sont **entrés dans
+  les artefacts** (`62cf7dc`), `stopped_at: Phase 10 context gathered`.
+- Veille ré-armée `proc_42f558614df9` (90 min) ; filet d'arbre `proc_fe0f974e69a0` toujours actif.
