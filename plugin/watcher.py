@@ -78,7 +78,7 @@ RESOLUTION_EVENTS = {
 # A tree watch covers the root's FULL parentID descendant closure, resolved
 # from ONE GET /session scan at arm time — there is no children route
 # (D-05 live verification; the session-list scan IS the mechanism).
-# Semantics are PORTED from scripts/session_tree.jq (do not re-invent,
+# Semantics are the PORTED stopgap resolver (do not re-invent,
 # D-04): 12-level BFS cap, root excluded (E-19 role-split — this process
 # already covers the root), cross-project isolation, time.updated freshness
 # with a missing value treated as fresh, missing parentID tolerated, cycles
@@ -508,7 +508,7 @@ def _safe_line(value, limit=300):
 
 
 def resolve_tree(sessions, root, now_ms=None, max_age_ms=TREE_MAX_AGE_MS):
-    """Descendant closure of `root` — pure port of scripts/session_tree.jq.
+    """Descendant closure of `root` — pure port of the retired jq resolver.
 
     No client, no filesystem, no clock read when `now_ms` is passed. Accepts
     the GET /session payload dict (reads ``["data"]``) or a bare list; any
@@ -759,7 +759,7 @@ def _pending_form_state(client, session_id):
 def _sweep_tree_gates(client, root, watched):
     """Arm-time sweep of forms AND permissions across root + every member.
 
-    Productized semantics of the retired ``scripts/form_sweep.sh`` stopgap
+    Productized semantics of the retired shell sweep stopgap
     (D-04: do not re-invent traversal — the closure comes from 10-03's
     ``resolve_tree`` and this sweep only reads each member).
 

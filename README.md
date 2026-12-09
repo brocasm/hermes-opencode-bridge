@@ -51,11 +51,17 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
 `pytest.ini` registers the `smoke` and `live` markers for discovery.
 
-## Scripts
+## Tree watch (WAKE-10)
 
-| Script | Purpose | Status |
-|--------|---------|--------|
-| `scripts/form_sweep.sh <root_session_id> [interval_s] [max_hours]` | Sweep the **session tree** of one root session for a pending ask-user form and exit on the first hit. Uses `scripts/session_tree.jq` to resolve the `parentID` closure and **excludes the root** (covered by the SSE watch) and every other project. | **Stopgap for 10-D / WAKE-10** — phase 10 must watch the tree from inside the plugin; delete this script and `tests/test_session_tree_jq.py` when it ships |
+The session tree is watched from **inside the plugin**: `watch_session` with `tree: true`
+(the watcher's `--tree` flag) resolves the `parentID` descendant closure from one
+`GET /api/session` scan at arm time, then sweeps pending forms **and** permissions across
+the root and every descendant — waking `blocked` on the first confirmed gate with the
+owning session named additively in `tree.sweep.hit`. The sweep is read-only (it never
+answers a form — AF-7), bounded (12-level closure, a per-check retry cap, and a
+three-member unconfirmed stop), and its coverage is always stated (`full` | `degraded`),
+never silent. The standalone shell/jq sweep stopgap was removed when WAKE-10 shipped, so
+exactly one watcher covers the tree and one gate can never wake the pilot twice.
 
 Why the tree: a form lives on the **subagent** session that asked it, so `GET /api/session/<parent>/form` is empty while the parent's TUI shows the question. Why scoped: several projects can run in parallel against the same service — an unscoped sweep woke on a 148-minute-old smoke-test form from another session.
 
