@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: executing
-stopped_at: Completed 10-04-PLAN.md (arm-time tree sweep + stopgap retirement, WAKE-10)
-last_updated: "2026-12-09T12:20:00+01:00"
+stopped_at: Completed 10-05-PLAN.md (WAKE-11 stale liveness poller)
+last_updated: "2026-12-09T13:31:47+01:00"
 last_activity: 2026-12-09
-last_activity_desc: 10-04 executed and verified — WAKE-10 complete across both halves
+last_activity_desc: 10-05 executed and verified — WAKE-11 stale liveness poller complete
 state_head: 8f6c963eb98ee923d096bafa4c792629c948272e
 progress:
   total_phases: 4
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 4 of 8 — 10-04 COMPLETE (arm-time forms/permissions tree sweep + stopgap retirement, WAKE-10/ROADMAP SC6 sweep half); next plan 10-05
-Status: Phase 10 execution — 10-04 shipped: `_sweep_tree_gates` walks `[root] + sorted(members != root)` at arm time (between `_refresh_tree_members` and the root `_check_api`, so a confirmed hit outranks an idle root), GET-only (no POST — answering stays with 10-06), each id re-validated before path interpolation, form outranks permission on one member, `_SWEEP_MAX_UNCONFIRMED` (3) stops a failing sweep and states `degraded` while still arming; additive `tree.sweep` member `{checked, forms, permissions, coverage, hit}` — `tree` EXTENDED not renamed, ten contractual keys untouched; `_NEXT_ACTION_SWEEP_BLOCKED` names the field, never an id; the three stopgap assets (`scripts/session_tree.jq`, `scripts/form_sweep.sh`, `tests/test_session_tree_jq.py`) deleted via `git rm` and the root README's `## Scripts` row replaced by prose; tool count stays 12, exit codes stay 0/2/3, no new CLI flag; 4 task commits + docs; offline suite 173 passed / 14 skipped
-Last activity: 2026-12-09 — 10-04 executed and verified
-Note: WAKE-10 is now COMPLETE across both halves — 10-03 shipped tree coverage (descendant closure + wake fan-out + stated coverage) and 10-04 shipped the forms/permissions sweep, so REQUIREMENTS.md marks WAKE-10 Complete. Still Pending in phase 10: WAKE-09 (10-07), WAKE-11 (10-05), GATE-01 (10-06).
+Plan: 5 of 8 — 10-05 COMPLETE (WAKE-11 stale liveness poller: a frozen session wakes as additive `stale` status on exit 2); next plan 10-06
+Status: Phase 10 execution — 10-05 shipped: a wall-clock `time.updated` age poller (default 30 min via `--stale-after-ms`, clamp 1000..86400000, exit 3 on invalid) threaded through `watch_session` + `WATCH_SESSION_SCHEMA`; a session whose age is strictly greater than the threshold wakes as the additive `stale` status on exit 2 carrying a `stale` object `{age_ms, threshold_ms, last_updated, source}`, `matched` null, `rearm` drop; displacement checked FIRST so a cancelled/replaced watch exits 10-02's labeled `cancelled` non-event; missing/unreadable timestamps are the fresh default (a failed read never fabricates a wake); heartbeats tick the poller but never reset `last_updated`; tree staleness is root-only; liveness reads isolated from the SSE error budget; `stale` joins `_WATCH_STATUSES` OpenCode-only (herdr rejects before any probe); the `stale` object rides after the ten contractual keys; registry stays 12 tools, `_subscription_types()` stays 5, exit codes stay 0/2/3; 5 task commits across 3 TDD tasks (Task 3 unexpected GREEN, mutation-verified regression pins); offline suite 198 passed / 14 skipped
+Last activity: 2026-12-09 — 10-05 executed and verified
+Note: WAKE-11 is now COMPLETE — 10-05 delivers it in full (single plan), so REQUIREMENTS.md marks WAKE-11 Complete. WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Still Pending in phase 10: WAKE-09 (10-07), GATE-01 (10-06).
 CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect is in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot added a phase-10 gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Not yet satisfied — tracked to closure before the phase gate.
 
 ## Performance Metrics
@@ -113,6 +113,12 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-04: remote-derived ids are never trusted — every member passes `_validate_session_id_generic` (`^[A-Za-z0-9_-]+$`) BEFORE interpolation into a REST path (T-10-17), and a skipped member is stated as degraded rather than silently dropped; the root is queried exactly once per pass even under a parentID cycle that re-reaches it (`resolve_tree`'s `seen` guard absorbs the duplicate row)
 - [Phase 10]: 10-04: `tree` is EXTENDED, never renamed — 10-03's `root`/`resolved`/`coverage`/`fired_session_id` keep their names, `tree.coverage` stays exactly `full` | `degraded`, the sweep rides as a nested `sweep` member after the ten contractual keys, and a non-tree payload carries no `tree` key at all; tool count stays 12, exit codes stay 0/2/3, no new CLI flag
 - [Phase 10]: 10-04: stopgap retirement is this plan's exclusive ownership (E-19/E-20) — `scripts/session_tree.jq`, `scripts/form_sweep.sh` and `tests/test_session_tree_jq.py` deleted via `git rm` in the SAME plan that ships their productized replacement, so no second watcher can cover the tree and double-wake on one gate; their seven resolver cases survive as pure-Python tests in `tests/test_tree_watch.py` (ported by 10-03) and were deliberately NOT re-added, which is why the offline suite reads 180 → 173 after the deletion
+- [Phase 10]: 10-05: WAKE-11 stale liveness poller (ROADMAP SC7) — a frozen session (`time.updated` age strictly > `stale_after_ms`, default 1800000) wakes as additive status `stale` on exit 2 with a `stale` object `{age_ms, threshold_ms, last_updated, source}`; `matched` null, `rearm` drop, `detail` "no update for N min (frozen?)"
+- [Phase 10]: 10-05: stale age is wall-clock epoch ms (`_now_ms()`), never `time.monotonic` — the poll cadence uses monotonic only and never stores it as a liveness value (the server `time.updated` is wall-clock epoch and monotonic is incomparable; Research Pattern 4)
+- [Phase 10]: 10-05: displacement is checked FIRST in `_stale_eval` so a cancelled/replaced watch exits 10-02's labeled `cancelled` non-event, never `stale` (10-02 ordering preserved); a missing or unreadable timestamp is the FRESH default (`source` none|error, `is_stale` False) — a failed liveness read never fabricates a frozen wake (D-07)
+- [Phase 10]: 10-05: heartbeats tick the poller but never reset `last_updated` (they prove server liveness, not session liveness); tree staleness is ROOT-only — `_stale_state` is always called with the root `session_id`, never a descendant's timestamp; liveness reads are isolated from the SSE error budget so a dead endpoint ends the run via the deadline, not the error limit
+- [Phase 10]: 10-05: `--stale-after-ms` (default 1800000, clamp 1000..86400000, exit 3 on invalid) is parsed first in `watch_session` and validated identically in the watcher CLI so tool and CLI can never disagree; `stale` joins `tools._WATCH_STATUSES` OpenCode-only (herdr rejects it before any probe); the `stale` object rides after the ten contractual keys guarded by `if result.get("stale")`, registry stays 12 tools, `_subscription_types()` stays 5, exit codes stay 0/2/3
+- [Phase 10]: 10-05: Task 3 hit an unexpected GREEN (Task 1 already shipped the full detector and precision comments) — no RED evidence was fabricated; three pins were mutation-verified to have teeth and committed as regression pins (the 10-04 precedent); the plan's `_finish(code, result)` closure does not exist in the shipped code, so the stale closures and `except _StaleTick` were placed in `_run_watch` (the real main-loop site), documented as a deviation
 
 ### Pending Todos
 
@@ -136,6 +142,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T12:20:00+01:00
-Stopped at: Completed 10-04-PLAN.md (arm-time forms/permissions tree sweep + stopgap retirement, WAKE-10 complete across both halves) — next plan 10-05
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-05-PLAN.md
+Last session: 2026-12-09T13:31:47+01:00
+Stopped at: Completed 10-05-PLAN.md (WAKE-11 stale liveness poller) — next plan 10-06
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-06-PLAN.md
