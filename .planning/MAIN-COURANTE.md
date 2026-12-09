@@ -714,3 +714,17 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   hors `__pycache__`, `py_compile` OK sur les 6 modules.
 - **Feu vert donné au PO** : le restart peut être lancé ; la vérification d'objectifs reste à
   `human_needed` jusqu'à ce qu'il soit fait + `hermes gateway status` confirmé.
+
+### DP-18 — flip des **six** lignes d'exigences (WAKE-07..11 + GATE-01) : RETENU (décision du pilote, déléguée par le PO)
+- Contexte : la re-vérification du 2026-12-09 (21:52:53Z) rend `human_needed` **7/7**, `gaps_remaining: []`,
+  `regressions: []`. Le checkpoint ne prévoyait le flip que de **WAKE-07 / GATE-01** (les 2 gaps), mais le
+  revert `2da830d` avait touché **les six** lignes ; les 4 autres étaient vérifiées dès le round précédent.
+- PO (2026-12-09) : « Pour les gaps tranche toi et applique. »
+- **Décision : on RETIENT le flip des six lignes** (état actuel, commit `ed34706`). Motifs : (a) le revert
+  était global, donc le retour doit l'être aussi ; (b) la re-vérification couvre les six exigences
+  (7 truths ↔ 6 rows, toutes SATISFIED) ; (c) laisser 4 lignes « Gaps Found » sur des exigences vérifiées
+  serait un faux négatif qui fausserait le prochain audit de milestone.
+- **Option rejetée** : revert partiel pour revenir au périmètre strict 2 lignes — rejetée, elle
+  réintroduirait l'incohérence que `2da830d` avait créée et contredirait la couverture vérifiée.
+- Le statut de phase reste `human_needed` pour les **items humains** (reload gateway, A1 safe-class,
+  re-probe WAKE-09 live) — ce n'est pas un gap fonctionnel.
