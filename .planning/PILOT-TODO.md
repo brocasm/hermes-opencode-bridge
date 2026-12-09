@@ -9,11 +9,11 @@
 - [x] Phase 10 discuss — 10-CONTEXT.md, decisions D-01..D-07
 - [x] Phase 10 plan — 8 plans + research 79.6K + patterns; checker verify->revise->re-check it.2 (0 blocker, 3 advisories); gates §13 (coverage 6/6, decision 12/12)
 - [x] Server reboot 13:56 — gateway/herdr/opencode back, sessions intact, 4 watches re-armed
-- [x] 10-01 (wave 1) — watch registry + event cursor (WAKE-07) ; commit `4259695`, `10-01-SUMMARY.md`, suite verte
+- [x] 10-01 (wave 1) — watch registry + event cursor (WAKE-07) ; `4259695` + `10-01-SUMMARY.md`
+- [x] 10-02 (wave 2) — registry takeover + cancel_watch/list_watches, 12-tool contract (WAKE-08) ; `f4c88b6` + `10-02-SUMMARY.md`
 
 ## In progress
-- [ ] 10-02 (wave 2, dep 10-01) — executor `ses_da5fa3ff4ffeYWxg7HoiAi5Viv`
-- [ ] 10-03 (wave 3, dep 10-02)
+- [ ] 10-03 (wave 3, dep 10-02) — orchestrator dispatching
 - [ ] 10-04 (wave 4, dep 10-03)
 - [ ] 10-05 (wave 5, dep 10-02)
 - [ ] 10-06 (wave 6, dep 10-04 + 10-05)
