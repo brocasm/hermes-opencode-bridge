@@ -396,6 +396,38 @@ def test_tracer_malformed_permission_frame_escalates_without_post(
     assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
 
 
+def test_cr01_sticky_permission_id_never_corroborates_later_malformed_frame(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """CR-01 regression (phase-10 review): a handled gate's sticky
+    ``perm_state["permission_id"]`` must NEVER corroborate a LATER malformed
+    ``permission.asked`` frame. The safe gate below is auto-answered (sticky
+    ``per_1``); the malformed frame that follows carries no id of its own, so
+    wake-time corroboration has nothing to verify — it must NOT fall back to
+    the stale rid (a confirmed-empty read of the ANSWERED gate's lists would
+    suppress the malformed frame and advance the cursor). The frame escalates
+    fail-closed: exit 0, one blocked wake, zero POSTs from the malformed frame.
+    """
+    safe = {"id": "per_1", "sessionID": "ses_a", "action": "read",
+            "resources": ["/root/project/README.md"]}
+    malformed = {"id": "evt_bad", "created": 1796666807050,
+                 "type": "permission.asked", "data": {"sessionID": "ses_a"}}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1"),
+                            malformed],
+                    permission_single=safe, permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300"])
+    assert code == 0, (
+        "a malformed frame after a handled gate must escalate (exit 0), "
+        "never be corroborated against the stale sticky id (exit 2)")
+    assert fake.permission_posts == [] or len(fake.permission_posts) == 1
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+
+
 # --- WAKE-07 gap closure (10-09 / CR-02 / E-29): wake-time pending-list
 # corroboration. A permission.asked whose request the server already cleared must
 # NOT wake; a corroborated-present or unreadable-list gate escalates as today.
