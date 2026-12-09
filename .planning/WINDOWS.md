@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 2
+open_count: 4
 waived_count: 0
 fixed_count: 0
-total_count: 2
-last_updated: 2026-12-09T09:55:12.448Z
+total_count: 4
+last_updated: 2026-12-09T14:31:36.966Z
 ---
 
 # Broken Windows Ledger
@@ -17,6 +17,8 @@ last_updated: 2026-12-09T09:55:12.448Z
 |----|-------|------|------|------|-------------|--------|--------|-------------|-------------|
 | 1 | 10 | deviation | tests/test_install.py |  | Rule 3 deviation (10-02 Task 2): install-gate tool-count pin moved 10 -> 12 (D-02 locked contract); stale pin blocked Task 3's full-suite verify | open |  | 2026-12-09T09:55:12.379Z |  |
 | 2 | 10 | deviation | plugin/watcher.py |  | TDD deviation (10-02 Task 3): unexpected GREEN at RED — behavior shipped by plan Tasks 1-2; investigated per fail-fast rule 1, committed as regression pins, no fabricated RED evidence | open |  | 2026-12-09T09:55:12.448Z |  |
+| 3 | 10 | deviation | tests/test_watcher.py |  | TDD handling (10-07 Task 2): unexpected GREEN — Task 1 shipped the reader to full spec, nine hardening pins passed on first run; five mutation-verified (all CAUGHT), committed as regression pins, no fabricated RED (evidence .gsd/tdd-evidence/10-07/green-task2-note.json) | open |  | 2026-12-09T14:31:36.904Z |  |
+| 4 | 10 | deviation | plugin/watcher.py |  | Rule-1 fix (10-07 Task 1): compact JSON separators in main() stdout — the additive catchup tail pushed the tree-sweep escalation payload to 1024 chars, over the 09-04/WAKE-06 1000-char concise-mode budget; key order/values/single-line semantics unchanged | open |  | 2026-12-09T14:31:36.966Z |  |
 
 ````json
 [
@@ -43,6 +45,32 @@ last_updated: 2026-12-09T09:55:12.448Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-09T09:55:12.448Z",
+    "resolved_at": null,
+    "milestone": "v1.1"
+  },
+  {
+    "id": 3,
+    "kind": "deviation",
+    "phase": "10",
+    "file": "tests/test_watcher.py",
+    "line": null,
+    "description": "TDD handling (10-07 Task 2): unexpected GREEN — Task 1 shipped the reader to full spec, nine hardening pins passed on first run; five mutation-verified (all CAUGHT), committed as regression pins, no fabricated RED (evidence .gsd/tdd-evidence/10-07/green-task2-note.json)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-09T14:31:36.904Z",
+    "resolved_at": null,
+    "milestone": "v1.1"
+  },
+  {
+    "id": 4,
+    "kind": "deviation",
+    "phase": "10",
+    "file": "plugin/watcher.py",
+    "line": null,
+    "description": "Rule-1 fix (10-07 Task 1): compact JSON separators in main() stdout — the additive catchup tail pushed the tree-sweep escalation payload to 1024 chars, over the 09-04/WAKE-06 1000-char concise-mode budget; key order/values/single-line semantics unchanged",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-09T14:31:36.966Z",
     "resolved_at": null,
     "milestone": "v1.1"
   }
