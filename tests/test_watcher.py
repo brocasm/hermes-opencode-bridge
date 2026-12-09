@@ -2486,3 +2486,83 @@ def test_replay_catchup_values_are_clamped_to_enums(watches_dir):
     p = watcher._build_payload(dict(base, catchup="log-replay",
                                     catchup_reason="replayed"), "ses_a", ["done"])
     assert p["catchup"] == "log-replay" and p["catchup_reason"] == "replayed"
+
+
+# --- WAKE-09 live re-probe of assumption A2 (10-07 Task 3) -------------------
+# Opt-in (HERMES_OPENCODE_LIVE=1) drift guard: the durable-log route is
+# re-probed THROUGH PRODUCTION CODE (replay_catchup, never a copy) so the
+# check exercises exactly what the watcher ships. It asserts STRUCTURAL
+# facts only — the SPA trap (a non-SSE 200) is a hard failure, the reader
+# must return an enum-shaped result — and never requires stored entries
+# (A2: the store was never observed to carry them; an empty-log result
+# PASSES and its observation is printed for the SUMMARY).
+
+
+def _live_log_content_type(client, session_id):
+    """Best-effort content-type capture for the SPA-trap failure message.
+
+    Only evaluated when the non-sse assertion fires (Python evaluates an
+    assert message lazily); one extra GET, bounded, never parsed.
+    """
+    try:
+        with client.stream("GET", f"/experimental/session/{session_id}/log",
+                           params=watcher._log_route_params(0),
+                           timeout=httpx.Timeout(connect=5.0, read=5.0,
+                                                 write=None, pool=5.0)) as resp:
+            return resp.headers.get("content-type", "?")
+    except Exception as e:  # noqa: BLE001 — message enrichment only
+        return f"unreadable ({e})"
+
+
+@LIVE
+@pytest.mark.live
+def test_live_log_route_probe():
+    """Live re-probe of the durable-log route (assumption A2, 10-07 Task 3).
+
+    Lists sessions, picks the first ``ses_`` id, and opens the log route
+    through ``replay_catchup`` with a zero cursor. Structural assertions
+    only: a ``non-sse`` reason FAILS (the 200 text/html SPA shell is never
+    a working replay route — D-12), and the result must be enum-shaped.
+    Prints one JSON line ``{session_id, mode, reason, entries, head_seq}``
+    so the executor can transcribe A2's current status into the SUMMARY.
+    An unreachable service is a clean skip, never a red test.
+    """
+    try:
+        client = watcher._client.build_client(timeout=10.0)
+    except Exception as e:  # noqa: BLE001 — config/auth problem -> skip
+        pytest.skip(f"live service unavailable: {e}")
+    try:
+        resp = client.get("/session")
+        resp.raise_for_status()
+        sessions = resp.json()
+    except Exception as e:  # noqa: BLE001 — unreachable service -> skip
+        pytest.skip(f"live service unavailable: {e}")
+    if isinstance(sessions, dict):  # the payload dict reads ["data"]
+        sessions = sessions.get("data")
+    session_id = None
+    if isinstance(sessions, list):
+        for entry in sessions:
+            if not isinstance(entry, dict):
+                continue
+            cand = entry.get("id")
+            if (isinstance(cand, str) and cand.startswith("ses_")
+                    and watcher._validate_session_id_generic(cand) is None):
+                session_id = cand
+                break
+    if session_id is None:
+        pytest.skip("no live ses_ session available to probe the log route")
+
+    out = watcher.replay_catchup(client, session_id,
+                                 {"last_seq": 0, "last_created": 0})
+    assert out["reason"] != "non-sse", (
+        f"SPA trap: GET /experimental/session/{session_id}/log answered a "
+        f"non-SSE body (content-type: "
+        f"{_live_log_content_type(client, session_id)}) — the route is not "
+        f"a working replay route (D-12 / 10-RESEARCH Live Route Verification)")
+    assert out["mode"] in watcher._CATCHUP_MODES
+    assert out["reason"] in watcher._CATCHUP_REASONS
+    # One JSON line: the A2 observation for the SUMMARY (never asserts
+    # entries > 0 — an empty store is the expected honest outcome).
+    print(json.dumps({"session_id": session_id, "mode": out["mode"],
+                      "reason": out["reason"], "entries": out["entries"],
+                      "head_seq": out["head_seq"]}))
