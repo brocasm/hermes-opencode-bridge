@@ -1011,6 +1011,31 @@ def test_payload_contract(monkeypatch, capsys, watches_dir):
     assert payload["rearm"] == "drop"
 
 
+def test_permission_gate_payload_after_sortie_keys(watches_dir):
+    """GATE-01 (10-06): the additive gate tail (gate/auto_answered/permission_id)
+    is appended AFTER the contractual ten, the arc enrichment, stale and tree —
+    never inside them — so a concise-mode truncation cannot eat a contractual key
+    or reorder the gate fields ahead of tree/stale."""
+    contract = ["status", "matched", "session_id", "rearm", "fired_event",
+                "outcome", "form_confirmed", "until", "detail", "next_action"]
+    result = {
+        "status": "done", "matched": "done",
+        "fired_event": "session.execution.succeeded", "outcome": "succeeded",
+        "form_confirmed": None, "detail": "event session.execution.succeeded",
+        "stale": {"age_ms": 0, "last_updated": 1, "source": "session"},
+        "tree": {"root": "ses_a", "resolved": 0, "coverage": "full",
+                 "fired_session_id": None, "sweep": dict(watcher._EMPTY_SWEEP)},
+        "gate": "permission", "auto_answered": "once", "permission_id": "per_1",
+    }
+    payload = watcher._build_payload(result, "ses_a", ["done", "blocked"])
+    keys = list(payload.keys())
+    assert keys[:10] == contract, f"key order drift: {keys[:10]} != {contract}"
+    for key in ("gate", "auto_answered", "permission_id"):
+        assert key in payload, f"{key} must be present when a gate was observed"
+        assert keys.index(key) > keys.index("stale"), f"{key} must follow stale"
+        assert keys.index(key) > keys.index("tree"), f"{key} must follow tree"
+
+
 def test_answer_form_rearm_guidance(monkeypatch):
     """WAKE-04/D-03 (answer half): every answer_form return carries the
     rearm/next_action pair — ok invites a fresh arm, escalate forbids

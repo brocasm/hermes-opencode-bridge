@@ -1056,6 +1056,49 @@ def _attach_perm_gate(result, perm_state):
     return result
 
 
+def _first_pending_permission_request(client, session_id):
+    """The first pending permission request on a session, or None (arm-time use).
+
+    Reads the per-session list (``GET /session/<sid>/permission``) and returns
+    the first item that carries a usable non-empty string ``id``. Returns None
+    when the list is empty, unreadable, or carries no usable id — the caller
+    then escalates rather than fabricating a request to auto-answer (T-10-32).
+    Never raises; the id is re-validated by ``_handle_permission_gate`` before
+    any reply POST, so this helper only LOCATES the request.
+    """
+    try:
+        resp = client.get(f"/session/{session_id}/permission")
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception:
+        return None
+    items = payload.get("data", []) if isinstance(payload, dict) else payload
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("id"):
+            return item
+    return None
+
+
+def _record_auto_answer(watch_id, request_id):
+    """Persist the last auto-answered permission to the registry (audit only).
+
+    Additive single key ``last_auto_answer`` (``{permission_id, decision, at}``),
+    never a growing list. Best-effort: a state-dir error is swallowed so
+    persistence can never change the exit path (D-11 / T-10-33). No-op when
+    either id is absent.
+    """
+    if watch_id is None or request_id is None:
+        return
+    try:
+        update_registry_entry(watch_id, {
+            "last_auto_answer": {"permission_id": request_id,
+                                 "decision": "once", "at": _now_ms()}})
+    except Exception:
+        pass
+
+
 def _pending_form_state(client, session_id):
     """Pending-form check returning ``(has_form, confirmed)`` (D-07/T-9-04).
 
@@ -1466,11 +1509,62 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
             # across the root and EVERY resolved descendant, BEFORE the root's
             # own API check — E-14's gate lives on a child the root's lists
             # hide, and blocked-before-done precedence means a confirmed hit
-            # outranks a root that merely looks idle (Phase 9 rule). READ-ONLY
-            # (T-10-18/AF-7): no POST, no auto-answer. A degraded sweep still
-            # arms and waits; it never fabricates a wake.
+            # outranks a root that merely looks idle (Phase 9 rule).
             tree_state["sweep"] = _sweep_tree_gates(client, session_id, watched)
-            if isinstance(tree_state["sweep"].get("hit"), dict):
+            _hit = tree_state["sweep"].get("hit")
+            if isinstance(_hit, dict) and _hit.get("gate") == "permission":
+                # GATE-01 (10-06) arm-time permission handoff: a permission gate
+                # on a tree member is ANSWERABLE, not a dead end. Run the SAME
+                # engine as the SSE path. Safe class -> answer `once`, re-sweep
+                # ONCE so the cleared member stops fabricating a gate, then fall
+                # through to the root check (no wake). Destructive/unknown/capped
+                # -> escalate with zero POSTs. Never mutate the sweep key set.
+                member = _hit.get("session_id")
+                request = _first_pending_permission_request(client, member)
+                outcome = ("escalate" if request is None else
+                           _handle_permission_gate(client, member, request,
+                                                   perm_state["answered"],
+                                                   perm_state))
+                if outcome == "escalate":
+                    _res = _mk_result("blocked", "blocked",
+                                      "arm-time tree sweep: permission gate "
+                                      "pending and not auto-answered",
+                                      form_confirmed=False)
+                    _res["gate"] = "permission"
+                    _res["auto_answered"] = False
+                    _pid = perm_state.get("permission_id")
+                    if _pid is not None:
+                        _res["permission_id"] = _pid
+                    return 0, _arc_result(_res, arc)
+                # auto_answered or skip: audit the auto-answer, then re-sweep
+                # exactly ONCE. A remaining gate wakes; none falls through to the
+                # root _check_api with no wake (the answered member is gone).
+                if outcome == "auto_answered":
+                    _record_auto_answer(watch_id, perm_state.get("permission_id"))
+                tree_state["sweep"] = _sweep_tree_gates(client, session_id, watched)
+                _hit2 = tree_state["sweep"].get("hit")
+                if isinstance(_hit2, dict):
+                    if _hit2.get("gate") == "permission":
+                        # Another permission remains: escalate it (zero POSTs) so
+                        # the wake is never a blind answer.
+                        _res = _mk_result("blocked", "blocked",
+                                          "arm-time tree sweep: permission gate "
+                                          "pending and not auto-answered",
+                                          form_confirmed=False)
+                        _res["gate"] = "permission"
+                        _res["auto_answered"] = False
+                        _pid = perm_state.get("permission_id")
+                        if _pid is not None:
+                            _res["permission_id"] = _pid
+                        return 0, _arc_result(_res, arc)
+                    # A form remains: 10-04's blocked wake, byte-for-byte.
+                    return 0, _arc_result(_mk_result("blocked", "blocked",
+                                                     _SWEEP_BLOCKED_DETAIL,
+                                                     form_confirmed=True), arc)
+                # No remaining hit: fall through to the root _check_api (no wake).
+            elif isinstance(_hit, dict):
+                # FORM hit: 10-04 behaviour byte-for-byte (no permission fetch,
+                # no POST) — AF-7's interactive gate is never auto-answered.
                 return 0, _arc_result(_mk_result("blocked", "blocked",
                                                  _SWEEP_BLOCKED_DETAIL,
                                                  form_confirmed=True), arc)
@@ -1601,6 +1695,11 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                             outcome = _handle_permission_gate(client, ev_sid, request,
                                                               perm_state["answered"],
                                                               perm_state)
+                        if outcome == "auto_answered":
+                            # Audit the auto-answer as an additive registry key
+                            # (T-10-33); a state-dir error never changes the path.
+                            _record_auto_answer(watch_id,
+                                                perm_state.get("permission_id"))
                         if outcome in ("auto_answered", "skip"):
                             # gate handled, no wake — keep listening for the terminal
                             continue

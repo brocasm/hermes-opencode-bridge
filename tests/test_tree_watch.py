@@ -504,11 +504,14 @@ def _chain_sessions(*ids):
 
 
 def test_sweep_permission_on_descendant(monkeypatch, capsys, watches_dir):
-    """A permission pending on a DESCENDANT wakes blocked with gate permission.
+    """A non-safe permission pending on a DESCENDANT escalates at arm time.
 
-    The root's own /form and /permission are empty (E-14 shape); the child
-    holds the permission. Read-only: zero POSTs — answering belongs to
-    GATE-01/10-06, never to the arm-time sweep (T-10-18).
+    GATE-01 (10-06) supersedes 10-04's read-only sweep guidance: an arm-time
+    permission hit now runs the gate engine. This request carries no action/
+    resources and the allowlist is unpinned, so ``is_safe_class`` denies it and
+    the waiter ESCALATES with ZERO POSTs — one blocked wake naming the additive
+    gate tail, the contractual session_id still the root, and the child named
+    ONLY inside tree.sweep.hit (whose shape is unchanged).
     """
     fake = _mock_watcher(
         monkeypatch,
@@ -528,14 +531,18 @@ def test_sweep_permission_on_descendant(monkeypatch, capsys, watches_dir):
     assert code == 0
     assert payload["status"] == "blocked"
     assert payload["session_id"] == "ses_root", "the contractual session_id stays the root"
-    assert payload["form_confirmed"] is True
-    assert payload["next_action"] == watcher._NEXT_ACTION_SWEEP_BLOCKED
+    # GATE-01: an unanswerable arm-time permission escalates (not a form wake).
+    assert payload["form_confirmed"] is False
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_2548b08ee0016MlQZkMpkbi0aj"
+    assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
     sweep = payload["tree"]["sweep"]
     assert sweep["hit"] == {"session_id": "ses_child", "gate": "permission"}
     assert sweep["permissions"] == 1
     assert sweep["forms"] == 0
     assert "ses_child" not in payload["detail"]
-    assert fake.posts == [], "the sweep must never POST a permission reply (T-10-18)"
+    assert fake.posts == [], "an escalated arm-time permission must never POST (T-10-18)"
 
 
 def test_sweep_form_wins_over_permission_on_one_member(monkeypatch, capsys, watches_dir):
