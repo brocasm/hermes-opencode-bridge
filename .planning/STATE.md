@@ -5,11 +5,11 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: executing
-stopped_at: Completed 10-07-PLAN.md
-last_updated: "2026-12-09T14:31:12.176Z"
+stopped_at: Completed 10-08-PLAN.md
+last_updated: "2026-12-09T15:03:47.000Z"
 last_activity: 2026-12-09
-last_activity_desc: 10-07 executed and verified — WAKE-09 replay catch-up complete
-state_head: 2d8693afb0d3fd76d6138a3c7f405e5f06ce0b59
+last_activity_desc: 10-08 executed — docs/deploy gate complete, all eight phase-10 plans done
+state_head: 05534184119c4ce42a26cf3ec54df0f6c22a8350
 progress:
   total_phases: 4
   completed_phases: 1
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 7 of 8 — 10-07 COMPLETE (WAKE-09 replay catch-up: a re-armed watch replays the durable session log from its persisted cursor — bounded, GET-only, content-type-guarded against the SPA trap — dispatches recovered events through the normal rules before the live /event stream opens, and states its catch-up path on every wake via additive `catchup`/`catchup_reason` clamped to closed enums; the cursor is the single dedup authority); next plan 10-08
-Status: Phase 10 execution — 10-07 shipped: a watch that was down while its session moved on now recovers what it missed. Re-arm reads the persisted cursor and replays a bounded window of the durable session log (`GET /experimental/session/<id>/log?after=&follow=false` — content-type-guarded: a `200 text/html` SPA shell is never parsed, only `text/event-stream` is; capped at 200 events and a 5 s monotonic deadline); recovered events dispatch through the same rules as in-stream ones (a recovered `form.created` wakes blocked and is never answered; a recovered `permission.asked` goes through the GATE-01 engine), the whole batch is consumed BEFORE the live `/event` stream opens, and the cursor advances exactly as an in-stream event does, so the live duplicate is dropped by `_cursor_covers` — the replayed copy wins the race. Any replay failure degrades to the mandatory state-check catch-up, never a silent skip; cold start (no cursor) issues zero log requests. Every wake states its path: additive `catchup` (`log-replay`|`state-check`|`none`) + `catchup_reason` (`replayed`, `empty-log`, `non-sse`, `no-cursor`, `replay-error`, `capped`), clamped to closed enums, riding after the ten contractual keys and the whole additive tail (`tree`, `stale`, `gate`, `auto_answered`, `permission_id`). A2 re-probed live through production code: the route is live and SSE (head marker seq 1196) but carries ZERO stored entries — replay stays best-effort, state check authoritative (SC4 delivered as stated degradation). Registry stays 12 tools, exit codes stay 0/2/3, ten contractual keys keep indices 0-9, `_subscription_types()` untouched; 6 commits across 3 tasks (Task 1 tracer RED→GREEN, Task 2 unexpected-GREEN → 5 mutation-verified pins); offline suite 242 passed / 16 skipped
-Last activity: 2026-12-09 — 10-07 executed and verified
-Note: WAKE-09 is now COMPLETE — 10-07 delivers it (bounded GET-only replay catch-up + mandatory state-check fallback + additive `catchup`/`catchup_reason` on every wake), so REQUIREMENTS.md marks WAKE-09 Complete. GATE-01 remains COMPLETE (10-06). WAKE-11 remains COMPLETE (10-05). WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Every phase-10 requirement is now Complete; the last plan is 10-08 (docs/deploy gate: COVERAGE.md move into plugin/, 12-tool README contract, sync+diff+count gate, manual gateway-reload note). E-27 remains an open phase-gate item (CAVEAT above + Blockers).
+Plan: 8 of 8 — 10-08 COMPLETE (docs/deploy gate: route ledger git-mv'd to plugin/COVERAGE.md with D-12 rows; both READMEs publish the 12-tool contract; repo ≡ install proven — diff empty, count 12 in both trees, offline suite 242/16 green; gateway reload documented as the one MANUAL deploy step). All eight phase-10 plans executed; next: phase gate (E-27 open)
+Status: Phase 10 execution — 10-08 shipped: documentation and deployment surface closed. Route ledger now lives at plugin/COVERAGE.md (single git mv from phase-09, history follows) with D-12 rows: permission reply INTEGRATE (safe-class `once` only, GATE-01/D-10), permission get/list + global request list, event-log replay best-effort, children resolution negative probe (parentID scan IS the mechanism), `time.updated` liveness input, SPA trap + experimental caveat; session abort stays OPT-OUT; 23 data rows. Both READMEs publish exactly 12 tools (ten phase-9 + cancel_watch + list_watches); answer-permission/list-permissions documented as tools.py CLI subcommands, never registered; watch lifecycle (registry dir, takeover labeling, stale/cancelled on exit 2 — codes stay 0/2/3), additive payload tail (tree, stale, gate, auto_answered, permission_id, catchup, catchup_reason), tree coverage, liveness, permission gates, catch-up, and the E-18 multi-select single-string rule documented. Deployment gate green twice — before the docs edits (Task 1) and after them (Task 3): rsync repo→install, diff -rq empty, comment-filtered count 12 in both trees, offline suite 242 passed / 16 skipped (every skip a live opt-in guard; the two legacy guards HERMES_HERDR_SMOKE/HERMES_WATCH_SMOKE predate phase 10 and sit in the accepted 09-05 baseline). hermes gateway restart + hermes gateway status documented as the one MANUAL reload step with the terminated-waiter notify caveat — never run by the executor. 2 commits across 3 tasks (Task 1 verification-only, no commit)
+Last activity: 2026-12-09 — 10-08 executed and verified
+Note: WAKE-08 was already Complete in REQUIREMENTS.md before this plan (lines 45/111) — no requirement-file change was needed. Every phase-10 requirement is Complete and all eight plans are executed; the ROADMAP phase-10 row was updated via `roadmap update-plan-progress 10` (8/8 plans, 8 summaries, status In Progress). Remaining before the phase gate: E-27 closure (CAVEAT above + Blockers) and the human gateway reload (`hermes gateway restart` + `hermes gateway status`) before any live result is trusted. The phase-end regression gate sources `09-VERIFICATION.md`.
 CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect is in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot added a phase-10 gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Not yet satisfied — tracked to closure before the phase gate.
 
 ## Performance Metrics
@@ -66,6 +66,7 @@ CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a rep
 | Phase 09 P04 | 10min | 3 tasks | 6 files |
 | Phase 09 P05 | 20min | 3 tasks | 2 files |
 | Phase 10 P07 | ~31min | 3 tasks | 2 files |
+| Phase 10 P08 | 18min | 3 tasks | 3 files |
 
 ## Accumulated Context
 
@@ -132,6 +133,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-07: A2 re-probed live through production code — route live and SSE (head marker seq 1196) but zero stored entries; replay stays best-effort, state check authoritative (SC4 delivered as stated degradation)
 - [Phase 10]: 10-07: E-27 remains OPEN — this plan's replay is root-only by design and does not address the live-stream/cursor tree-mode defect; gate criterion tracked to closure outside WAKE-09
 - [Phase 10]: 10-07 closeout correction (orchestrator): the closeout left the frontmatter progress block carrying the upstream-derivation-bug signature (completed_phases 8 > total_phases 4, percent re-derived plans-based to 92) and the position/status/note/last_activity_desc lines still describing 10-06 — progress block restored to the frozen orchestrator-owned snapshot (4/1/13/5/25) and those lines corrected to 10-07; resume file re-pointed to 10-08-PLAN.md. Exec hands must NEVER run `gsd_run query state.*` writes (project_notes; .planning/bugs/2026-12-08-upstream-gsd-core-progress-derivation.md)
+- [Phase 10]: 10-08: route ledger lives with the plugin (plugin/COVERAGE.md) — the living route contract, never a phase capability matrix; moved by a single `git mv` so history follows; permission-reply row scoped to GATE-01/D-10 (safe-class `once` only), forms never auto-answered (AF-7); session abort stays OPT-OUT
+- [Phase 10]: 10-08: both READMEs publish exactly 12 tools (D-02 one-way lock); answer-permission/list-permissions documented as tools.py CLI subcommands beside `watch`, never registered; watcher flags --watch-id/--tree/--stale-after-ms and statuses stale/cancelled on exit 2 (codes stay 0/2/3) documented strictly from the shipped-contract inventory
+- [Phase 10]: 10-08: gateway reload (`hermes gateway restart` + `hermes gateway status`) is the one MANUAL deploy step — documented, never run by the executor; terminated-waiter notify caveat recorded (status `cancelled`, `rearm: "drop"`, cancel_watch already recorded synchronously — a stray notification has no live watch behind it)
+- [Phase 10]: 10-08: deployment gate runs twice — before the docs edits (Task 1, verification-only so no commit) and after them (Task 3), because docs live under plugin/; the acceptance proof post-dates every tracked change (diff empty, count 12 both trees, suite 242/16)
 
 ### Pending Todos
 
@@ -155,6 +160,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T14:31:12.092Z
-Stopped at: Completed 10-07-PLAN.md
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-08-PLAN.md
+Last session: 2026-12-09T15:03:47.000Z
+Stopped at: Completed 10-08-PLAN.md
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-VALIDATION.md
