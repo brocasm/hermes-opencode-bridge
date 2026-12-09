@@ -17,7 +17,7 @@
 - [x] 10-06 (wave 6) — GATE-01 permission gate: pinned-safe permission auto-answered `once` after a check, arm-time tree permission handoff, `answer_permission`/`list_permissions` CLI ; `6ef7bcd`..`70a133f`
 
 ## In progress
-- [ ] 10-07 (wave 7, dep 10-01) — executor `ses_da4f391e0ffe3SyXKRDyuPtEZa`, dispatched 14:44
+- [x] 10-07 (wave 7) — WAKE-09 replay catch-up: log-route live probe (A2), replay hardening regression pins, SUMMARY `8843452` (289 l.)
 - [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
 
 ## Pending — phase 10 gates
