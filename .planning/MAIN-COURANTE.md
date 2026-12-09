@@ -634,3 +634,18 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Après le reboot** : l'enfant `ses_daa53d611…` (« Execute plan 10-01 ») est **`busy` sans `idle`**
   et a bougé à 13:59:53, soit **après** le boot — le travail a repris sans prompt du pilote.
   Règle appliquée : vérifier l'enfant avant de parler au parent ⇒ **aucun prompt envoyé**.
+
+### E-27 — `--tree` livré (10-04) et testé en réel : la reprise d'historique persiste à l'armement
+- **10-04 clos** (5 commits `b29d0c4`→`9032f92`, `10-04-SUMMARY.md`) : sweep d'arbre à l'armement
+  (forms/permissions d'un descendant réveillent la racine) + **retrait du stopgap** : `371d2e9` supprime
+  `scripts/form_sweep.sh`, `scripts/session_tree.jq` et leurs tests (le README portait le critère de retrait).
+  Le processus de sweep encore en vol (`pid 213405`) a été tué : son script n'existait plus.
+- **Test réel du nouveau tree watch** (CLI du repo, `--tree` pas encore installé — sync en 10-08/phase 12) :
+  `watch --session-id <racine> --tree --until blocked` ⇒ `tree: {resolved: 8, coverage: "full"}`, sweep
+  `{checked: 9, forms: 0, permissions: 0, coverage: "full"}`. **La résolution d'arbre fonctionne.**
+- **MAIS** : le watch sort immédiatement sur `fired_event: permission.asked`,
+  `fired_session_id: ses_da588c249…` — une permission d'un enfant **déjà terminal**. Le sweep montre
+  **0 permission en attente** ⇒ **faux positif de reprise d'historique**, malgré le curseur de WAKE-07.
+- **Décision** : pas de veille `blocked` armée sur la racine. Supervision = SSE `--until done` sur l'enfant
+  actif + inotify `STATE.md` + sonde de vivacité. **Critère d'acceptation à ajouter au gate de phase 10** :
+  armer un tree watch sur une racine dont un enfant a une permission récente **ne doit produire aucun wake**.
