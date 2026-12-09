@@ -348,8 +348,11 @@ def _session_id_from_agent(agent: dict) -> str | None:
 
 # herdr agent wait --until accepts a single status per flag; repeat the flag
 # per status (herdr 0.9.5: `--until done blocked` fails with "unknown option:
-# blocked"). Possible values per `herdr agent wait --help`:
-_WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown")
+# blocked"). Possible values per `herdr agent wait --help`: idle, working,
+# blocked, done, unknown. `stale` (WAKE-11 / 10-05) is OpenCode-mode ONLY — the
+# herdr `agent wait` vocabulary has no liveness status, so watch_session rejects
+# it in herdr mode before any probe (deterministic, no herdr needed on host).
+_WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown", "stale")
 _WATCH_DEFAULT_STATUSES = ["done", "blocked"]
 
 # WAKE-04 armed-return guidance (D-03): plugin-authored constants ONLY —
@@ -529,6 +532,21 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     # de-duplicate, preserve order
     until = list(dict.fromkeys(until))
 
+    # WAKE-11 / D-07 (10-05): stale_after_ms is the liveness threshold (ms) used
+    # only when `stale` is in `until`. Parse + validate FIRST (before the
+    # loop-mode done guarantee and any argv/client work): a bool, a non-int, or
+    # a value outside 1000..86400000 is rejected with status error naming the
+    # field and NO argv and NO client (WR-01). None -> the 1800000 (30 min) default.
+    raw_stale = params.get("stale_after_ms", kwargs.get("stale_after_ms"))
+    if raw_stale is None:
+        stale_after_ms = 1800000
+    elif (isinstance(raw_stale, int) and not isinstance(raw_stale, bool)
+          and 1000 <= raw_stale <= 86400000):
+        stale_after_ms = raw_stale
+    else:
+        return json.dumps({"status": "error",
+                           "detail": "stale_after_ms must be an integer between 1000 and 86400000"})
+
     # WAKE-05 / D-02: loop_through_blocked is a PER-CALL opt-in (default OFF) —
     # no persistent config, no module-level state; each watch carries its own
     # decision. Loop mode always ends at done: guarantee done in until.
@@ -550,6 +568,15 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         timeout_ms = 1800000
 
     if watch_mode == "herdr":
+        # WAKE-11 (10-05): `stale` is an OpenCode-native liveness signal (the
+        # watcher polls GET /session time.updated age); the herdr `agent wait`
+        # vocabulary has no such status. Reject as the FIRST statement of the
+        # herdr branch — before the loop-mode rejection and the agent_name/PATH
+        # probes — so the rejection is deterministic and unit-testable with no
+        # herdr on the host (W-1).
+        if "stale" in until:
+            return json.dumps({"status": "error",
+                               "detail": "until 'stale' is only supported in watch_mode='opencode'"})
         # WAKE-05: the loop arc is OpenCode-native (resolution events + form
         # poll). Reject the flag as the FIRST statement of the herdr branch —
         # before the agent_name/PATH/reachability probes — so the rejection is
@@ -656,6 +683,10 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             argv.append("--tree")
         argv += ["--until", ",".join(until),
                  "--timeout-ms", str(timeout_ms)]
+        # WAKE-11 (10-05): --stale-after-ms rides ONLY when `stale` is in until,
+        # so every non-stale arm keeps its previous argv byte-for-byte.
+        if "stale" in until:
+            argv += ["--stale-after-ms", str(stale_after_ms)]
         if loop_through_blocked:
             argv.append("--loop-through-blocked")
         # AF-4 / Pitfall 3: opencode mode spawns NOTHING here — the gateway
@@ -677,6 +708,10 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                             else _NEXT_ACTION_ARMED_DEFAULT),
             "loop_through_blocked": loop_through_blocked,
             "tree": tree,
+            # WAKE-11 (10-05) additive echo: the threaded liveness threshold when
+            # `stale` is in until, otherwise None so a non-stale arm's contract
+            # stays byte-identical (handle/pid/wake_requires unchanged).
+            "stale_after_ms": stale_after_ms if "stale" in until else None,
             "watch_id": watch_id,
             "handle": f"watch-{session_id}",
             "pid": None,
