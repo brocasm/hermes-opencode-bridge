@@ -2136,14 +2136,22 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 if isinstance(_hit2, dict):
                     if _hit2.get("gate") == "permission":
                         # Another permission remains: escalate it (zero POSTs) so
-                        # the wake is never a blind answer.
+                        # the wake is never a blind answer. WR-03 (phase-10
+                        # review): resolve the rid from the re-sweep hit itself —
+                        # the sticky id may have been reset by a preceding
+                        # corroborated-empty suppression, so the wake must never
+                        # lose (or stale-name) the remaining gate.
+                        member2 = _hit2.get("session_id")
+                        req2 = _first_pending_permission_request(client, member2)
+                        _pid = req2.get("id") if isinstance(req2, dict) else None
+                        if _pid is not None:
+                            perm_state["permission_id"] = _pid
                         _res = _mk_result("blocked", "blocked",
                                           "arm-time tree sweep: permission gate "
                                           "pending and not auto-answered",
                                           form_confirmed=False)
                         _res["gate"] = "permission"
                         _res["auto_answered"] = False
-                        _pid = perm_state.get("permission_id")
                         if _pid is not None:
                             _res["permission_id"] = _pid
                         return 0, _arc_result(_res, arc)
