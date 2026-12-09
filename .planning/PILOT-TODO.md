@@ -16,7 +16,7 @@
 - [x] 10-05 (wave 5) — WAKE-11 stale poller (`--until stale`, `--stale-after-ms`), frozen session wakes as additive `stale` on exit 2 ; `83f09f0`..`0752953`, `10-05-SUMMARY.md`
 
 ## In progress
-- [ ] 10-06 (wave 6, dep 10-04 + 10-05) — awaiting dispatch
+- [ ] 10-06 (wave 6, dep 10-04 + 10-05) — executor `ses_da52f544fffeua5WBUFO5Is6KW`, busy 13:39
 - [ ] 10-07 (wave 7, dep 10-01)
 - [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
 
