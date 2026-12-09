@@ -592,6 +592,35 @@ def test_corroborate_helper_routes(monkeypatch):
     assert fake.get_paths == [], "an invalid id must issue no request"
 
 
+class _WR02MalformedListClient:
+    """Stub whose pending-list routes answer 2xx with a dict body that has
+    NO "data" key (WR-02 seam): a malformed envelope that must read as
+    unreadable, never as a confirmed-empty list."""
+
+    def __init__(self):
+        self.get_paths = []
+
+    def get(self, path, **kw):
+        self.get_paths.append(path)
+        return _PGResp(payload={"message": "unexpected envelope"})
+
+
+def test_wr02_dict_body_without_data_is_unconfirmed_never_empty(monkeypatch):
+    """WR-02 regression (phase-10 review / T-10-49): ``payload.get("data", [])``
+    defaulted a missing "data" key to ``[]``, so a 2xx dict body WITHOUT the
+    key read as a confirmed-empty list ("empty") and could suppress a wake.
+    The malformed shape must fail closed: "unconfirmed" on every route,
+    never "empty"."""
+    client = _WR02MalformedListClient()
+    assert watcher._pending_list_carries_request(
+        client, "/permission/request", "per_1") == "unconfirmed"
+    assert watcher._pending_list_carries_request(
+        client, "/session/ses_a/permission", "per_1") == "unconfirmed"
+    # through the aggregator: any unreadable route -> unconfirmed, never empty
+    assert watcher._corroborate_permission_pending(
+        client, "ses_a", "per_1") == "unconfirmed"
+
+
 def test_corroboration_global_route_present_escalates(
         monkeypatch, capsys, watches_dir, permission_policy):
     """A request present ONLY on the global /permission/request route (the
