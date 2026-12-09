@@ -25,7 +25,14 @@ WAKE-10) the watch covers the session's parentID descendant closure — one
 ``GET /session`` scan at arm time, re-resolved in place on ``session.created``
 — so a sub-agent's event wakes the ROOT watch once; every wake then carries an
 additive ``tree`` coverage object (root/resolved/coverage/fired_session_id)
-appended after the contractual keys.
+appended after the contractual keys. A re-armed watch is persistent
+(WAKE-07/WAKE-09): it replays the durable session-log window from its
+persisted cursor — ``GET /experimental/session/<id>/log``, content-type
+guarded against the text/html SPA trap, bounded and GET-only — recovers the
+events it missed while it was down through the SAME dispatch rules as the
+live stream, and every wake states the catch-up path in the additive
+``catchup``/``catchup_reason`` tail (log-replay or the mandatory
+state-check — never silent; A2: the state check stays authoritative).
 
 Exit codes: 0 = matched an ``until`` state, 2 = timeout or ``cancelled``
 (additive status on the same exit code, D-08: a displaced/replaced waiter),
@@ -120,6 +127,25 @@ MAX_CONSECUTIVE_ERRORS = 15
 # (Pitfall 5): a quiet window polls for staleness without counting as a stream
 # error, and a stale tick never resets the SSE error counter.
 STALE_POLL_INTERVAL_S = 60.0
+
+# WAKE-09 (10-07 / D-12+A2): bounded, GET-only replay of the durable session
+# log (GET /experimental/session/<id>/log?after=&follow=false — the
+# live-verified contract; the historical 400 came from a different route).
+# The replay is the fidelity half of catch-up; the arm-time state check stays
+# the authoritative half (A2: stored entries were never observed in live
+# probes), so no success criterion here requires stored-entry replay.
+REPLAY_READ_TIMEOUT_S = 8.0
+# Monotonic budget for the WHOLE replay read, checked at the top of every
+# line — a silent stream cannot block the arm (T-10-38).
+REPLAY_DEADLINE_S = 5.0
+# Hard cap on accepted replay events per arm (T-10-38).
+REPLAY_MAX_EVENTS = 200
+# The ONLY values the payload's catchup/catchup_reason keys may carry —
+# plugin-authored constants, clamped in _build_payload via _catchup_tail;
+# server text never reaches them (T-10-40).
+_CATCHUP_MODES = {"log-replay", "state-check", "none"}
+_CATCHUP_REASONS = {"no-cursor", "replayed", "empty-log", "non-sse",
+                    "replay-error", "capped"}
 
 
 def _now_ms():
@@ -1261,13 +1287,164 @@ def _iter_sse(client, types, deadline=None, on_tick=None):
                 yield ev
 
 
+def _log_route_params(last_seq):
+    """The live-verified parameter shape for the durable-log route (D-12).
+
+    ``after`` is a decimal STRING of the cursor's last_seq, ``follow`` is
+    always the literal "false" (a one-shot bounded read, never a live
+    tail). Never a bare int, never follow true.
+    """
+    return {"after": str(int(last_seq or 0)), "follow": "false"}
+
+
+def _validate_replayed_event(ev, cursor, high_water, session_id):
+    """The replayed event if it may be delivered, else None (T-10-36).
+
+    Requires a dict with a non-empty string ``type``, the watched session id
+    (format-checked), and a ``durable.seq`` strictly greater than BOTH the
+    persisted cursor and the replay high-water mark — an event at or below
+    the cursor is never replayed, so a hostile or stale body cannot re-fire
+    a delivered event. Without a seq, falls back to ``created`` strictly
+    greater than the cursor's ``last_created``. Never mutates the event.
+    """
+    if not isinstance(ev, dict):
+        return None
+    etype = ev.get("type")
+    if not isinstance(etype, str) or not etype:
+        return None
+    sid = _event_session_id(ev)
+    if sid != session_id or _validate_session_id_generic(sid) is not None:
+        return None
+    seq = _event_seq(ev)
+    if seq is not None:
+        if seq <= int(cursor.get("last_seq", 0) or 0):
+            return None
+        if seq <= int(high_water or 0):
+            return None
+        return ev
+    if _event_created(ev) > int(cursor.get("last_created", 0) or 0):
+        return ev
+    return None
+
+
+def replay_catchup(client, session_id, cursor):
+    """Bounded, GET-only replay of the durable session log from a cursor.
+
+    Live-verified D-12 contract: ``GET /experimental/session/<id>/log`` with
+    ``after`` (decimal string) and ``follow=false``; the first event is the
+    ``log.synced`` head marker (never an event itself); 200 arrives as
+    ``text/event-stream``. A ``200 text/html`` answer (the SPA shell) is
+    NEVER parsed: the status check and the content-type guard run BEFORE any
+    line is read, and a non-SSE body degrades to the mandatory state check
+    (reason ``non-sse``) — the trap is never treated as a working route.
+
+    Returns ``{"mode", "reason", "events", "head_seq", "entries"}``:
+    ``mode`` is log-replay when at least one event was accepted, else
+    state-check; ``reason`` is one of _CATCHUP_REASONS (replayed, empty-log,
+    non-sse, replay-error, capped); ``events`` are the accepted events in
+    stream order; ``head_seq`` is the marker's seq or None. Bounded by
+    REPLAY_DEADLINE_S (checked per line, BEFORE the blank/comment skip) and
+    REPLAY_MAX_EVENTS; the ``with`` block closes the response before the
+    caller opens the live /event stream (T-10-38). Any exception — connect,
+    HTTP status, malformed JSON, mid-iteration failure — degrades to
+    state-check/replay-error with NO events: a partial or hostile read never
+    fabricates a wake, and the arm-time state check stays authoritative
+    (A2). The request is GET-only, always (prohibition: never a non-GET to
+    the log route).
+    """
+    import httpx
+
+    out = {"mode": "state-check", "reason": "replay-error", "events": [],
+           "head_seq": None, "entries": 0}
+    # T-10-39: validate BEFORE the URL is built — an invalid id issues no
+    # request at all and degrades to the state check.
+    if _validate_session_id_generic(session_id) is not None:
+        return out
+    cursor = cursor if isinstance(cursor, dict) else {}
+    accepted = []
+    high_water = 0
+    try:
+        with client.stream("GET", f"/experimental/session/{session_id}/log",
+                           params=_log_route_params(cursor.get("last_seq")),
+                           timeout=httpx.Timeout(connect=5.0,
+                                                 read=REPLAY_READ_TIMEOUT_S,
+                                                 write=None, pool=5.0)) as resp:
+            # T-10-35: status first, then the content-type guard — a non-SSE
+            # body (the 200 text/html SPA trap) is never parsed.
+            resp.raise_for_status()
+            ctype = resp.headers.get("content-type", "")
+            if "text/event-stream" not in ctype:
+                return {"mode": "state-check", "reason": "non-sse",
+                        "events": [], "head_seq": None, "entries": 0}
+            deadline = time.monotonic() + REPLAY_DEADLINE_S
+            for line in resp.iter_lines():
+                # Checked BEFORE the blank/comment skip so a silent stream
+                # cannot block the arm (T-10-38).
+                if time.monotonic() >= deadline:
+                    break
+                if not line or line.startswith(":"):
+                    continue
+                if not line.startswith("data: "):
+                    continue
+                try:
+                    ev = json.loads(line[6:])
+                except Exception:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                if ev.get("type") == "log.synced":
+                    # Head marker: record its seq, never an event (D-12).
+                    try:
+                        out["head_seq"] = int(ev.get("seq"))
+                    except Exception:
+                        pass
+                    continue
+                kept = _validate_replayed_event(ev, cursor, high_water,
+                                                session_id)
+                if kept is None:
+                    continue
+                seq = _event_seq(kept)
+                if seq is not None and seq > high_water:
+                    high_water = seq
+                accepted.append(kept)
+                if len(accepted) >= REPLAY_MAX_EVENTS:
+                    break  # cap reached; stop cleanly (T-10-38)
+    except Exception:
+        # Any failure degrades to the state check with NO events — a partial
+        # or hostile read never fabricates a wake; the mandatory state check
+        # still runs downstream (never a silent skip, D-12).
+        out["head_seq"] = None
+        return out
+    out["events"] = accepted
+    out["entries"] = len(accepted)
+    if not accepted:
+        out["mode"] = "state-check"
+        out["reason"] = "empty-log"
+    elif len(accepted) >= REPLAY_MAX_EVENTS:
+        out["mode"] = "log-replay"
+        out["reason"] = "capped"
+    else:
+        out["mode"] = "log-replay"
+        out["reason"] = "replayed"
+    return out
+
+
 def _arc_result(result, arc):
     """Attach the additive loop-mode keys to a run() result (D-04).
 
     Loop-mode results carry loop_through_blocked/last_status/blocked_reached
     AFTER the contractual key set; non-loop results are returned untouched so
     the 09-02 payload stays byte-identical.
+
+    WAKE-09 (10-07): the catchup/catchup_reason pair also rides through here
+    when the arc recorded one (the catch-up arm ran), so every arc-aware exit
+    carries the stated catch-up path into _build_payload's additive tail. A
+    pre-arm error exit never reaches here and renders the cold-start default.
     """
+    if "catchup" in arc:
+        result["catchup"] = arc["catchup"]
+    if "catchup_reason" in arc:
+        result["catchup_reason"] = arc["catchup_reason"]
     if not arc.get("loop_through_blocked"):
         return result
     result["loop_through_blocked"] = True
@@ -1498,6 +1675,156 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
             return 3, _mk_result("error", None, f"session {session_id} not reachable: {e}")
         if initial is None:
             return 3, _mk_result("error", None, f"session {session_id} not found")
+        # WAKE-09 (10-07 / D-12+A2): catch-up arm. A re-armed watch replays
+        # the durable session-log window from its persisted cursor BEFORE
+        # anything else, so the events it missed while it was down are
+        # recovered exactly once (T-10-37: the replay batch is consumed to
+        # completion below and advances the cursor exactly as an in-stream
+        # event does; the identical copy arriving later on the live stream
+        # is dropped by _cursor_covers). The arm-time state check stays
+        # MANDATORY — A2: the store was never observed to carry entries in
+        # live probes — and the payload always states which path ran
+        # (catchup/catchup_reason), never a silent skip.
+        replay_batch = []
+        if (int(cursor.get("last_seq", 0) or 0) > 0
+                or int(cursor.get("last_created", 0) or 0) > 0):
+            try:
+                _rc = replay_catchup(client, session_id, cursor)
+            except Exception:
+                # A reader bug can never prevent the mandatory state check.
+                _rc = {"mode": "state-check", "reason": "replay-error",
+                       "events": [], "head_seq": None, "entries": 0}
+            arc["catchup"] = _rc.get("mode")
+            arc["catchup_reason"] = _rc.get("reason")
+            replay_batch = list(_rc.get("events") or [])
+        else:
+            # Cold start: no cursor, zero requests to the log route, no
+            # replay; the wake states the default (none/no-cursor).
+            arc["catchup"] = "none"
+            arc["catchup_reason"] = "no-cursor"
+
+        def _dispatch(ev):
+            """Dispatch ONE event through the watch rules: ``None`` to
+            continue, a ``(code, result)`` tuple to exit.
+
+            Extracted verbatim from the SSE consumer (10-07 Task 1) so the
+            replay batch and the live stream share ONE copy of the rules —
+            membership filter, cursor skip guard, GATE-01 permission engine,
+            DONE/BLOCKED/RESOLUTION dispatch, cursor advance. Behaviour is
+            byte-identical to the pre-10-07 inline block: the stream loop
+            keeps its displacement check, tree-refresh handling and error
+            budget around this call.
+            """
+            etype = str(ev.get("type") or "")
+            ev_sid = _event_session_id(ev)
+            # Membership filter (10-03): the root alone when tree is
+            # off (byte-identical to the pre-10-03 equality check), the
+            # root + resolved descendants when tree is on.
+            if ev_sid not in watched:
+                return None
+            # Cursor skip guard (WAKE-07): an event already covered
+            # by the persisted cursor is skipped, never re-fired.
+            # Events filtered out by membership above are not advanced
+            # or written either. This is also the dedup authority for the
+            # WAKE-09 concurrency edge (T-10-37): an event recovered by
+            # replay advances the cursor here, so the identical copy
+            # arriving later on the live stream is dropped.
+            if _cursor_covers(cursor, ev):
+                return None
+            # GATE-01 (10-06): permission.asked is checked/answered BEFORE
+            # the blocked/terminal dispatch. A pinned-safe request on a
+            # watched session is verified (E-21) and auto-answered `once`
+            # with NO wake; everything else escalates with zero POSTs.
+            # form.created keeps its untouched blocked dispatch (AF-7).
+            if etype == "permission.asked":
+                request = _permission_event_request(ev)
+                outcome = None
+                if request is not None:
+                    outcome = _handle_permission_gate(client, ev_sid, request,
+                                                      perm_state["answered"],
+                                                      perm_state)
+                if outcome == "auto_answered":
+                    # Audit the auto-answer as an additive registry key
+                    # (T-10-33); a state-dir error never changes the path.
+                    _record_auto_answer(watch_id,
+                                        perm_state.get("permission_id"))
+                if outcome in ("auto_answered", "skip"):
+                    # gate handled, no wake — keep listening for the terminal
+                    return None
+                # escalate (or a malformed frame): the triggering gate was
+                # NOT auto-answered; fail closed with zero POSTs and steer to
+                # the answer-permission CLI path (D-11).
+                _advance_cursor(cursor, ev)
+                write_cursor(watch_id, cursor)
+                if tree_state is not None:
+                    tree_state["fired_session_id"] = ev_sid
+                _res = _mk_result(
+                    "blocked", "blocked",
+                    "permission gate pending: auto-answer refused "
+                    "(destructive, unknown class, unreadable or capped state)",
+                    form_confirmed=False)
+                _res["gate"] = "permission"
+                _res["auto_answered"] = False
+                _pid = perm_state.get("permission_id")
+                if _pid is not None:
+                    _res["permission_id"] = _pid
+                return 0, _arc_result(_res, arc)
+            if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
+                _advance_cursor(cursor, ev)
+                write_cursor(watch_id, cursor)
+                if tree_state is not None:
+                    tree_state["fired_session_id"] = ev_sid
+                _res = _mk_result("done", "done", f"event {etype}",
+                                  fired_event=etype,
+                                  outcome=etype.rsplit(".", 1)[-1])
+                _attach_perm_gate(_res, perm_state)
+                return 0, _arc_result(_res, arc)
+            if etype in BLOCKED_EVENTS:
+                if not loop_through_blocked:
+                    if "blocked" in until:
+                        _advance_cursor(cursor, ev)
+                        write_cursor(watch_id, cursor)
+                        if tree_state is not None:
+                            tree_state["fired_session_id"] = ev_sid
+                        return 0, _arc_result(_mk_result("blocked", "blocked", f"event {etype}",
+                                                         fired_event=etype, form_confirmed=True), arc)
+                else:
+                    # Loop mode: blocked is a waypoint, never a wake
+                    # (WAKE-05/D-06). In-stream blocked is confirmed
+                    # by definition (D-08) — keep listening for the
+                    # resolution / done.
+                    arc["blocked_reached"] = True
+                    arc["last_status"] = "blocked"
+                    arc["form_confirmed"] = True
+                    _advance_cursor(cursor, ev)
+                    write_cursor(watch_id, cursor)
+                    return None
+            if etype in RESOLUTION_EVENTS and loop_through_blocked:
+                # Resolution observed (primary path, D-08): the blocked
+                # phase ended, the session is working again — keep
+                # listening for done, never terminal.
+                arc["last_status"] = "working"
+                arc["form_confirmed"] = None
+                _advance_cursor(cursor, ev)
+                write_cursor(watch_id, cursor)
+                return None
+            # Accepted event that does not return: advance + persist
+            # the cursor after the dispatch, preserving arrival order.
+            _advance_cursor(cursor, ev)
+            write_cursor(watch_id, cursor)
+            return None
+
+        # WAKE-09 concurrency edge (T-10-37): consume the replay batch to
+        # completion BEFORE the live /event stream opens. A recovered
+        # terminal event exits HERE, before /event is ever opened; anything
+        # else advances the cursor (the dedup authority) and the watch
+        # continues into the arm-time sweep and the stream.
+        for _ev in replay_batch:
+            _res = _dispatch(_ev)
+            if _res is not None:
+                return _res
+        replay_batch = []  # a reconnect cycle can never re-consume it
+
         # Arm-time tree resolution (WAKE-10): ONE GET /session scan fills the
         # descendant membership before any event is dispatched, so a child
         # event that arrives in the first millisecond is never missed. A
@@ -1671,99 +1998,15 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         # loop moves on. No cursor advance — nothing was
                         # delivered, so a re-arm still sees it.
                         continue
-                    ev_sid = _event_session_id(ev)
-                    # Membership filter (10-03): the root alone when tree is
-                    # off (byte-identical to the pre-10-03 equality check), the
-                    # root + resolved descendants when tree is on.
-                    if ev_sid not in watched:
-                        continue
-                    # Cursor skip guard (WAKE-07): an event already covered
-                    # by the persisted cursor is skipped, never re-fired.
-                    # Events filtered out by membership above are not advanced
-                    # or written either.
-                    if _cursor_covers(cursor, ev):
-                        continue
-                    # GATE-01 (10-06): permission.asked is checked/answered BEFORE
-                    # the blocked/terminal dispatch. A pinned-safe request on a
-                    # watched session is verified (E-21) and auto-answered `once`
-                    # with NO wake; everything else escalates with zero POSTs.
-                    # form.created keeps its untouched blocked dispatch (AF-7).
-                    if etype == "permission.asked":
-                        request = _permission_event_request(ev)
-                        outcome = None
-                        if request is not None:
-                            outcome = _handle_permission_gate(client, ev_sid, request,
-                                                              perm_state["answered"],
-                                                              perm_state)
-                        if outcome == "auto_answered":
-                            # Audit the auto-answer as an additive registry key
-                            # (T-10-33); a state-dir error never changes the path.
-                            _record_auto_answer(watch_id,
-                                                perm_state.get("permission_id"))
-                        if outcome in ("auto_answered", "skip"):
-                            # gate handled, no wake — keep listening for the terminal
-                            continue
-                        # escalate (or a malformed frame): the triggering gate was
-                        # NOT auto-answered; fail closed with zero POSTs and steer to
-                        # the answer-permission CLI path (D-11).
-                        _advance_cursor(cursor, ev)
-                        write_cursor(watch_id, cursor)
-                        if tree_state is not None:
-                            tree_state["fired_session_id"] = ev_sid
-                        _res = _mk_result(
-                            "blocked", "blocked",
-                            "permission gate pending: auto-answer refused "
-                            "(destructive, unknown class, unreadable or capped state)",
-                            form_confirmed=False)
-                        _res["gate"] = "permission"
-                        _res["auto_answered"] = False
-                        _pid = perm_state.get("permission_id")
-                        if _pid is not None:
-                            _res["permission_id"] = _pid
-                        return 0, _arc_result(_res, arc)
-                    if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
-                        _advance_cursor(cursor, ev)
-                        write_cursor(watch_id, cursor)
-                        if tree_state is not None:
-                            tree_state["fired_session_id"] = ev_sid
-                        _res = _mk_result("done", "done", f"event {etype}",
-                                          fired_event=etype,
-                                          outcome=etype.rsplit(".", 1)[-1])
-                        _attach_perm_gate(_res, perm_state)
-                        return 0, _arc_result(_res, arc)
-                    if etype in BLOCKED_EVENTS:
-                        if not loop_through_blocked:
-                            if "blocked" in until:
-                                _advance_cursor(cursor, ev)
-                                write_cursor(watch_id, cursor)
-                                if tree_state is not None:
-                                    tree_state["fired_session_id"] = ev_sid
-                                return 0, _arc_result(_mk_result("blocked", "blocked", f"event {etype}",
-                                                                 fired_event=etype, form_confirmed=True), arc)
-                        else:
-                            # Loop mode: blocked is a waypoint, never a wake
-                            # (WAKE-05/D-06). In-stream blocked is confirmed
-                            # by definition (D-08) — keep listening for the
-                            # resolution / done.
-                            arc["blocked_reached"] = True
-                            arc["last_status"] = "blocked"
-                            arc["form_confirmed"] = True
-                            _advance_cursor(cursor, ev)
-                            write_cursor(watch_id, cursor)
-                            continue
-                    if etype in RESOLUTION_EVENTS and loop_through_blocked:
-                        # Resolution observed in-stream (primary path, D-08):
-                        # the blocked phase ended, the session is working
-                        # again — keep listening for done, never terminal.
-                        arc["last_status"] = "working"
-                        arc["form_confirmed"] = None
-                        _advance_cursor(cursor, ev)
-                        write_cursor(watch_id, cursor)
-                        continue
-                    # Accepted event that does not return: advance + persist
-                    # the cursor after the dispatch, preserving arrival order.
-                    _advance_cursor(cursor, ev)
-                    write_cursor(watch_id, cursor)
+                    # WAKE-09 (10-07): the post-filter dispatch block lives in
+                    # _dispatch — the SAME rules the replay batch runs through
+                    # (membership filter, cursor skip guard, GATE-01 engine,
+                    # DONE/BLOCKED/RESOLUTION branches, cursor advance). The
+                    # stream keeps its own displacement check, tree-refresh
+                    # handling and error budget around this call.
+                    res = _dispatch(ev)
+                    if res is not None:
+                        return res
                     if time.monotonic() >= deadline:
                         break
                 # SSE stream ended/closed without a terminal event.
@@ -1823,7 +2066,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     return 2, _timeout_result(arc)
                 errors += 1
                 if errors > MAX_CONSECUTIVE_ERRORS:
-                    return 3, _mk_result("error", None, "OpenCode event stream unreachable")
+                    # WAKE-09: the catch-up arm already ran — carry its
+                    # stated path onto the error exit (additive tail, D-12).
+                    return 3, _arc_result(_mk_result("error", None,
+                                                     "OpenCode event stream unreachable"), arc)
                 if _stale_eval is not None:
                     # Eval point 3b (10-05): stale check before the SSE-error
                     # fallback session GET. Raised INSIDE `except Exception`, so
@@ -1858,6 +2104,27 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     pass
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
     return 2, _timeout_result(arc)
+
+
+def _catchup_tail(result):
+    """The clamped ``(catchup, catchup_reason)`` pair for the payload tail.
+
+    Both keys ride on EVERY wake (WAKE-09 / D-12: never silent about which
+    catch-up path ran). A value outside the plugin-authored enums renders the
+    conservative state-check/replay-error pair; a result carrying neither key
+    (a pre-arm error exit) renders the cold-start default none/no-cursor.
+    Server text can never reach them (T-10-40): only _CATCHUP_MODES /
+    _CATCHUP_REASONS members do.
+    """
+    mode = result.get("catchup")
+    reason = result.get("catchup_reason")
+    if mode is None and reason is None:
+        return "none", "no-cursor"
+    if mode not in _CATCHUP_MODES:
+        mode = "state-check"
+    if reason not in _CATCHUP_REASONS:
+        reason = "replay-error"
+    return mode, reason
 
 
 def _build_payload(result, session_id, until):
@@ -1966,6 +2233,13 @@ def _build_payload(result, session_id, until):
         pid = result.get("permission_id")
         if pid is not None:
             payload["permission_id"] = pid
+    # --- WAKE-09 (10-07) additive tail: catchup / catchup_reason ---
+    # Appended AFTER every existing key (contractual ten, loop enrichment,
+    # stale, tree, gate tail) and present on EVERY wake (D-12: the wake always
+    # states which catch-up path ran — never a silent skip). Values are
+    # clamped to the plugin-authored enum sets by _catchup_tail, so a future
+    # caller can never inject free text into them (T-10-40).
+    payload["catchup"], payload["catchup_reason"] = _catchup_tail(result)
     return payload
 
 
@@ -2008,7 +2282,14 @@ def main(argv=None):
     # still creates no file, and every state-dir error is swallowed there —
     # persistence never alters this exit code or the line below.
     # Exactly one stdout line: the wake payload the gateway delivers.
-    print(json.dumps(_build_payload(result, args.session_id, until)))
+    # WAKE-09 (10-07): compact separators keep EVERY wake inside the
+    # 09-04/WAKE-06 1000-char concise-mode budget with headroom — the
+    # additive tails (gate, catchup) stack up, and the tree-sweep
+    # escalation path was already at 966 chars before the catchup tail.
+    # Key order, values and single-line JSON semantics are unchanged:
+    # parsers ignore insignificant whitespace.
+    print(json.dumps(_build_payload(result, args.session_id, until),
+                     separators=(",", ":")))
     return code
 
 
