@@ -186,6 +186,13 @@ Between the arm-time check and the SSE subscription the waiter does a best-effor
 - `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
 - CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **twelve**.
 
+The permission CLI publishes a TOTAL exit contract: exit code 0 with exactly one parseable JSON line on success; exit code 3 with exactly one JSON line on ANY error — invalid ids, HTTP rejection, unreachable service, argparse usage errors included (never a usage dump, never exit 2). `always`/`reject` are PO-only decisions; the CLI is never a registered tool.
+
+```sh
+python plugin/tools.py list-permissions [--session-id <session-id>]
+python plugin/tools.py answer-permission --session-id <session-id> --request-id <request-id> --decision once|always|reject [--message <text>]
+```
+
 ### Wake payload contract
 Every wake is **one line of JSON** (WAKE-06/D-04). The ten contractual keys appear in this fixed essentials-first order: `status, matched, session_id, rearm, fired_event, outcome, form_confirmed, until, detail, next_action` — the D-04 snapshot and the `rearm` decision precede the free-text `detail`, so gateway truncation can never eat them. `rearm` is the two-value enum `re-arm-fresh | drop`; `next_action` is plugin-authored (never server text); `detail` is bounded (300 chars, CR/LF stripped). Loop-mode fields (`loop_through_blocked`, `last_status`, `blocked_reached`) appear only AFTER the contractual ten. The Phase-10 additive tail follows them, in this order: `tree`, `stale`, `gate`, `auto_answered`, `permission_id`, `catchup`, `catchup_reason` — `tree` carries `root`, `resolved`, `coverage` (`full` | `degraded`), `fired_session_id`, and `sweep` (`checked`, `forms`, `permissions`, `coverage`, `hit`); `stale` carries `age_ms`, `threshold_ms`, and `source` (`updated` | `created` | `none`); `gate` is `"form" | "permission"`; `auto_answered` is `"once"` or `false`; `permission_id` names the request when a permission gate escalates; `catchup` is `log-replay | state-check | none` and `catchup_reason` explains it. All seven keys are additive — a wake without them is still a valid contract wake. Under the gateway's default `concise` verbosity only one line plus a failure tail is guaranteed — set `HERMES_BACKGROUND_NOTIFICATIONS=result` (or `all`) when the full payload is wanted.
 

@@ -36,3 +36,4 @@
 - **Experimental stability caveat:** `/api/experimental/*` is not a stability contract. Every use of the event-log route degrades to the state-check catch-up path and says so via the additive `catchup` field.
 - **Route-verification rule:** no criterion on a route never called — every row above was probed live on 2026-12-08 against OpenCode v2.4.5.
 - This ledger is the plugin's living route contract, not a phase capability matrix — it is never moved back under a phase directory.
+- **Permission CLI entry contract (10-11):** both permission subcommands are reachable from `tools.py` at the real `__main__` dispatch — exit 0 + exactly one parseable JSON line on success, exit code 3 + one JSON line on any error (invalid ids, HTTP rejection, unreachable service, usage errors included). Proven by subprocess tests (`tests/test_permission_cli.py`) against a stubbed HTTP seam on an ephemeral port — never by source-text assertions (the WR-05 defect).
