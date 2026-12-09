@@ -1572,3 +1572,227 @@ def test_until_stale_rejected_in_herdr_mode(monkeypatch):
     assert out["detail"] == \
         "until 'stale' is only supported in watch_mode='opencode'"
     assert calls == []
+
+
+# --- WAKE-11 precision + interaction edges (10-05 Task 3) ----------------
+# Injected-clock precision edges: wall-clock epoch age, created fallback,
+# fresh-default, future clamp, heartbeat immunity, displacement precedence,
+# failed-read no-fabrication, additive payload order, root-only tree staleness.
+# All use fake_stale_clock (no sleeps > 0.05s) and watches_dir (no real state).
+
+
+def test_stale_missing_updated_uses_created(monkeypatch, capsys, watches_dir,
+                                            fake_stale_clock):
+    """Missing time.updated falls back to time.created: a created-only session
+    frozen past the threshold wakes stale with source 'created'."""
+    now = fake_stale_clock["now"]
+    sess = {"id": "ses_a", "time": {"created": now - 1800001}}
+    assert watcher.stale_age_ms(sess, now) == 1800001
+    _mock_watcher(monkeypatch, session=sess, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "stale"
+    assert payload["stale"]["source"] == "created"
+    assert payload["stale"]["age_ms"] == 1800001
+
+
+def test_stale_missing_timestamps_never_wakes(monkeypatch, capsys, watches_dir,
+                                              fake_stale_clock):
+    """Both timestamps absent is the FRESH default: never a fabricated frozen
+    wake — the arm exits 2 as timeout, with no stale object."""
+    fake_stale_clock["now"]
+    _mock_watcher(monkeypatch, session={"id": "ses_a", "time": {}}, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1000", "--timeout-ms", "50"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "timeout"  # never "stale"
+    assert "stale" not in payload
+
+
+def test_stale_future_timestamp_is_fresh(monkeypatch, capsys, watches_dir,
+                                         fake_stale_clock):
+    """A server timestamp ahead of a lagging local clock clamps to age 0:
+    never an immediate stale; the arm exits 2 as timeout."""
+    now = fake_stale_clock["now"]
+    assert watcher.stale_age_ms({"time": {"updated": now + 5000}}, now) == 0
+    _mock_watcher(monkeypatch,
+                  session={"id": "ses_a", "time": {"updated": now + 5000}},
+                  frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "timeout"  # never "stale"
+    assert "stale" not in payload
+
+
+def test_stale_heartbeats_do_not_mask_freeze(monkeypatch, capsys, watches_dir,
+                                             fake_stale_clock):
+    """A frozen session whose stream emits only heartbeat lines still wakes
+    stale: heartbeats tick the poller but never reset last_updated or mask the
+    age (Research Pattern 4 — heartbeats prove server liveness, not session)."""
+    now = fake_stale_clock["now"]
+    sess = {"id": "ses_a", "time": {"updated": now - 1800001}}
+    _mock_watcher(monkeypatch, session=sess, raw_lines=[": heartbeat"] * 5)
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "stale"
+    # the heartbeat lines did not change the computed age
+    assert payload["stale"]["age_ms"] == 1800001
+    assert payload["stale"]["source"] == "updated"
+
+
+def test_stale_heartbeats_on_fresh_session_do_not_wake(monkeypatch, capsys,
+                                                       watches_dir,
+                                                       fake_stale_clock):
+    """Heartbeat-only lines on a FRESH session never wake stale: the arm exits
+    2 as timeout (heartbeats are server liveness, not session liveness)."""
+    now = fake_stale_clock["now"]
+    _mock_watcher(monkeypatch,
+                  session={"id": "ses_a", "time": {"updated": now - 1000}},
+                  raw_lines=[": heartbeat"] * 5)
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "timeout"  # never "stale"
+    assert "stale" not in payload
+
+
+def test_stale_cancelled_watch_never_stale_wakes(monkeypatch, capsys, watches_dir,
+                                                 fake_stale_clock):
+    """Displacement precedence: a registry takeover (generation+1, a live
+    different pid) observed before the stale tick exits 2 as `cancelled`, never
+    `stale` — _stale_eval checks _displaced FIRST (10-02 ordering)."""
+    now = fake_stale_clock["now"]
+    sess = {"id": "ses_a", "time": {"updated": now - 1800001}}  # frozen
+    fake = _mock_watcher(monkeypatch, session=sess, frames=[])
+    # Arm B takes over the registry on the arm-time session GET: generation 2,
+    # a different pid. The frozen session would wake stale, but displacement wins.
+    real_get = fake.get
+    taken = {"n": 0}
+
+    def _get_with_takeover(path, **kw):
+        if path == "/session/ses_a" and taken["n"] == 0:
+            taken["n"] += 1
+            watcher.write_registry_entry(
+                "watch-a", {"pid": 999999, "session_id": "ses_a"})
+        return real_get(path, **kw)
+
+    fake.get = _get_with_takeover
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "stale", "--stale-after-ms", "1800000",
+                         "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "cancelled"  # never "stale"
+    assert payload["rearm"] == "drop"
+    assert "stale" not in payload
+
+
+def test_stale_failed_session_read_never_fabricates_wake(monkeypatch, capsys,
+                                                         watches_dir,
+                                                         fake_stale_clock):
+    """A liveness read that raises is NEVER read as frozen: no stale wake, and
+    the run exits through its timeout path (not a fabricated stale). The stale
+    poller swallows its own exceptions, so it never advances the SSE error
+    budget either (the deadline, not the error limit, ends the run)."""
+    now = fake_stale_clock["now"]
+    fresh = {"id": "ses_a", "time": {"updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=fresh, frames=[])
+    # The arm-time session GET succeeds (fresh); every LATER GET (stale poll +
+    # fallback) raises. The stale poller swallows it -> not stale -> timeout.
+    real_get = fake.get
+    reads = {"n": 0}
+
+    def _get_flaky(path, **kw):
+        if path == "/session/ses_a":
+            reads["n"] += 1
+            if reads["n"] > 1:
+                raise RuntimeError("session read failed")
+        return real_get(path, **kw)
+
+    fake.get = _get_flaky
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "60"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "timeout"  # never a fabricated "stale"
+    assert "stale" not in payload
+
+
+def test_stale_payload_additive_after_ten_keys(monkeypatch, capsys, watches_dir,
+                                               fake_stale_clock):
+    """The stale wake keeps the ten contractual keys in order; `stale` sits
+    after index 9 (never inside the ten), detail is the frozen-session line,
+    one line of valid JSON; _subscription_types() is unchanged at 5."""
+    now = fake_stale_clock["now"]
+    sess = {"id": "ses_a", "time": {"updated": now - 1800001}}
+    _mock_watcher(monkeypatch, session=sess, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    line = lines[0]
+    assert "\n" not in line
+    payload = json.loads(line)
+    contract = ["status", "matched", "session_id", "rearm", "fired_event",
+                "outcome", "form_confirmed", "until", "detail", "next_action"]
+    assert list(payload)[:10] == contract
+    assert "stale" in payload
+    assert list(payload).index("stale") > 9
+    assert payload["detail"] == "no update for 30 min (frozen?)"
+    assert payload["status"] == "stale"
+    # stale adds NO SSE subscription: the 5-member baseline is unchanged.
+    types = watcher._subscription_types()
+    assert len(types) == 5 and "stale" not in types
+
+
+def test_stale_root_only_for_tree_watch(monkeypatch, capsys, watches_dir,
+                                        fake_stale_clock):
+    """Tree staleness is ROOT-only (Research Pattern 4 / D-07): a descendant
+    frozen far past the threshold does NOT wake a watch whose root is fresh."""
+    now = fake_stale_clock["now"]
+    root = {"id": "ses_a", "time": {"updated": now - 1000}}  # fresh root
+    sessions = [
+        {"id": "ses_a", "parentID": None, "time": {"updated": now - 1000}},
+        {"id": "ses_child", "parentID": "ses_a",
+         "time": {"updated": now - 1800001}},  # very old descendant
+    ]
+    _mock_watcher(monkeypatch, session=root, sessions=sessions, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--tree", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "timeout"  # root fresh -> never stale
+    assert "stale" not in payload
