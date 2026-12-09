@@ -330,6 +330,25 @@ def _record_exit(watch_id, generation, status, code):
         pass
 
 
+# Flagged-edge pins (10-02 must_haves — the four allocated fallback edges,
+# authored `verification: flagged-unverified`; each is exercised by a
+# regression test and pinned here together with the two rules they rely on:
+# the displacement check precedes dispatch, and the exit record is
+# generation-guarded):
+# - WAKE-07/takeover-adjacency: two arms of ONE watch_id REPLACE the entry
+#   (generation+1, the second arm's pid); arms with different watch_ids stay
+#   two independent entries — no cursor or generation copy across watch_ids.
+# - WAKE-08/cancel-during-stream: the displacement check at the TOP of every
+#   SSE event iteration runs BEFORE the session filter and type dispatch, so
+#   a done frame arriving after a cancel/takeover never produces a done wake;
+#   the exit is the additive `cancelled` status (D-08).
+# - WAKE-08/cancel-dead-pid: pid_alive gates every signal — a dead pid is
+#   still marked `cancelled` but never signalled (no os.kill with a signal).
+# - WAKE-08/concurrent-cancels: cancel_watch is idempotent — a second cancel
+#   reports already_cancelled and sends no second signal; the atomic tmp +
+#   os.replace write keeps registry.json parseable under interleaving.
+
+
 def read_cursor(watch_id):
     """Cold start on any failure — never interpreted as "all delivered".
 
