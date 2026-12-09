@@ -124,20 +124,24 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
     return fake
 
 
-def _done_frame(session_id, etype="session.execution.succeeded"):
-    """Live-verified v2.4.5 envelope for a done event (data.sessionID)."""
-    return {"id": "evt_1", "created": 1796666807000, "type": etype,
+def _done_frame(session_id, etype="session.execution.succeeded", created=1796666807000):
+    """Live-verified v2.4.5 envelope for a done event (data.sessionID).
+
+    ``created`` is overridable so multi-event arcs keep strictly increasing
+    created values — the real-stream invariant the cursor's created-fallback
+    relies on (equal/earlier created values would be covered and skipped)."""
+    return {"id": "evt_1", "created": created, "type": etype,
             "data": {"sessionID": session_id}}
 
 
-def _form_created_frame(session_id):
+def _form_created_frame(session_id, created=1796666807000):
     """Live-verified v2.4.5 form.created: id nested at data.form.sessionID,
-    no top-level data.sessionID."""
-    return {"id": "evt_2", "created": 1796666807000, "type": "form.created",
+    no top-level data.sessionID. ``created`` overridable for arc monotonicity."""
+    return {"id": "evt_2", "created": created, "type": "form.created",
             "data": {"form": {"id": "form_1", "sessionID": session_id}}}
 
 
-def test_tracer_watch_to_wake_one_line(monkeypatch, capsys):
+def test_tracer_watch_to_wake_one_line(monkeypatch, capsys, watches_dir):
     """Tracer (WAKE-01/WAKE-02): arm → gateway command → watcher → one line.
 
     watch_session spawns nothing (pid None, Popen raises if called); the
@@ -292,7 +296,7 @@ def test_live_repeated_param_filter_delivers_inert_type():
         f"session.created for {target_sid} never delivered; got {delivered!r}"
 
 
-def test_wire_format_repeated_params(monkeypatch):
+def test_wire_format_repeated_params(monkeypatch, watches_dir):
     """09-01-02: the SSE filter goes on the wire as repeated ("types", t)
     params — never a dict, a joined string, or a comma-containing value
     (comma-joined is HTTP 400 on v2.4.5; 09-RESEARCH.md Live-Enum #3–#4)."""
@@ -309,7 +313,7 @@ def test_wire_format_repeated_params(monkeypatch):
         assert "," not in item[1]
 
 
-def test_blocked_form_event_nested_session_id(monkeypatch, capsys):
+def test_blocked_form_event_nested_session_id(monkeypatch, capsys, watches_dir):
     """form.created nests the session id at data.form.sessionID (no top-level
     data.sessionID); the watcher must still match it and wake blocked with
     re-arm-fresh (09-RESEARCH.md Live-Enum #6)."""
@@ -347,7 +351,7 @@ def test_watch_session_returns_no_pid_in_opencode_mode(monkeypatch):
     assert isinstance(out["handle"], str) and out["handle"]
 
 
-def test_arm_already_done_exits_0(monkeypatch, capsys):
+def test_arm_already_done_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-done session wakes immediately
     (exit 0, one line, detail 'already in target state') WITHOUT opening the
     SSE stream — the transition happened before the watch was armed (issue #5).
@@ -374,7 +378,7 @@ def test_arm_already_done_exits_0(monkeypatch, capsys):
     assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
 
 
-def test_arm_already_blocked_exits_0(monkeypatch, capsys):
+def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
     form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-
     fresh) WITHOUT opening the SSE stream.
@@ -399,7 +403,7 @@ def test_arm_already_blocked_exits_0(monkeypatch, capsys):
     assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
 
 
-def test_form_check_error_unconfirmed(monkeypatch, capsys):
+def test_form_check_error_unconfirmed(monkeypatch, capsys, watches_dir):
     """09-02-02 (WAKE-03, D-07/T-9-04): a form check that fails on every
     attempt never reads as "not blocked". The watcher exits 0 with status
     blocked, form_confirmed exactly False, re-arm-fresh, a verify-first
@@ -424,7 +428,7 @@ def test_form_check_error_unconfirmed(monkeypatch, capsys):
         f"expected exactly {watcher._FORM_CHECK_ATTEMPTS} form attempts, got {fake.form_attempts}"
 
 
-def test_quiet_stream_deadline(monkeypatch, capsys):
+def test_quiet_stream_deadline(monkeypatch, capsys, watches_dir):
     """09-02-03 (WAKE-02, Pitfall 2 / T-9-06): a quiet (heartbeat-only) or
     silent stream exits 2 at the budget, never 3 early. The read timeout sits
     above the verified 15 s heartbeat tick, and the deadline is enforced both
@@ -469,7 +473,7 @@ def test_quiet_stream_deadline(monkeypatch, capsys):
                                deadline=past_deadline))
 
 
-def test_exit_payload_matrix(monkeypatch, capsys):
+def test_exit_payload_matrix(monkeypatch, capsys, watches_dir):
     """09-02-03 (WAKE-02): every exit code (0 done, 0 blocked, 2 timeout,
     3 error) prints exactly one line of valid JSON carrying the six
     contractual keys (status, matched, session_id, until, rearm, next_action)
@@ -492,30 +496,34 @@ def test_exit_payload_matrix(monkeypatch, capsys):
 
     # (1) exit 0 matched done — in-stream done event.
     _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-m1",
+                         "--timeout-ms", "2000"]) == 0
     assert _one_line_payload()["status"] == "done"
 
     # (2) exit 0 matched blocked — in-stream form.created (data.form.sessionID).
     _mock_watcher(monkeypatch, frames=[_form_created_frame("ses_a")])
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-m2",
+                         "--timeout-ms", "2000"]) == 0
     assert _one_line_payload()["status"] == "blocked"
 
     # (3) exit 2 timeout — heartbeat-only quiet stream, 300 ms budget.
     _mock_watcher(monkeypatch, raw_lines=[": heartbeat", ": heartbeat"])
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "300"]) == 2
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-m3",
+                         "--timeout-ms", "300"]) == 2
     assert _one_line_payload()["status"] == "timeout"
 
     # (4) exit 3 error — the session GET raises at arm time (unreachable).
     _mock_watcher(monkeypatch,
                   session_exc=httpx.ReadTimeout("session unreachable"))
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 3
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-m4",
+                         "--timeout-ms", "2000"]) == 3
     assert _one_line_payload()["status"] == "error"
 
 
 # --- WAKE-05 loop mode: bounded one-arc-per-watch ---------------------------------
 
 
-def test_loop_one_wake_arc(monkeypatch, capsys):
+def test_loop_one_wake_arc(monkeypatch, capsys, watches_dir):
     """WAKE-05/D-06: one form.created→form.replied→succeeded arc = ONE done
     wake: exit 0, exactly one stdout line, status done, fired_event the
     succeeded event, rearm drop, and the additive arc keys (blocked_reached
@@ -523,12 +531,12 @@ def test_loop_one_wake_arc(monkeypatch, capsys):
     subscribes the three resolution types (repeated params, all in the frozen
     fixture enum); form_confirmed resets to None on resolution."""
     frames = [
-        {"id": "evt_0", "created": 1796666807000, "type": "message.part.updated",
+        {"id": "evt_0", "created": 1796666806900, "type": "message.part.updated",
          "data": {"sessionID": "ses_a"}},
         _form_created_frame("ses_a"),
         {"id": "evt_3", "created": 1796666807100, "type": "form.replied",
          "data": {"sessionID": "ses_a", "formID": "form_1"}},
-        _done_frame("ses_a"),
+        _done_frame("ses_a", created=1796666807200),
     ]
     fake = _mock_watcher(monkeypatch, frames=frames)
     fixture = set(_fixture()["types"])
@@ -595,7 +603,7 @@ def test_watch_session_loop_flag_reaches_argv(monkeypatch):
         "loop_through_blocked is only supported in watch_mode='opencode'"
 
 
-def test_loop_midarc_timeout_drop(monkeypatch, capsys):
+def test_loop_midarc_timeout_drop(monkeypatch, capsys, watches_dir):
     """09-05-02 (WAKE-05/D-05/D-06): a blocked-then-quiet arc ends at the
     SINGLE global budget with exit 2 (never 3), exactly one stdout line,
     truthful arc state (blocked_reached true, last_status blocked,
@@ -626,7 +634,7 @@ def test_loop_midarc_timeout_drop(monkeypatch, capsys):
     assert payload["next_action"] == watcher._NEXT_ACTION_MIDARC_TIMEOUT
 
 
-def test_loop_arm_blocked_resolution_fallback(monkeypatch, capsys):
+def test_loop_arm_blocked_resolution_fallback(monkeypatch, capsys, watches_dir):
     """09-05-02 (WAKE-05/D-08): arming on an already-blocked session ENTERS
     the arc instead of waking — the API form-poll fallback waits until the
     form list is confirmed empty (non-empty for the arm-time check AND the
@@ -661,7 +669,7 @@ def test_loop_arm_blocked_resolution_fallback(monkeypatch, capsys):
         f"expected >=3 form GETs (arm check + >=2 polls), got {fake.form_attempts}"
 
 
-def test_loop_default_off_unchanged(monkeypatch, capsys):
+def test_loop_default_off_unchanged(monkeypatch, capsys, watches_dir):
     """09-05-03 (WAKE-05/D-02/D-04): the default-OFF contract — without the
     flag a form.created frame wakes immediately (blocked, re-arm-fresh,
     form_confirmed true) with the EXACT 09-02 payload: no blocked_reached /
@@ -701,7 +709,7 @@ def test_loop_default_off_unchanged(monkeypatch, capsys):
 # --- 09-04 WAKE-04/WAKE-06: re-arm guidance + payload contract --------------
 
 
-def test_rearm_guidance(monkeypatch, capsys):
+def test_rearm_guidance(monkeypatch, capsys, watches_dir):
     """09-04-01 (WAKE-04): the armed return tells the caller how to read its
     wake — default arm carries rearm 're-arm-fresh', loop mode 'drop' — and
     the done wake of that armed watch answers drop + do-not-re-arm, so the
@@ -753,7 +761,7 @@ def test_rearm_guidance(monkeypatch, capsys):
         f"done wake must forbid re-arm, got {payload['next_action']!r}"
 
 
-def test_payload_contract(monkeypatch, capsys):
+def test_payload_contract(monkeypatch, capsys, watches_dir):
     """09-06-01 (WAKE-06/D-04): every exit prints exactly one line of JSON
     whose key order is exactly the ten contractual keys — essentials first,
     ahead of the free-text detail/next_action; loop-mode enrichment appears
@@ -776,7 +784,8 @@ def test_payload_contract(monkeypatch, capsys):
 
     # (a) done event: exact ten-key order, drop, plugin-authored constant.
     _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 0
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-p1",
+                         "--timeout-ms", "2000"]) == 0
     payload = _one_line()
     assert list(payload.keys()) == contract, \
         f"key order drift: {list(payload.keys())} != {contract}"
@@ -790,9 +799,10 @@ def test_payload_contract(monkeypatch, capsys):
     frames = [_form_created_frame("ses_a"),
               {"id": "evt_3", "created": 1796666807100, "type": "form.replied",
                "data": {"sessionID": "ses_a", "formID": "form_1"}},
-              _done_frame("ses_a")]
+              _done_frame("ses_a", created=1796666807200)]
     _mock_watcher(monkeypatch, frames=frames)
-    assert watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-p2",
+                         "--until", "done,blocked",
                          "--timeout-ms", "5000", "--loop-through-blocked"]) == 0
     payload = _one_line()
     keys = list(payload.keys())
@@ -804,7 +814,8 @@ def test_payload_contract(monkeypatch, capsys):
     # (c) error path (session GET raises at arm time): same ten keys, drop.
     _mock_watcher(monkeypatch,
                   session_exc=httpx.ReadTimeout("session unreachable"))
-    assert watcher.main(["--session-id", "ses_a", "--timeout-ms", "2000"]) == 3
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-p3",
+                         "--timeout-ms", "2000"]) == 3
     payload = _one_line()
     assert list(payload.keys()) == contract, \
         f"key order drift: {list(payload.keys())} != {contract}"
@@ -1024,3 +1035,72 @@ def test_watch_id_rejected_in_herdr_mode(monkeypatch):
     assert out["detail"] == "watch_id is supported in watch_mode 'opencode' only"
     assert "command" not in out
     assert "pid" not in out
+
+
+def test_cursor_falls_back_to_created_when_seq_absent(monkeypatch, watches_dir):
+    """10-01 (T-10-03): an event with no durable key yields _event_seq None
+    and falls back to the created comparison. With last_created 1000 an arm
+    skips created 1000 and delivers created 1001; the two comparison rules
+    never mix within one cursor."""
+    watcher.write_cursor("watch-a", {"session_id": "ses_a", "types": ["done"],
+                                     "last_seq": 0, "last_created": 1000})
+    frames = [
+        {"id": "e1", "type": "message.updated", "created": 1000,
+         "data": {"sessionID": "ses_a"}},
+        {"id": "e2", "type": "session.execution.succeeded", "created": 1001,
+         "data": {"sessionID": "ses_a"}},
+    ]
+    _mock_watcher(monkeypatch, frames=frames)
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "2000"]) == 0
+    cur = watcher.read_cursor("watch-a")
+    assert cur["last_created"] == 1001
+    # No seq was ever seen: last_seq stays 0 — created and seq never mix.
+    assert cur["last_seq"] == 0
+
+
+def test_cursor_equal_seq_skipped_in_arrival_order(monkeypatch, watches_dir):
+    """10-01 (T-10-03): _cursor_covers is True at seq equal to last_seq (42)
+    and False one above it (43); the SSE consumer never sorts or reorders,
+    so arrival order == resume order."""
+    cur = {"last_seq": 42, "last_created": 0}
+    assert watcher._cursor_covers(cur, {"durable": {"seq": 42}}) is True
+    assert watcher._cursor_covers(cur, {"durable": {"seq": 43}}) is False
+
+    watcher.write_cursor("watch-a", {"session_id": "ses_a", "types": ["done"],
+                                     "last_seq": 42, "last_created": 0})
+    frames = [
+        {"id": "e1", "type": "message.updated", "created": 5000,
+         "durable": {"seq": 42}, "data": {"sessionID": "ses_a"}},
+        {"id": "e2", "type": "session.execution.succeeded", "created": 5001,
+         "durable": {"seq": 43}, "data": {"sessionID": "ses_a"}},
+    ]
+    _mock_watcher(monkeypatch, frames=frames)
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "2000"]) == 0
+    cur2 = watcher.read_cursor("watch-a")
+    assert cur2["last_seq"] == 43
+
+
+def test_registry_status_updated_on_exit_without_generation_bump(
+        monkeypatch, capsys, watches_dir):
+    """10-01 (T-10-03): after a timeout exit the registry entry records
+    status "timeout", exit_code 2 and an int finished_at, with the SAME
+    generation as before the exit (the arm owns the generation — D-01)."""
+    _mock_watcher(monkeypatch, frames=[])  # nothing delivered -> timeout
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "50"])
+    assert code == 2
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    p = json.loads(lines[0])
+    assert p["status"] == "timeout"
+
+    reg = json.loads((watches_dir / "registry.json").read_text())
+    entry = reg["watch-a"]
+    assert entry["status"] == "timeout"
+    assert entry["exit_code"] == 2
+    assert isinstance(entry["finished_at"], int)
+    # The exit record never bumps the arm generation.
+    assert entry["generation"] == 1

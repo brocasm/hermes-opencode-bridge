@@ -58,3 +58,29 @@ def test_cursor_roundtrip_persists_seq(watches_dir):
     assert cur["session_id"] == "ses_a"
     assert cur["types"] == ["done"]
     assert isinstance(cur["updated_at"], int)
+
+
+def test_registry_empty_dir_reads_empty(watches_dir):
+    """10-01 (T-10-03): an empty (or missing) watches dir reads as {}."""
+    assert watcher.read_registry() == {}
+
+
+def test_cursor_corrupt_file_starts_cold(watches_dir, monkeypatch):
+    """10-01 (T-10-03): a corrupt cursor file reads as cold start (last_seq
+    0) — never as "everything was already delivered" — and the following
+    arm still delivers the next in-scope done event."""
+    from test_watcher import _done_frame, _mock_watcher
+
+    p = watches_dir / "watch-a.cursor.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{not json", encoding="utf-8")
+    cur = watcher.read_cursor("watch-a")
+    assert cur["last_seq"] == 0
+    assert cur["last_created"] == 0
+    assert cur["session_id"] is None
+    assert cur["types"] == []
+
+    # The arm after corruption starts cold and delivers the done event.
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "2000"]) == 0
