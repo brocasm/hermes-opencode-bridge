@@ -20,7 +20,12 @@ session/forms API only as a fallback (SSE drop) —
 plain HTTP, zero LLM tokens. It never answers forms itself (AF-7): on a
 blocked wake the orchestrator (LLM, woken by the gateway) calls
 ``list_pending_forms``/``answer_form`` and re-arms the watch per the
-payload's ``rearm``/``next_action``.
+payload's ``rearm``/``next_action``. With ``--tree`` (per-call opt-in,
+WAKE-10) the watch covers the session's parentID descendant closure — one
+``GET /session`` scan at arm time, re-resolved in place on ``session.created``
+— so a sub-agent's event wakes the ROOT watch once; every wake then carries an
+additive ``tree`` coverage object (root/resolved/coverage/fired_session_id)
+appended after the contractual keys.
 
 Exit codes: 0 = matched an ``until`` state, 2 = timeout or ``cancelled``
 (additive status on the same exit code, D-08: a displaced/replaced waiter),
@@ -69,17 +74,38 @@ RESOLUTION_EVENTS = {
     "permission.replied",
 }
 
+# --- Tree watch (WAKE-10 / D-04+D-05) ------------------------------------
+# A tree watch covers the root's FULL parentID descendant closure, resolved
+# from ONE GET /session scan at arm time — there is no children route
+# (D-05 live verification; the session-list scan IS the mechanism).
+# Semantics are PORTED from scripts/session_tree.jq (do not re-invent,
+# D-04): 12-level BFS cap, root excluded (E-19 role-split — this process
+# already covers the root), cross-project isolation, time.updated freshness
+# with a missing value treated as fresh, missing parentID tolerated, cycles
+# terminate. Field evidence E-14: form frm_2548b08ee0016MlQZkMpkbi0aj lived
+# on child session ses_dab7cdc71ffeofVhJlbTKvRTUi while the orchestrator's
+# /form and /permission returned [] — a root-only watch is blind to it.
+TREE_MAX_LEVELS = 12
+TREE_MAX_AGE_MS = 24 * 3600 * 1000
+# The only event that can signal a possibly-new descendant. It joins the SSE
+# subscription ONLY when tree mode is on, so the no-argument and loop-mode
+# subscription lists stay byte-identical to their previous wire format.
+TREE_REFRESH_EVENTS = {"session.created"}
 
-def _subscription_types(loop_through_blocked=False):
+
+def _subscription_types(loop_through_blocked=False, tree=False):
     """Deterministic SSE type filter: sorted union of the event tables.
 
     Sent as repeated ``types`` query parameters (see _iter_sse); a single
     comma-joined string is rejected by OpenCode v2.4.5 with HTTP 400.
     The resolution types join the union only when loop mode is explicitly
-    enabled; the no-argument call is byte-identical to the 09-01 list.
+    enabled, and ``session.created`` only when tree mode is explicitly
+    enabled (WAKE-10); the no-argument call is byte-identical to the
+    09-01 list.
     """
     return sorted(set(DONE_EVENTS) | set(BLOCKED_EVENTS)
-                  | (RESOLUTION_EVENTS if loop_through_blocked else set()))
+                  | (RESOLUTION_EVENTS if loop_through_blocked else set())
+                  | (TREE_REFRESH_EVENTS if tree else set()))
 
 
 POLL_INTERVAL_S = 2.0
@@ -463,6 +489,146 @@ def _safe_line(value, limit=300):
     return text
 
 
+def resolve_tree(sessions, root, now_ms=None, max_age_ms=TREE_MAX_AGE_MS):
+    """Descendant closure of `root` — pure port of scripts/session_tree.jq.
+
+    No client, no filesystem, no clock read when `now_ms` is passed. Accepts
+    the GET /session payload dict (reads ``["data"]``) or a bare list; any
+    other shape yields the empty set. Only string ids and string parentIDs
+    participate (an int/None parentID means "root, not a child"); every id
+    is shape-validated against the generic guard (T-10-12) so a junk or
+    path-steering id can never enter the membership set. The BFS runs at
+    most TREE_MAX_LEVELS generations with `seen` consulted BEFORE the
+    frontier extends, so a parentID cycle terminates with each id added once;
+    the root itself is excluded (E-19 role-split); members older than
+    `max_age_ms` are dropped, and a missing/invalid ``time.updated`` is
+    treated as fresh (never stale — that would silently shrink the closure).
+    """
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data")
+    if not isinstance(sessions, list):
+        return set()
+    children = {}   # parentID -> [child ids]
+    updated = {}    # id -> time.updated (ms) or None
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("id")
+        if _validate_session_id_generic(sid) is not None:
+            continue
+        pid = entry.get("parentID")
+        if isinstance(pid, str) and pid:
+            children.setdefault(pid, []).append(sid)
+        t = entry.get("time")
+        upd = t.get("updated") if isinstance(t, dict) else None
+        updated[sid] = (upd if isinstance(upd, (int, float))
+                        and not isinstance(upd, bool) else None)
+    # BFS: at most TREE_MAX_LEVELS generations; `seen` is consulted before
+    # the frontier extends, so a cycle adds each node once and terminates.
+    seen = {root}
+    frontier = [root]
+    for _ in range(TREE_MAX_LEVELS):
+        nxt = []
+        for pid in frontier:
+            for cid in children.get(pid, ()):
+                if cid in seen:
+                    continue
+                seen.add(cid)
+                nxt.append(cid)
+        frontier = nxt
+        if not frontier:
+            break
+    # Root exclusion + age filter (missing/invalid updated = fresh).
+    members = set()
+    for sid in seen:
+        if sid == root:
+            continue
+        upd = updated.get(sid)
+        if upd is None or (now_ms - upd) <= max_age_ms:
+            members.add(sid)
+    return members
+
+
+def _fetch_session_index(client):
+    """One GET /session scan → the parsed session list, or None.
+
+    Never raises (T-10-12): any exception, a non-list ``data``, or a 200
+    text/html body (the SPA trap — ``.json()`` fails) lands here as None,
+    which the caller reports as degraded coverage rather than crashing.
+    """
+    try:
+        resp = client.get("/session")
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        return items if isinstance(items, list) else None
+    except Exception:
+        return None
+
+
+def _resolve_tree_members(client, root):
+    """``(members, coverage)`` — coverage is stated, never silent (D-12).
+
+    "full" means the last resolution parsed — 0 descendants is legitimate
+    and still "full"; "degraded" means the last attempt failed and the
+    member set is stale or empty. No third value; the root is always
+    watched regardless of coverage.
+    """
+    index = _fetch_session_index(client)
+    if index is None:
+        return set(), "degraded"
+    return resolve_tree(index, root), "full"
+
+
+def _refresh_tree_members(watched, tree_state, client):
+    """Re-resolve the descendant portion of `watched` in place (WAKE-10).
+
+    REPLACES the descendant portion of the membership set (the root is
+    always kept) and updates tree_state's resolved/coverage — replacement,
+    never append, so a repeated session.created cannot double an id
+    (T-10-14). A failed scan never silently shrinks the tree: the previous
+    member set is kept and coverage is marked "degraded" (T-10-15/D-12);
+    on an arm-time failure there is no previous set, so resolved stays 0.
+    """
+    root = tree_state["root"]
+    members, coverage = _resolve_tree_members(client, root)
+    if coverage == "degraded":
+        previous = tree_state.get("members")
+        if previous:
+            members = set(previous)
+        tree_state["coverage"] = "degraded"
+        tree_state["resolved"] = len(members)
+    else:
+        tree_state["coverage"] = "full"
+        tree_state["resolved"] = len(members)
+        tree_state["members"] = set(members)
+    watched.clear()
+    watched.add(root)
+    watched.update(members)
+
+
+def _attach_tree(result, tree_state):
+    """Attach the additive tree object; a no-op when tree mode is off.
+
+    The object is appended AFTER the ten contractual keys (and after the
+    loop-mode enrichment) in _build_payload, so a gateway concise-mode
+    truncation can never eat a contractual key. Coverage rides on EVERY
+    exit — including the cancelled/displaced one — so a cancelled tree
+    watch still says what it covered (D-12: never silent).
+    """
+    if tree_state is None:
+        return result
+    result["tree"] = {
+        "root": tree_state["root"],
+        "resolved": tree_state["resolved"],
+        "coverage": tree_state["coverage"],
+        "fired_session_id": tree_state.get("fired_session_id"),
+    }
+    return result
+
+
 def _mk_result(status, matched, detail, fired_event=None, outcome=None,
                form_confirmed=None):
     """Build a run() result dict; the six contract keys are always present."""
@@ -648,7 +814,8 @@ def _timeout_result(arc):
     return _arc_result(result, arc)
 
 
-def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None):
+def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None,
+        tree=False):
     """Thin public wrapper (10-02): _run_core + generation-guarded exit record.
 
     Keeps the 10-01 signature and contract. The registry exit record moved
@@ -657,18 +824,52 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
     an unresolvable id still skips the write entirely (no file for a bad id),
     and a persistence failure never changes the exit code or the single JSON
     line (_record_exit swallows every state-dir error).
+
+    ``tree`` (10-03 / WAKE-10, per-call opt-in, default OFF) widens the
+    membership set to the root's parentID descendant closure; the wake
+    contract is unchanged and the additive ``tree`` key rides on every exit.
     """
     state = {}
     code, result = _run_core(session_id, until, timeout_ms,
                              loop_through_blocked=loop_through_blocked,
-                             watch_id=watch_id, state=state)
+                             watch_id=watch_id, state=state, tree=tree)
     _record_exit(_resolve_watch_id(session_id, watch_id),
                  state.get("generation"), result.get("status"), code)
     return code, result
 
 
 def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
-              watch_id=None, state=None):
+              watch_id=None, state=None, tree=False):
+    """Tree fan-out wrapper (10-03): _run_watch + additive tree coverage.
+
+    Builds the membership set and the tree state, runs the watch, and attaches
+    the additive ``tree`` object to EVERY exit — including the setup-error,
+    cancelled/displaced and timeout ones — so a tree watch always says what it
+    covered (D-12: never silent). With ``tree`` off the membership set is
+    exactly ``{session_id}``, the pre-10-03 behaviour, and no ``tree`` key is
+    attached at all (strictly additive contract).
+
+    The tree state is only built for a shape-valid session id (T-10-12): an
+    unvalidated id never becomes a ``tree.root``, and never reaches the
+    resolver.
+    """
+    tree = bool(tree)
+    tree_state = None
+    if tree and _validate_session_id_generic(session_id) is None:
+        # Coverage starts "degraded"/0: no scan has succeeded yet. The first
+        # successful resolution upgrades it to "full" (0 descendants included).
+        tree_state = {"root": session_id, "resolved": 0, "coverage": "degraded",
+                      "fired_session_id": None}
+    code, result = _run_watch(session_id, until, timeout_ms,
+                              loop_through_blocked=loop_through_blocked,
+                              watch_id=watch_id, state=state, tree=tree,
+                              tree_state=tree_state, watched={session_id})
+    return code, _attach_tree(result, tree_state)
+
+
+def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
+               watch_id=None, state=None, tree=False, tree_state=None,
+               watched=None):
     """Block until the session matches an `until` state, timeout, or error.
 
     ``state`` (optional dict filled for the run() wrapper) receives this arm's
@@ -693,11 +894,20 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
     arc state (D-06). Non-loop behavior is unchanged.
 
     ``watch_id`` (Phase 10 / WAKE-07): registry key for this arm. Absent or
-    empty -> ``watch-<session_id>``; a value outside ``^[A-Za-z0-9_-]+$``
+    empty -> ``watch-<session_id>``, a value outside ``^[A-Za-z0-9_-]+$``
     -> exit 3, the same setup-error shape as an invalid session id. At arm
     time the registry entry is written (generation = previous + 1, D-01) and
     the cursor is read; the in-scope cursor guard then resumes *after* what
     the previous arm delivered.
+
+    ``tree`` / ``tree_state`` / ``watched`` (10-03 / WAKE-10): the membership
+    set this watch fires on. Off, it is exactly ``{session_id}`` — the
+    pre-10-03 root-only behaviour, byte-for-byte. On, ``watched`` holds the
+    root plus its resolved parentID descendants, ``tree_state`` carries the
+    coverage counters, and a ``session.created`` event re-resolves the
+    descendant portion in place (replacement, never append — T-10-14). The
+    additive ``tree`` key itself is attached by the _run_core wrapper on every
+    exit, so no return path below has to know about it.
     """
     bad = _validate_session_id_generic(session_id)
     if bad:
@@ -708,19 +918,23 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
     watch_id = resolved_watch_id
     until = list(until or ["done", "blocked"])
     loop_through_blocked = bool(loop_through_blocked)
+    tree = bool(tree)
+    if watched is None:
+        watched = {session_id}
     # Arc state lives ONLY inside this call (D-02: no module-level state, no
     # persistent config) — one dict per watch, never shared across sessions.
     arc = {"blocked_reached": False, "last_status": None,
            "form_confirmed": None, "loop_through_blocked": loop_through_blocked}
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
-    types = _subscription_types(loop_through_blocked)
+    types = _subscription_types(loop_through_blocked, tree=tree)
     errors = 0
     # Persist the arm BEFORE any API interaction (D-01): one registry entry
     # per watch_id (re-arm REPLACES it; generation increments, never copied
     # between different watch_ids) and a cursor carrying the session id and
-    # the persisted type list.
+    # the persisted type list. ``tree`` records the arm's mode so a later
+    # reader can tell a root-only watch from a tree watch.
     entry = write_registry_entry(watch_id, {"pid": os.getpid(), "session_id": session_id,
-                                            "tree_root": session_id, "tree": False,
+                                            "tree_root": session_id, "tree": tree,
                                             "until": list(until)})
     generation = entry.get("generation")
     if state is not None:
@@ -744,6 +958,13 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
             return 3, _mk_result("error", None, f"session {session_id} not reachable: {e}")
         if initial is None:
             return 3, _mk_result("error", None, f"session {session_id} not found")
+        # Arm-time tree resolution (WAKE-10): ONE GET /session scan fills the
+        # descendant membership before any event is dispatched, so a child
+        # event that arrives in the first millisecond is never missed. A
+        # failed scan leaves the root watched and coverage "degraded" — never
+        # a silent empty tree (T-10-15/D-12).
+        if tree_state is not None:
+            _refresh_tree_members(watched, tree_state, client)
 
         matched, form_confirmed = _check_api(client, session_id, until, session=initial)
         if matched == "done":
@@ -780,18 +1001,32 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
                         return 2, _arc_result(_mk_result("cancelled", None,
                                                          "watch cancelled or replaced (no action)"), arc)
                     errors = 0
-                    if _event_session_id(ev) != session_id:
+                    etype = str(ev.get("type") or "")
+                    if tree_state is not None and etype in TREE_REFRESH_EVENTS:
+                        # A session.created can introduce a NEW descendant that
+                        # the arm-time closure did not contain yet: re-resolve
+                        # BEFORE the membership filter so its later events are
+                        # not dropped as foreign. Replacement, never append
+                        # (T-10-14); a failed scan keeps the previous members
+                        # and marks coverage degraded (T-10-15/D-12).
+                        _refresh_tree_members(watched, tree_state, client)
+                    ev_sid = _event_session_id(ev)
+                    # Membership filter (10-03): the root alone when tree is
+                    # off (byte-identical to the pre-10-03 equality check), the
+                    # root + resolved descendants when tree is on.
+                    if ev_sid not in watched:
                         continue
                     # Cursor skip guard (WAKE-07): an event already covered
                     # by the persisted cursor is skipped, never re-fired.
-                    # Events filtered out by session above are not advanced or
-                    # written either.
+                    # Events filtered out by membership above are not advanced
+                    # or written either.
                     if _cursor_covers(cursor, ev):
                         continue
-                    etype = str(ev.get("type") or "")
                     if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
                         _advance_cursor(cursor, ev)
                         write_cursor(watch_id, cursor)
+                        if tree_state is not None:
+                            tree_state["fired_session_id"] = ev_sid
                         return 0, _arc_result(_mk_result("done", "done", f"event {etype}",
                                                          fired_event=etype,
                                                          outcome=etype.rsplit(".", 1)[-1]), arc)
@@ -800,6 +1035,8 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
                             if "blocked" in until:
                                 _advance_cursor(cursor, ev)
                                 write_cursor(watch_id, cursor)
+                                if tree_state is not None:
+                                    tree_state["fired_session_id"] = ev_sid
                                 return 0, _arc_result(_mk_result("blocked", "blocked", f"event {etype}",
                                                                  fired_event=etype, form_confirmed=True), arc)
                         else:
@@ -915,6 +1152,8 @@ def _build_payload(result, session_id, until):
     fired_event, outcome, form_confirmed, until, detail, next_action.
     Loop-mode results (D-04 additive enrichment) append loop_through_blocked,
     last_status, blocked_reached AFTER that contractual key set.
+    Tree-mode results (10-03 additive coverage) append `tree` LAST of all, so
+    neither the contractual ten nor the arc enrichment can be truncated away.
     """
     status = result.get("status") or "error"
     next_action = _NEXT_ACTION_BY_STATUS.get(status, "")
@@ -955,6 +1194,11 @@ def _build_payload(result, session_id, until):
         payload["loop_through_blocked"] = True
         payload["last_status"] = result.get("last_status")
         payload["blocked_reached"] = result.get("blocked_reached")
+    if result.get("tree") is not None:
+        # Additive tree coverage (10-03 / WAKE-10): LAST of every key so a
+        # gateway concise-mode truncation can never eat a contractual key or
+        # the arc enrichment. Absent entirely when tree mode is off.
+        payload["tree"] = result["tree"]
     return payload
 
 
@@ -971,11 +1215,17 @@ def main(argv=None):
     parser.add_argument("--watch-id", default=None,
                         help="registry key for the watch; default watch-<session_id>; "
                              "charset ^[A-Za-z0-9_-]+$ (T-10-01)")
+    parser.add_argument("--tree", action="store_true",
+                        help="opt-in tree watch (WAKE-10): cover the root's "
+                             "parentID descendant closure resolved from one GET "
+                             "/session scan; a child event wakes the root watch "
+                             "once and the payload carries an additive `tree` "
+                             "coverage object")
     args = parser.parse_args(argv)
     until = [u.strip() for u in str(args.until).split(",") if u.strip()]
     code, result = run(args.session_id, until, args.timeout_ms,
                        loop_through_blocked=args.loop_through_blocked,
-                       watch_id=args.watch_id)
+                       watch_id=args.watch_id, tree=args.tree)
     # The generation-guarded exit record now lives inside run()/_record_exit
     # (moved out of main() by 10-02 so the guard lives in one place): a
     # displaced waiter never clobbers a newer arm's entry, an unresolvable id

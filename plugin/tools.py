@@ -486,6 +486,17 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     blocked->done arc (D-05); a mid-arc expiry exits 2 with the arc state and
     ``rearm: "drop"`` (D-06) — inspect the state before deciding, never
     auto-rearm. OpenCode mode only — herdr rejects the flag (exact detail).
+
+    ``tree=True`` (per-call opt-in, default OFF — WAKE-10) widens the watch to
+    the session's parentID descendant closure, resolved from ONE ``GET
+    /session`` scan at arm time (there is no children route): a sub-agent's
+    done/blocked event wakes THIS watch exactly once while the payload's
+    ``session_id`` stays the root, and the wake carries an additive ``tree``
+    coverage object (``root``/``resolved``/``coverage``/``fired_session_id``)
+    on every exit. ``coverage`` is ``"full"`` when the last scan parsed and
+    ``"degraded"`` when it failed — never a silent empty tree. A ``session
+    .created`` event re-resolves the descendant set in place. OpenCode mode
+    only — herdr rejects the flag (exact detail).
     """
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -526,6 +537,12 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     if loop_through_blocked and "done" not in until:
         until = until + ["done"]
 
+    # WAKE-10 / D-02: tree mode is a PER-CALL opt-in (default OFF) — no
+    # persistent config, no module-level state. It widens the membership set
+    # to the root's parentID descendant closure; the wake contract is
+    # unchanged and an additive `tree` coverage object rides on every exit.
+    tree = bool(params.get("tree", kwargs.get("tree", False)))
+
     try:
         timeout_ms = int(params.get("timeout_ms", kwargs.get("timeout_ms", 1800000)) or 1800000)
         timeout_ms = max(1000, min(86400000, timeout_ms))
@@ -546,6 +563,13 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         if params.get("watch_id", kwargs.get("watch_id")):
             return json.dumps({"status": "error",
                                "detail": "watch_id is supported in watch_mode 'opencode' only"})
+        # WAKE-10: the tree closure is resolved from the OpenCode session list
+        # (GET /session) — herdr `agent wait` has no such mechanism. Reject as
+        # part of the same deterministic first-statements block, before any
+        # agent_name/PATH/reachability probe (W-1).
+        if tree:
+            return json.dumps({"status": "error",
+                               "detail": "tree is only supported in watch_mode='opencode'"})
         if not agent_name:
             return json.dumps({"status": "error",
                                "detail": "watch_mode='herdr' requires agent_name "
@@ -623,11 +647,15 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         # work from any cwd (the gateway runs it outside the plugin dir),
         # where `tools` is not importable. Executing tools.py directly puts
         # the plugin dir on sys.path[0] so `import watcher` resolves.
+        # Flag order is contractual: --tree sits between --watch-id and
+        # --until so a reader can see the arm's mode before its conditions.
         argv = [sys.executable, str(Path(__file__).resolve()), "watch",
                 "--session-id", session_id,
-                "--watch-id", watch_id,
-                "--until", ",".join(until),
-                "--timeout-ms", str(timeout_ms)]
+                "--watch-id", watch_id]
+        if tree:
+            argv.append("--tree")
+        argv += ["--until", ",".join(until),
+                 "--timeout-ms", str(timeout_ms)]
         if loop_through_blocked:
             argv.append("--loop-through-blocked")
         # AF-4 / Pitfall 3: opencode mode spawns NOTHING here — the gateway
@@ -648,6 +676,7 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "next_action": (_NEXT_ACTION_ARMED_LOOP if loop_through_blocked
                             else _NEXT_ACTION_ARMED_DEFAULT),
             "loop_through_blocked": loop_through_blocked,
+            "tree": tree,
             "watch_id": watch_id,
             "handle": f"watch-{session_id}",
             "pid": None,
