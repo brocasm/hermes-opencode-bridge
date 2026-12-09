@@ -1935,6 +1935,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # exactly as today (corroboration returns "unconfirmed" on an
                 # invalid id, so it escalates). Task 2 adds the coverage gates.
                 skip_gate_engine = False
+                # WR-04 (phase-10 review): when the pre-arm branch already
+                # corroborated "present", the wake-time block must NOT
+                # re-corroborate the same rid — the second read costs 2 more
+                # GETs and its flap to "empty" could suppress a gate that was
+                # just confirmed pending.
+                pre_arm_present = False
                 if pre_arm and request is not None:
                     rid = request.get("id")
                     if _validate_permission_id(rid) is None:
@@ -1945,6 +1951,7 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         # present/unconfirmed: escalate without the gate engine.
                         perm_state["permission_id"] = rid
                         skip_gate_engine = True
+                        pre_arm_present = (corroboration == "present")
                     else:
                         # Invalid id: leave the pre-arm branch, behave as today.
                         pass
@@ -1974,14 +1981,19 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # nothing to corroborate and escalates fail-closed below;
                 # falling back to a stale rid could corroborate it against
                 # the ANSWERED gate's confirmed-empty lists and suppress it.
-                _cid = request.get("id") if isinstance(request, dict) else None
-                if _cid is not None and _validate_permission_id(_cid) is None:
-                    if _corroborate_permission_pending(client, ev_sid, _cid) == "empty":
-                        # Confirmed gone: no wake, no gate tail, keep listening.
-                        perm_state["permission_id"] = None
-                        _advance_cursor(cursor, ev)
-                        write_cursor(watch_id, cursor)
-                        return None
+                # WR-04 (phase-10 review): skip entirely when the pre-arm
+                # branch already corroborated "present" — the second read is
+                # redundant (2 more GETs) and its flap to "empty" could
+                # suppress a gate just confirmed pending.
+                if not pre_arm_present:
+                    _cid = request.get("id") if isinstance(request, dict) else None
+                    if _cid is not None and _validate_permission_id(_cid) is None:
+                        if _corroborate_permission_pending(client, ev_sid, _cid) == "empty":
+                            # Confirmed gone: no wake, no gate tail, keep listening.
+                            perm_state["permission_id"] = None
+                            _advance_cursor(cursor, ev)
+                            write_cursor(watch_id, cursor)
+                            return None
                 # escalate (or a malformed frame): the triggering gate was
                 # NOT auto-answered; fail closed with zero POSTs and steer to
                 # the answer-permission CLI path (D-11).
