@@ -1237,3 +1237,100 @@ def test_second_arm_restamps_boundary(monkeypatch, capsys, watches_dir):
     cursor = watcher.read_cursor("watch-restamp")
     assert cursor.get("tree_arm_high_water") == now, \
         f"cursor boundary should be {now}, got {cursor.get('tree_arm_high_water')}"
+
+
+# --- Task 3 (10-10 / WAKE-07/E-29): E-29 regression and payload contract ----
+
+def test_e29_three_pre_arm_child_permissions_zero_wakes(monkeypatch, capsys, watches_dir):
+    """E-29 tree: three consecutive replayed transient child permission.asked
+    frames with distinct ids, each created before the boundary and both lists
+    empty, then a root done frame.
+
+    Exactly one stdout line, exit 0, status == "done", no gate key, zero blocked
+    wakes, zero reply POSTs, and no single-request permission GET for any of the
+    three ids.
+    """
+    now = _now_ms()
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-e29-tree",
+                                            "timeout_ms": 2000,
+                                            "until": ["done"]}))
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[
+            _permission_asked_frame("ses_child", request_id="per_1",
+                                    action="shell", resources=["rm -rf /x"],
+                                    created=now - 90_000),
+            _permission_asked_frame("ses_child", request_id="per_2",
+                                    action="shell", resources=["rm -rf /y"],
+                                    created=now - 80_000),
+            _permission_asked_frame("ses_child", request_id="per_3",
+                                    action="shell", resources=["rm -rf /z"],
+                                    created=now - 70_000),
+            _done_frame("ses_root", created=now),
+        ],
+        session={"id": "ses_root", "time": {"created": 1}},
+        sessions=[{"id": "ses_root", "parentID": None,
+                   "time": {"updated": now - 60_000}},
+                  {"id": "ses_child", "parentID": "ses_root",
+                   "time": {"updated": now - 60_000}}],
+        permissions_by_session={"ses_child": [], "ses_root": []},
+        permissions=[],
+        permissions_global=[])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0, f"expected exit 0 (done wake), got {code}"
+    assert payload["status"] == "done"
+    assert "gate" not in payload, "no gate key on E-29 regression"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    # No single-request permission GET for the three ids.
+    for rid in ("per_1", "per_2", "per_3"):
+        assert not any(p.endswith(f"/permission/{rid}") for p in fake.form_get_paths), \
+            f"no single-request GET expected for {rid}"
+
+
+def test_tree_wake_keeps_ten_contractual_keys_at_indices_0_9(monkeypatch, capsys, watches_dir):
+    """A tree done wake's payload keys start with exactly the contractual ten in
+    order, and tree plus catchup/catchup_reason appear after index 9; no
+    suppression field exists anywhere in the payload.
+    """
+    contractual = ["status", "matched", "session_id", "rearm", "fired_event",
+                   "outcome", "form_confirmed", "until", "detail", "next_action"]
+    now = _now_ms()
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-contract",
+                                            "timeout_ms": 2000,
+                                            "until": ["done"]}))
+    _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_child", created=now)],
+        session={"id": "ses_root", "time": {"created": 1}},
+        sessions=[{"id": "ses_root", "parentID": None,
+                   "time": {"updated": now - 60_000}},
+                  {"id": "ses_child", "parentID": "ses_root",
+                   "time": {"updated": now - 60_000}}],
+        permissions_global=[])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 0
+    # Ten contractual keys at indices 0-9.
+    keys = list(payload.keys())
+    assert keys[:10] == contractual, f"key order drift: {keys[:10]} != {contractual}"
+    # tree and catchup appear after index 9.
+    assert "tree" in payload
+    assert keys.index("tree") > 9
+    if "catchup" in payload:
+        assert keys.index("catchup") > 9
+    if "catchup_reason" in payload:
+        assert keys.index("catchup_reason") > 9
+    # No suppression field.
+    assert "suppression" not in payload
+    assert "pre_arm" not in payload

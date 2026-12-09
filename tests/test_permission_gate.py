@@ -1260,3 +1260,45 @@ def test_tree_pre_arm_permission_both_lists_empty_no_wake(
     assert "permission_id" not in payload, "no permission_id on suppressed frame"
     # Critical contract: zero POSTs.
     assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
+
+
+# --- Task 3 (10-10 / WAKE-07/E-29): root-only E-29 regression ---------------
+
+def test_e29_root_only_transient_permissions_corroboration_zero_blocked_wakes(
+        monkeypatch, capsys, watches_dir):
+    """E-29 root-only: with --tree absent, three root permission.asked frames
+    whose per-session and global lists are both empty (10-09 corroboration)
+    produce zero blocked wakes; a following done frame wakes exactly once.
+
+    The two fixes compose (arm-boundary suppression for tree, wake-time
+    corroboration for root-only) and root-only semantics stay unchanged.
+    """
+    fake = _pg_mock(monkeypatch,
+                    frames=[
+                        _pg_permission_frame("ses_a", request_id="per_1",
+                                             action="shell",
+                                             resources=["rm -rf /x"]),
+                        _pg_permission_frame("ses_a", request_id="per_2",
+                                             action="shell",
+                                             resources=["rm -rf /y"]),
+                        _pg_permission_frame("ses_a", request_id="per_3",
+                                             action="shell",
+                                             resources=["rm -rf /z"]),
+                        _pg_done_frame("ses_a"),
+                    ],
+                    permissions_by_session={"ses_a": []},
+                    permissions_global=[])
+    
+    # Root-only mode (no --tree).
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0, f"expected exit 0 (done wake), got {code}"
+    
+    # Exactly one wake (done), no blocked wakes.
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert "gate" not in payload, "no gate key on root-only E-29 regression"
+    assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
