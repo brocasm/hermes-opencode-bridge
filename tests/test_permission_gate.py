@@ -1363,6 +1363,58 @@ def test_tree_pre_arm_permission_corroborated_present_escalates_no_post(
     assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
 
 
+def test_wr04_pre_arm_present_corroborates_once_no_double_read(
+        monkeypatch, capsys, watches_dir):
+    """WR-04 regression (phase-10 review): a pre-arm member permission the
+    pre-arm branch ALREADY corroborated "present" must not be corroborated a
+    second time by the wake-time block. The double read costs 4 GETs per
+    pre-arm escalation and opens a flap window where the second read can
+    return "empty" and suppress the just-confirmed-present gate.
+
+    Setup: the frame is created strictly below the arm boundary (pre-arm) and
+    ONLY the global pending-list route carries the request, so the arm-time
+    sweep (per-session route only) never fires first. The wake still fires
+    (exit 0, blocked, permission_id per_1, zero POSTs); the global route is
+    read EXACTLY ONCE and the per-session list is not re-read at wake time.
+    """
+    import time
+    now = int(time.time() * 1000)
+    request = {"id": "per_1", "sessionID": "ses_child", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_child", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"],
+                                                 created=now - 90_000)],
+                    session={"id": "ses_root", "time": {"created": 1}},
+                    sessions=[{"id": "ses_root", "parentID": None,
+                               "time": {"updated": now - 60_000}},
+                              {"id": "ses_child", "parentID": "ses_root",
+                               "time": {"updated": now - 60_000}}],
+                    permissions_by_session={"ses_child": [], "ses_root": []},
+                    permissions_global=[request])
+    code = watcher.main(["--session-id", "ses_root", "--tree",
+                         "--until", "done,blocked", "--timeout-ms", "1500"])
+    assert code == 0, f"expected exit 0 (blocked wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    assert fake.permission_posts == [], "zero POSTs on the pre-arm path"
+    # WR-04: the global pending-list route is read exactly ONCE (the pre-arm
+    # corroboration); the wake-time block must not re-corroborate a gate the
+    # pre-arm branch already confirmed present.
+    assert fake.get_paths.count("/permission/request") == 1, (
+        "pre-arm gate corroborated twice: "
+        f"{fake.get_paths.count('/permission/request')} reads of /permission/request")
+    # per-session route: arm-time sweep (1) + pre-arm corroboration (1) = 2,
+    # never the wake-time re-read (3).
+    assert fake.get_paths.count("/session/ses_child/permission") == 2, (
+        "per-session list re-read at wake time: "
+        f"{fake.get_paths.count('/session/ses_child/permission')} reads")
+
+
 def test_tree_pre_arm_permission_both_lists_empty_no_wake(
         monkeypatch, capsys, watches_dir):
     """A pre-boundary child permission with BOTH pending-list routes empty
