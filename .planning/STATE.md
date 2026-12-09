@@ -8,14 +8,14 @@ status: executing
 stopped_at: Completed 10-07-PLAN.md
 last_updated: "2026-12-09T14:31:12.176Z"
 last_activity: 2026-12-09
-last_activity_desc: 10-06 executed and verified — GATE-01 permission gate answering complete
+last_activity_desc: 10-07 executed and verified — WAKE-09 replay catch-up complete
 state_head: 2d8693afb0d3fd76d6138a3c7f405e5f06ce0b59
 progress:
   total_phases: 4
-  completed_phases: 8
+  completed_phases: 1
   total_plans: 13
-  completed_plans: 12
-  percent: 92
+  completed_plans: 5
+  percent: 25
 ---
 
 # Project State
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 7 of 8 — 10-06 COMPLETE (GATE-01 permission gate answering: a pinned-safe permission is auto-answered `once` after a check-before-answer with no wake, every destructive/unknown gate escalates with zero POSTs, `answer-permission`/`list-permissions` CLI subcommands ship beside `watch`, registry stays 12 tools); next plan 10-07
-Status: Phase 10 execution — 10-06 shipped: a permission gate a wake reports is now answerable. A `permission.asked` of the pinned safe class is checked (`GET /session/<sid>/permission/<rid>`, E-21) then auto-answered `once` with exactly one POST — no wake — and the run's terminal wake carries the additive tail `gate: "permission"` / `auto_answered: "once"` / `permission_id`; the safe-class matcher is fail-closed at HEAD (`SAFE_CLASS_PINNED = False`, `SAFE_ACTIONS = {}` deny every shape, byte-for-byte exact, no normalization), so unknown/truncated/non-list/missing/unreadable gates all escalate with zero POSTs; a 404 check / a POST 404/409 is resolved-elsewhere (skip, no retry), a duplicate request id posts at most once, and the per-arc cap (5) escalates the sixth; arm-time tree handoff answers a safe descendant permission `once` + re-sweeps once, a destructive one escalates with zero POSTs, a form hit keeps 10-04 byte-for-byte (AF-7); `answer-permission`/`list-permissions` CLI subcommands (path-safe id validation, PO-only `always`/`reject` notes) widen the `sys.argv[1]` dispatch beside `watch` with no 13th registered tool; A1 field verification observed NO pending request → pin stays off, matcher fail-closed; registry stays 12 tools, exit codes stay 0/2/3, `_subscription_types()` untouched, ten contractual keys keep indices 0-9; 4 task commits across 3 TDD tasks (Task 1 tracer RED→GREEN); offline suite 228 passed / 15 skipped
-Last activity: 2026-12-09 — 10-06 executed and verified
-Note: GATE-01 is now COMPLETE — 10-06 delivers it (safe-class auto-answer `once` + zero-POST escalation + `gate`/`auto_answered`/`permission_id` payload tail + `answer-permission`/`list-permissions` CLI), so REQUIREMENTS.md marks GATE-01 Complete. WAKE-11 remains COMPLETE (10-05). WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Still Pending in phase 10: WAKE-09 (10-07).
+Plan: 7 of 8 — 10-07 COMPLETE (WAKE-09 replay catch-up: a re-armed watch replays the durable session log from its persisted cursor — bounded, GET-only, content-type-guarded against the SPA trap — dispatches recovered events through the normal rules before the live /event stream opens, and states its catch-up path on every wake via additive `catchup`/`catchup_reason` clamped to closed enums; the cursor is the single dedup authority); next plan 10-08
+Status: Phase 10 execution — 10-07 shipped: a watch that was down while its session moved on now recovers what it missed. Re-arm reads the persisted cursor and replays a bounded window of the durable session log (`GET /experimental/session/<id>/log?after=&follow=false` — content-type-guarded: a `200 text/html` SPA shell is never parsed, only `text/event-stream` is; capped at 200 events and a 5 s monotonic deadline); recovered events dispatch through the same rules as in-stream ones (a recovered `form.created` wakes blocked and is never answered; a recovered `permission.asked` goes through the GATE-01 engine), the whole batch is consumed BEFORE the live `/event` stream opens, and the cursor advances exactly as an in-stream event does, so the live duplicate is dropped by `_cursor_covers` — the replayed copy wins the race. Any replay failure degrades to the mandatory state-check catch-up, never a silent skip; cold start (no cursor) issues zero log requests. Every wake states its path: additive `catchup` (`log-replay`|`state-check`|`none`) + `catchup_reason` (`replayed`, `empty-log`, `non-sse`, `no-cursor`, `replay-error`, `capped`), clamped to closed enums, riding after the ten contractual keys and the whole additive tail (`tree`, `stale`, `gate`, `auto_answered`, `permission_id`). A2 re-probed live through production code: the route is live and SSE (head marker seq 1196) but carries ZERO stored entries — replay stays best-effort, state check authoritative (SC4 delivered as stated degradation). Registry stays 12 tools, exit codes stay 0/2/3, ten contractual keys keep indices 0-9, `_subscription_types()` untouched; 6 commits across 3 tasks (Task 1 tracer RED→GREEN, Task 2 unexpected-GREEN → 5 mutation-verified pins); offline suite 242 passed / 16 skipped
+Last activity: 2026-12-09 — 10-07 executed and verified
+Note: WAKE-09 is now COMPLETE — 10-07 delivers it (bounded GET-only replay catch-up + mandatory state-check fallback + additive `catchup`/`catchup_reason` on every wake), so REQUIREMENTS.md marks WAKE-09 Complete. GATE-01 remains COMPLETE (10-06). WAKE-11 remains COMPLETE (10-05). WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Every phase-10 requirement is now Complete; the last plan is 10-08 (docs/deploy gate: COVERAGE.md move into plugin/, 12-tool README contract, sync+diff+count gate, manual gateway-reload note). E-27 remains an open phase-gate item (CAVEAT above + Blockers).
 CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect is in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot added a phase-10 gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Not yet satisfied — tracked to closure before the phase gate.
 
 ## Performance Metrics
@@ -131,6 +131,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-07: catchup/catchup_reason ride on EVERY wake, clamped to closed enum sets (_CATCHUP_MODES/_CATCHUP_REASONS); compact JSON separators keep the 1000-char concise-mode budget after the additive tail
 - [Phase 10]: 10-07: A2 re-probed live through production code — route live and SSE (head marker seq 1196) but zero stored entries; replay stays best-effort, state check authoritative (SC4 delivered as stated degradation)
 - [Phase 10]: 10-07: E-27 remains OPEN — this plan's replay is root-only by design and does not address the live-stream/cursor tree-mode defect; gate criterion tracked to closure outside WAKE-09
+- [Phase 10]: 10-07 closeout correction (orchestrator): the closeout left the frontmatter progress block carrying the upstream-derivation-bug signature (completed_phases 8 > total_phases 4, percent re-derived plans-based to 92) and the position/status/note/last_activity_desc lines still describing 10-06 — progress block restored to the frozen orchestrator-owned snapshot (4/1/13/5/25) and those lines corrected to 10-07; resume file re-pointed to 10-08-PLAN.md. Exec hands must NEVER run `gsd_run query state.*` writes (project_notes; .planning/bugs/2026-12-08-upstream-gsd-core-progress-derivation.md)
 
 ### Pending Todos
 
@@ -156,4 +157,4 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 Last session: 2026-12-09T14:31:12.092Z
 Stopped at: Completed 10-07-PLAN.md
-Resume file: None
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-08-PLAN.md
