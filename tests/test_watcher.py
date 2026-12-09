@@ -85,7 +85,11 @@ class _FakeWatcherClient:
                  sessions=None, sessions_fn=None, sessions_exc=None,
                  forms_by_session=None, permissions=None,
                  permissions_by_session=None, form_exc_sessions=None,
-                 permission_exc_sessions=None):
+                 permission_exc_sessions=None,
+                 # GATE-01 (10-06): single-permission request state + reply POST.
+                 permission_by_session=None, permission_single=None,
+                 permission_single_status=200, permission_single_exc=None,
+                 permission_post_status=204, permission_posts=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -122,6 +126,15 @@ class _FakeWatcherClient:
         self.posts = []
         self.permission_attempts = 0
         self.form_get_paths = []
+        # GATE-01 (10-06): single-permission request state (GET
+        # /session/<sid>/permission/<rid>) + the reply POST capture. Defaults
+        # preserve the pre-10-06 suite: no single request, 204 replies, no posts.
+        self.permission_by_session = permission_by_session or {}
+        self.permission_single = permission_single
+        self.permission_single_status = permission_single_status
+        self.permission_single_exc = permission_single_exc
+        self.permission_post_status = permission_post_status
+        self.permission_posts = permission_posts if permission_posts is not None else []
 
     def __enter__(self):
         return self
@@ -140,6 +153,21 @@ class _FakeWatcherClient:
                 return _FakeResp(payload={"data": self.sessions_fn(self.session_list_attempts)})
             return _FakeResp(payload={
                 "data": self.sessions if self.sessions is not None else []})
+        # GATE-01 (10-06): single-permission request state —
+        # GET /session/<sid>/permission/<rid>. Distinct from the per-session
+        # LIST route (ends in /permission); checked first so the request tail
+        # is never swallowed. A configured exc propagates (unreadable -> the
+        # waiter's "unknown"); a >=400 status makes raise_for_status raise in
+        # the caller (404 -> "resolved").
+        _pparts = [p for p in path.split("/") if p]
+        if len(_pparts) == 4 and _pparts[0] == "session" and _pparts[2] == "permission":
+            if self.permission_single_exc is not None:
+                raise self.permission_single_exc
+            _pbody = (self.permission_by_session.get(_pparts[1], self.permission_single)
+                      if isinstance(self.permission_by_session, dict)
+                      else self.permission_single)
+            return _FakeResp(payload=_pbody if isinstance(_pbody, dict) else {},
+                             status=self.permission_single_status)
         # /permission BEFORE /form: the arm-time tree sweep (10-04) reads both
         # per member, and the permission tail must never fall through to the
         # /session/<id> branch below.
@@ -171,10 +199,15 @@ class _FakeWatcherClient:
         """Record every write the watcher could issue (AF-7 / T-10-18 proof).
 
         The arm-time sweep is READ-ONLY: a test asserting ``fake.posts == []``
-        proves no form was auto-answered and no permission decided.
+        proves no form was auto-answered and no permission decided. GATE-01
+        (10-06) adds the permission reply POST: it is recorded in BOTH ``posts``
+        (all writes) and ``permission_posts`` (permission replies only), and
+        answers with ``permission_post_status`` (default 204).
         """
         self.posts.append({"path": path, "json": json})
-        return _FakeResp(payload={}, status=204)
+        if "/permission/" in path and path.endswith("/reply"):
+            self.permission_posts.append({"path": path, "json": json})
+        return _FakeResp(payload={}, status=self.permission_post_status)
 
     def stream(self, method, path, params=None, timeout=None, **kw):
         self.stream_opened = True
@@ -194,7 +227,11 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   sessions_fn=None, sessions_exc=None,
                   forms_by_session=None, permissions=None,
                   permissions_by_session=None, form_exc_sessions=None,
-                  permission_exc_sessions=None):
+                  permission_exc_sessions=None,
+                  # GATE-01 (10-06) pass-throughs.
+                  permission_by_session=None, permission_single=None,
+                  permission_single_status=200, permission_single_exc=None,
+                  permission_post_status=204, permission_posts=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
@@ -205,7 +242,13 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                               permissions=permissions,
                               permissions_by_session=permissions_by_session,
                               form_exc_sessions=form_exc_sessions,
-                              permission_exc_sessions=permission_exc_sessions)
+                              permission_exc_sessions=permission_exc_sessions,
+                              permission_by_session=permission_by_session,
+                              permission_single=permission_single,
+                              permission_single_status=permission_single_status,
+                              permission_single_exc=permission_single_exc,
+                              permission_post_status=permission_post_status,
+                              permission_posts=permission_posts)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -225,6 +268,20 @@ def _form_created_frame(session_id, created=1796666807000):
     no top-level data.sessionID. ``created`` overridable for arc monotonicity."""
     return {"id": "evt_2", "created": created, "type": "form.created",
             "data": {"form": {"id": "form_1", "sessionID": session_id}}}
+
+
+def _permission_asked_frame(session_id, request_id="per_1", action="read",
+                            resources=None, created=1796666807050):
+    """Live-verified v2.4.5 permission.asked (GATE-01 / 10-06).
+
+    The event ``data`` IS the permission request object: ``{id, sessionID,
+    action, resources[]}`` (10-RESEARCH §3). ``data.sessionID`` carries the id
+    the membership filter reads. ``created`` overridable for arc monotonicity.
+    """
+    return {"id": "evt_p", "created": created, "type": "permission.asked",
+            "data": {"id": request_id, "sessionID": session_id, "action": action,
+                     "resources": resources if resources is not None
+                     else ["/root/project/README.md"]}}
 
 
 def test_tracer_watch_to_wake_one_line(monkeypatch, capsys, watches_dir):
