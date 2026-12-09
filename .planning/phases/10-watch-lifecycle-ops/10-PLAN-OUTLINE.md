@@ -1,23 +1,33 @@
-# Phase 10 — Plan Outline (Watch Lifecycle Ops)
+# Phase 10 — Plan Outline (Watch Lifecycle Ops) — GAP CLOSURE
 
-**Created:** 2026-12-08
-**Mode:** mvp · **TRACER_MODE:** on · **REVERSIBILITY_GATES:** on · **Granularity:** fine · **Chunked:** outline-only (no PLAN.md written yet)
-**Requirements (all 6 must be covered):** WAKE-07, WAKE-08, WAKE-09, WAKE-10, WAKE-11, GATE-01
-**Tool contract:** 10 registered today (verified: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` → 10) → **12** at phase end (D-02, one-way).
+**Created:** 2026-12-09 (gap-closure re-run; supersedes the 2026-12-08 outline)
+**Mode:** gap_closure · **Chunked:** outline-only (no PLAN.md written yet)
+**Gap source:** `10-VERIFICATION.md` frontmatter `gaps:` (STATUS `gaps_found`, 5/7 must-haves verified)
+**Baseline suite (run verbatim):** `env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/ -q` → 242 passed / 16 skipped (HEAD `d18267f`)
+**Requirement IDs these plans must claim:** WAKE-07 (Gap 1) and GATE-01 (Gap 2). WAKE-08/09/10/11 remain claimed by the executed plans 10-01..10-08 and are not re-planned here.
+**Execution contract:** TDD RED→GREEN, one commit per task, baseline suite green after every plan; the contractual ten payload keys stay at indices 0–9 and every new field is additive after them.
+**Plan IDs continue the sequence:** 10-09, 10-10, 10-11. The eight executed plans (10-01..10-08) are NOT listed — their files exist on disk and a resume check would skip them.
 
 ---
 
-## Coverage Map — ROADMAP success criteria → plan
+## Gap → Plan coverage map
 
-| ROADMAP SC | Requirement | Plan(s) | Carried by |
-|---|---|---|---|
-| SC1 cursor: re-arm resumes after the cursor, delivered event never re-fires | WAKE-07 | 10-01 | cursor file + skip guard |
-| SC2 registry replaces, never adds: two arms → one live waiter | WAKE-07 | 10-02 | generation + takeover |
-| SC3 `cancel_watch` + `list_watches`, 10 → 12, no spurious wake | WAKE-08 | 10-02 (ships), 10-08 (count gate) | registered tools + deploy gate |
-| SC4 missed events recoverable (verified route, stated degradation) | WAKE-09 | 10-07 | bounded log replay + `catchup` |
-| SC5 permission gates answerable (`gate: "form" \| "permission"`) | GATE-01 | 10-06 | safe-class `once` + escalation |
-| SC6 tree coverage (arm-time closure, events, form+permission sweep) | WAKE-10 | 10-03 (events), 10-04 (sweep) | ported resolver + stopgap deletion |
-| SC7 liveness/stale (`--until stale --stale-after-ms`, status `stale`, exit 2) | WAKE-11 | 10-05 | independent stale poller |
+| Gap (verifier) | Missing item | Plan |
+|---|---|---|
+| Gap 1 — stale-event re-fire not structurally prevented (SC1 / WAKE-07; E-27, E-29) | Wake-time corroboration via both pending-list routes before any escalation wake | 10-09 |
+| Gap 1 (same) | Tree-mode suppression of server-re-delivered child events at the cursor/replay path; acceptance test “arm `--tree` on a root whose child has a recent already-answered permission → NO wake, sweep reports permissions: 0” | 10-10 |
+| Gap 2 — permission answer path dead on arrival (SC5 / GATE-01; CR-01, WR-05) | `sys.argv[2:]` in both mains; subprocess-level CLI tests against a stubbed HTTP seam; replace the WR-05 source-substring assertion | 10-11 |
+
+## Binding user spec → plan/task map (carried verbatim; non-negotiable)
+
+| Binding item | Where it lands |
+|---|---|
+| Re-read `GET /api/session/<sid>/permission` AND `GET /api/permission/request` before an escalation wake; both empty → no wake | 10-09 Task 1 (per-session route) + Task 2 (global route; only both-confirmed-empty suppresses) |
+| Tree-mode replay suppression + named acceptance test | 10-10 Task 1 (tracer) + Task 2 (mechanism) |
+| CLI: `sys.argv[2:]` in both mains; exit 0 + one parseable JSON line on success / 3 on error | 10-11 Task 2 (contract change: error exits 3, supersedes the current `answer-permission` 2 — do not “restore” 2) |
+| Subprocess-level tests against a stubbed HTTP seam | 10-11 Task 1 (list-permissions, tracer) + Task 2 (answer-permission paths) |
+| Prove by running the exact commands the wake’s `next_action` documents, character for character | 10-11 Task 3 |
+| CR-01/CR-02 + WR-05 mandatory; WR/IN items catalogued, planner decides | 10-09/10-10/10-11 below; excluded items listed at the end |
 
 ---
 
@@ -25,82 +35,70 @@
 
 | Plan ID | Objective | Wave | Depends On | Requirements |
 |---|---|---|---|---|
-| 10-01 | Per-watch registry entry + cursor: arm records `pid`/`session_id`/`until`/`generation` under `~/.local/state/hermes-opencode-bridge/watches/`, advances a cursor on each accepted event, and a re-arm resumes *after* it — tracer: one done event delivered exactly once across two arms of the same `watch_id` | 1 | — | WAKE-07 |
-| 10-02 | Registry takeover + the two new registered tools: re-arm replaces the entry (generation+1) and the displaced waiter exits as additive status `cancelled` / exit 2 / `rearm: drop`; `cancel_watch` (mark + liveness-probe-then-SIGTERM) and `list_watches` (registry JSON with `alive` per pid) take the plugin 10 → **12** tools | 2 | 10-01 | WAKE-07, WAKE-08 |
-| 10-03 | Tree event coverage: pure-Python parentID closure in `watcher.py` ported from `scripts/session_tree.jq` (12 levels, root excluded, `time.updated` freshness, no jq) + SSE fan-out filtered to root ∪ descendants + re-resolution on reconnect and root `session.created` — tracer: a done event on a child session wakes the root watch | 3 | 10-02 | WAKE-10 |
-| 10-04 | Tree arm-time gate sweep: forms AND permissions on root + every descendant, blocked wake naming the owning session (E-14 regression: `frm_2548b08ee0016MlQZkMpkbi0aj` on `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the root reports `[]`), degraded `tree.coverage` stated in the payload; delete `scripts/session_tree.jq`, `scripts/form_sweep.sh`, `tests/test_session_tree_jq.py` (E-19/E-20 role-split) | 4 | 10-03 | WAKE-10 |
-| 10-05 | Liveness: `--until stale` + `--stale-after-ms` (default 1800000) wake additively as status `stale` on exit 2 from `time.updated` age, polled on its own cadence decoupled from the SSE error budget — tracer: a frozen fixture crossing the threshold yields exactly one single-line stale wake with plugin-authored `next_action` | 5 | 10-02 | WAKE-11 |
-| 10-06 | Answerable permission gates: in-stream/swept `permission.asked` → check-before-answer (`GET /session/{id}/permission/{rid}`, 404 = gone) → safe-class `once` reply (204) with no wake; non-safe and any `always` wake PO-only with `gate: "permission"` steering `next_action`; `gate: "form"` keeps `answer_form` (AF-7 forms never auto-answered); `answer-permission`/`list-permissions` CLI subcommands (not registered — count stays 12) | 6 | 10-04, 10-05 | GATE-01 |
-| 10-07 | Missed-event catch-up: bounded durable-log replay from the persisted cursor (`GET /api/experimental/session/{id}/log?after=<last_seq>&follow=false`, content-type guarded against the `200 text/html` SPA trap), additive `catchup: "log-replay" \| "state-check" \| "none"` in the payload, never silent; opt-in live route probe (`-k log_route`) | 7 | 10-01 | WAKE-09 |
-| 10-08 | Documentation + deploy/acceptance gate: move the route ledger from `.planning/phases/09-event-watch-wake/COVERAGE.md` to `plugin/COVERAGE.md` with the D-12 rows (permission reply flipped to INTEGRATE for safe-class `once`; log replay best-effort; children route NEGATIVE; SPA trap; `time.updated`), README 12-tool contract + new watch params/gates + multi-select joined-string note (E-18), then full offline suite + live opt-ins + repo→installed `diff -rq` + tool-count = 12 | 8 | 10-01, 10-02, 10-03, 10-04, 10-05, 10-06, 10-07 | WAKE-08 |
+| 10-09 | **Wake-time pending-list corroboration (CR-02 / E-29).** Before any permission escalation wake, re-read BOTH `GET /api/session/<sid>/permission` and `GET /api/permission/request`; a request present on either route → escalate as today; both confirmed empty → no wake (skip, advance cursor, keep listening); any unreadable route → fail-closed escalate. Tracer: a `permission.asked` frame whose single-request GET returns a dict but whose per-session list is empty produces no wake; fold WR-04 (auto-answer cap counts only actual answers, not resolved/skipped gates). | 1 | — | WAKE-07 |
+| 10-10 | **Tree-mode stale re-delivery suppression (E-27).** In `--tree` mode, a server-re-delivered child event already terminal/answered before arm time must not reach the escalation dispatch; root-only behavior stays byte-identical and a genuinely pending child gate (corroborated by 10-09) still wakes. Tracer acceptance: arm `--tree` on a root whose child has a recent already-answered permission → NO wake, sweep reports `permissions: 0`; add the E-29 three-replayed-transient regression (zero wakes). | 2 | 10-09 | WAKE-07 |
+| 10-11 | **GATE-01 CLI repair (CR-01 / WR-05).** Default `argv` to `sys.argv[2:]` inside both `_answer_permission_main` and `_list_permissions_main`; success = exit 0 with exactly one parseable JSON line, any error = exit 3 (binding-spec contract); subprocess tests spawn `python plugin/tools.py <subcommand> …` against a stub HTTP server via the `HERMES_OPENCODE_PORT` + temp-`HOME` service seam; replace the WR-05 source-substring assertion with behavior proofs; run the exact documented commands from the escalation `next_action` character for character. | 3 | — (wave bumped by test-file overlap) | GATE-01 |
 
-**Plan count: 8.**
+**Plan count: 3.**
 
 ---
 
-## Serialization note (why every wave is sequential)
+## Per-plan task sketch (each task = one TDD cycle + one commit)
 
-Every plan except 10-08 edits `plugin/watcher.py`, and 10-01/10-02/10-05/10-06/10-07 also edit `plugin/tools.py`; 10-01/10-02/10-05/10-06 edit `plugin/schemas.py`. File overlap forces one plan per wave — no parallel lanes in this phase. `depends_on` lists only technical prerequisites; the wave numbers already encode the file-conflict bumping.
+### 10-09 — Corroborate before escalating (Wave 1)
+Files: `plugin/watcher.py`, `tests/test_permission_gate.py`, `plugin/README.md`, `plugin/COVERAGE.md`
+1. **Tracer (RED→GREEN).** Extend the escalation path so `permission.asked` corroborates against the per-session list route before emitting the blocked wake; the RED test pins the E-29 shape (single-request GET 200 dict, per-session list `[]` → no wake, process keeps listening, cursor advances).
+2. **Global route + fail-closed + WR-04.** Also read `/permission/request`; suppress only when BOTH reads are confirmed empty; any unreadable route escalates (never a silent suppress); the auto-answer cap counts answered ids only. Tests for each branch; no reply POST on any corroboration read.
+3. **Docs + gate.** `plugin/README.md` and `plugin/COVERAGE.md` state the corroboration contract (both routes, fail-closed on unreadable, no wake when empty); run the baseline suite verbatim.
 
-## Files touched (all git-tracked or explicitly new)
+### 10-10 — Tree-mode re-delivery suppression (Wave 2, depends 10-09)
+Files: `plugin/watcher.py`, `tests/test_tree_watch.py`, `tests/test_permission_gate.py`, `plugin/README.md`
+1. **Tracer (RED→GREEN).** The named acceptance test: arm `--tree` on a root whose child carries a recent already-answered permission (arm-time sweep reports `permissions: 0`) → no wake; the waiter times out on its budget with no blocked/escalation payload.
+2. **Mechanism.** Establish the pre-arm suppression boundary in cursor state (additive persisted key, e.g. an arm-time high-water/created floor for tree members) so server re-delivery of pre-arm member events is dropped at the dispatch/replay path; root-only mode unchanged; a genuinely pending child gate still wakes.
+3. **E-29 regression + contract + docs.** Three consecutive replayed transient `permission.asked` frames in one arc → zero wakes; ten contractual keys unchanged at indices 0–9 with additive fields after; README tree-suppression note; baseline suite verbatim.
 
-`plugin/watcher.py`, `plugin/tools.py`, `plugin/__init__.py`, `plugin/schemas.py`, `plugin/README.md`, `plugin/COVERAGE.md` (new — move target), `scripts/session_tree.jq` (delete), `scripts/form_sweep.sh` (delete), `tests/test_session_tree_jq.py` (delete), `tests/test_watcher.py` (extend), `tests/test_registry.py` (new), `tests/test_tree_watch.py` (new), `tests/test_permission_gate.py` (new). No new packages (10-RESEARCH §Standard Stack: stdlib + existing httpx/pytest only).
+### 10-11 — CLI answer path (Wave 3, technical deps none)
+Files: `plugin/tools.py`, `tests/test_permission_cli.py` (new), `tests/test_permission_gate.py`, `plugin/README.md`, `plugin/COVERAGE.md`
+1. **Tracer (RED→GREEN, subprocess).** `python plugin/tools.py list-permissions --session-id ses_…` against a `http.server` stub wired through a temp `HOME` service.json + `HERMES_OPENCODE_PORT` → exit 0 and exactly one JSON line; today it exits 2 (`unrecognized arguments`), so the RED run reproduces CR-01 at the real entry.
+2. **answer-permission + exit contract.** `argv = sys.argv[2:] if argv is None else argv` in BOTH mains; subprocess proofs for pending→answered, 404→resolved, invalid id→error; exit 0 on success, exit 3 on every error (binding spec — update the `_answer_permission_main` docstring that currently promises 2).
+3. **WR-05 replacement + exact commands.** Replace `test_cli_dispatch_includes_permission_subcommands` source-substring assertions with callable + subprocess behavior; extract the documented command shapes from `plugin/README.md` / `_NEXT_ACTION_PERMISSION_ESCALATION` and execute them verbatim against the stub; baseline suite verbatim.
 
-## Phase-level artifacts the plans must declare
+---
 
-- New registered tools: `cancel_watch`, `list_watches` (→ 12 total).
-- New CLI subcommands (not registered): `answer-permission`, `list-permissions` (mirror the existing `watch` dispatch).
-- New watcher flags: `--watch-id`, `--tree`, `--stale-after-ms`; `--until` gains `stale`.
-- New tools.py params on `watch_session`: `watch_id`, `tree`, `stale_after_ms`.
-- New payload additive fields (after the contractual ten): `gate`, `catchup`, `tree`, `auto_answered`, `permission_id`; new status values `stale`, `cancelled` (exit 2 only).
-- New persistent surface: `~/.local/state/hermes-opencode-bridge/watches/registry.json` + `<watch_id>.cursor.json`.
-- New Python symbols: `resolve_tree` (closure port), `pid_alive`, registry read/write helpers, `is_safe_class`, safe-class answer helper, `replay_catchup`, `stale_age_ms`.
-- Deletions: `scripts/session_tree.jq`, `scripts/form_sweep.sh`, `tests/test_session_tree_jq.py`; `plugin/COVERAGE.md` is a move (source deleted at the old `.planning/phases/09-event-watch-wake/` path).
+## Coverage audit (goal-backward)
+
+| Source | Item | Covered by |
+|---|---|---|
+| GOAL (ROADMAP SC1 / WAKE-07) | “a delivered/stale event never re-fires” on the live tree path | 10-09 (escalation corroboration), 10-10 (re-delivery suppression) |
+| GOAL (ROADMAP SC5 / GATE-01) | “every gate a wake reports is answerable” | 10-11 (CLI entry + subprocess proof) |
+| REQ WAKE-07 | cursor + registry dedup/takeover, stale re-fires structurally prevented | 10-09, 10-10 |
+| REQ GATE-01 | list/answer routes reachable from the documented entry | 10-11 |
+| RESEARCH | E-21 check-before-answer, fail-closed matcher, T-10-28/29/30/32/33 invariants must survive | 10-09 Task 2 (no POST on corroboration reads), 10-11 Task 2 (no blind answer) |
+| CONTEXT D-10/D-11/AF-7 | `once`-only auto-answer, `gate: "permission"` steering, forms never auto-answered | preserved by 10-09/10-11 (no decision widening) |
+| CONTEXT D-12 / tool contract | route ledger stays in `plugin/COVERAGE.md`; tool count stays 12 (no new registered tool) | 10-09/10-10/10-11 doc tasks |
+| USER binding spec | all six bullets above | mapped in the binding table |
+
+**Not planned (catalogued in 10-REVIEW / 10-VERIFICATION, deliberately out of gap scope):** WR-01 (registry file lock), WR-02 (cancel generation check), WR-03 (probe/SIGTERM TOCTOU), IN-01 (hardcoded `auto_answered`), IN-02 (error text), IN-03 (phantom `cursor["types"]`), IN-04 (`--until` validation), IN-05 (index-based install assertions). None blocks the two failed SCs; a plan may absorb one only if it is free inside a task already touching that code. WR-04 is the exception — folded into 10-09 Task 2 because it directly lengthens E-29 escalation storms.
 
 ---
 
-## Fallback edge allocation (13/13 — none dropped)
+## Serialization note
 
-Per `specless_probe_fallback` (no SPEC.md; all 13 probe edges `unresolved`), each edge becomes an **explicit flagged assumption** in the owning plan's `must_haves`, never auto-resolved by backstop.
+All three plans touch `tests/test_permission_gate.py` (10-09/10-10 add escalation/tree tests; 10-11 replaces the WR-05 assertion), and 10-09/10-10 share `plugin/watcher.py`. File overlap forces one plan per wave even though 10-11 has no technical prerequisite. No parallel lanes.
 
-| # | Edge (verbatim gist) | Requirement | Plan that must author it |
-|---|---|---|---|
-| 1 | adjacency: two watches with equal `(session_id, event-type-set)` — merge, collide, or separate? | WAKE-07 | 10-01 |
-| 2 | empty: registry empty / single-element / null cursor | WAKE-07 | 10-01 |
-| 3 | ordering: equal sequences — is resume order specified and stable? | WAKE-07 | 10-01 |
-| 4 | unclassified — cancel during active SSE stream / cancel of already-dead pid / concurrent cancels | WAKE-08 | 10-02 |
-| 5 | concurrency: replay interrupted or parallel with a live waiter — what is guaranteed? | WAKE-09 | 10-07 |
-| 6 | unclassified — cycle in parentID chain / root session also watched separately / descendant created mid-watch | WAKE-10 | 10-03 (closure+mid-watch), 10-04 (root-also-watched role-split) |
-| 7 | boundary: exactly at `stale-after-ms` threshold — and one step either side | WAKE-11 | 10-05 |
-| 8 | precision: clock source for `time.updated` age — monotonic vs wall, timezone, missing `time.updated` default | WAKE-11 | 10-05 |
-| 9 | adjacency: permission arriving same tick as a form on the same session | GATE-01 | 10-06 |
-| 10 | empty: zero pending permissions at arm time | GATE-01 | 10-06 |
-| 11 | encoding: `requestID`/`action` string comparison — exact bytes vs normalized | GATE-01 | 10-06 |
-| 12 | ordering: multiple pending permissions — which is answered first, is it stable? | GATE-01 | 10-06 |
-| 13 | concurrency: two actors answer the same `requestID` (E-21 self-resolved race) | GATE-01 | 10-06 |
+## Files touched (all git-tracked)
 
-## Planned prohibitions (descriptor-less, `must_haves.prohibitions`, never auto-dismissed)
+`plugin/watcher.py`, `plugin/tools.py`, `plugin/README.md`, `plugin/COVERAGE.md`, `tests/test_permission_gate.py`, `tests/test_tree_watch.py`, `tests/test_permission_cli.py` (new). No new packages. Tracked-path check: `git ls-files` non-empty for every existing path above.
 
-- **10-01:** never re-fire an event already covered by the cursor; never write registry/cursor files outside `~/.local/state/hermes-opencode-bridge/watches/`.
-- **10-02:** never signal a pid before an `os.kill(pid, 0)` liveness probe; never let two arms leave two live waiters.
-- **10-03:** never include another project's sessions in the closure; never watch the root twice in the sweep set (E-19 role-split).
-- **10-04:** never leave `form_sweep.sh`/`session_tree.jq` alive once the tree watch ships (double-wake hazard).
-- **10-05:** never infer staleness from event arrival or SSE heartbeats (only `time.updated` age); never introduce a new exit code beyond 0/2/3.
-- **10-06:** never auto-answer a form (AF-7); never send `always` or `reject` automatically; never reply without check-before-answer.
-- **10-07:** never treat `200 text/html` as a working route; never skip catch-up silently when replay is unavailable.
-- **10-08:** never publish a tool count other than 12; never accept a live result before repo→installed sync + reload.
+## Detectors
 
----
+`api-coverage` and `assumption-delta` are re-run per-plan-run over the plan scope. These are internal defect fixes on existing routes with no new external capability and no singular→plural identity change; the 2026-12-08 phase scope returned `detected: false` for both. At OUTLINE stage no detector artifact (`COVERAGE.md`) is written — `plugin/COVERAGE.md` is the route ledger, not the API-matrix path.
 
 ## Flags to surface when the PLANs are written
 
-1. **MVP user-story shape:** the ROADMAP Phase 10 Goal is a long prose sentence, not `As a / I want to / so that`. Each PLAN.md will derive a user story from that Goal (not invent scope); per `planner-mvp-mode.md` this deviates from a `/gsd-mvp-phase`-supplied story — surface it to the user at plan-write time rather than blocking this outline.
-2. **A5 / D-02 (one-way):** GATE-01 ships without a 13th/14th registered tool (waiter-internal safe-class answer + `answer-permission`/`list-permissions` CLI subcommands). Needs PO confirmation when 10-06 is written; re-opening D-02 is a PO decision, not an executor's.
-3. **A1:** safe-class `action`/`resources` values are unobserved — 10-06 carries the field-verification task; matcher stays fail-closed until pinned.
-4. **A2 / Open Q6:** replay store unobserved (`log.synced` only). 10-07 plans best-effort replay + mandatory state-check catch-up; ROADMAP SC4 wording is delivered as "recoverable with stated degradation", not as guaranteed stored replay.
-5. **COVERAGE.md location:** move to `plugin/COVERAGE.md` (10-CONTEXT's reference) and DELETE the old `.planning/phases/09-event-watch-wake/` copy. Do **not** place the route ledger at `.planning/phases/10-watch-lifecycle-ops/COVERAGE.md` — the api-coverage seal gate validates that exact path as an API matrix.
-6. **api-coverage detector:** ran on the phase scope → `{"detected": false}` (real negative, 6480-char scope). No matrix is required and the seal gate will not block on a missing matrix; 10-08's route ledger is a route-contract ledger, not an API-coverage matrix.
-7. **assumption-delta scan:** `{"detected": false}` → no identity-model checkpoint.
-8. **Human deploy step:** `hermes gateway restart` + `status` (carried from 09-05) is required before the 12-tool registration is live; 10-08 declares it as a user step and gates acceptance on it.
+1. **Exit-code contract change (10-11):** error exits move 2 → 3 per the binding spec for `answer-permission`; the docstring and README must be updated in the same task.
+2. **Tree suppression mechanism is design intent only:** the per-plan run picks the persisted-key shape under TDD; it must not suppress a corroborated pending gate and must leave root-only behavior byte-identical.
+3. **Live field gate remains human:** E-27/E-29 re-observation in the field and the ten-command proof after the gateway reload stay human/UAT items; offline plans prove mechanism only.
+4. **No requirement row is flipped by these plans.** WAKE-07/GATE-01 re-complete only after green re-verification (REQUIREMENTS.md rows are `[ ]` / “Gaps Found” at HEAD).
 
 ## OUTLINE COMPLETE
