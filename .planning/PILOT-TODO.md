@@ -13,10 +13,10 @@
 - [x] 10-02 (wave 2) — registry takeover + cancel_watch/list_watches, 12-tool contract (WAKE-08) ; `f4c88b6` + `10-02-SUMMARY.md`
 - [x] 10-03 (wave 3) — tree watch coverage (`tree: true`, closure from one session scan, full/degraded coverage, 12 levels) (WAKE-10) ; `26abebd` + `10-03-SUMMARY.md`, suite 170/14
 - [x] 10-04 (wave 4) — arm-time tree sweep (descendant forms/permissions wake the root) + stopgap retired (`scripts/form_sweep.sh`, `session_tree.jq` deleted) ; `9032f92`, `10-04-SUMMARY.md`
+- [x] 10-05 (wave 5) — WAKE-11 stale poller (`--until stale`, `--stale-after-ms`), frozen session wakes as additive `stale` on exit 2 ; `83f09f0`..`0752953`, `10-05-SUMMARY.md`
 
 ## In progress
-- [ ] 10-05 (wave 5, dep 10-02) — executor `ses_da570c7afffeHiy10cUmFwmIhp`, busy 12:27
-- [ ] 10-06 (wave 6, dep 10-04 + 10-05)
+- [ ] 10-06 (wave 6, dep 10-04 + 10-05) — awaiting dispatch
 - [ ] 10-07 (wave 7, dep 10-01)
 - [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
 
