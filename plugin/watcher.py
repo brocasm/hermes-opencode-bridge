@@ -1091,7 +1091,11 @@ def _pending_list_carries_request(client, path, request_id):
             payload = resp.json()
         except Exception:
             continue
-        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        # WR-02 (phase-10 review / T-10-49): a dict body WITHOUT a "data" key
+        # is a malformed shape — unreadable, NEVER a confirmed-empty list.
+        # Only an explicit list (under "data", or a bare list) is readable;
+        # anything else falls through the attempts to "unconfirmed".
+        items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
             continue
         for item in items:
