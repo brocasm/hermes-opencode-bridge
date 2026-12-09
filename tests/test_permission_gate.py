@@ -68,7 +68,10 @@ class _PGFakeClient:
                  permission_single_exc=None, permission_post_status=204,
                  sessions=None, permissions_by_session=None,
                  forms_by_session=None, permissions_global=None,
-                 permission_list_exc=None):
+                 permission_list_exc=None, permission_global_exc=None,
+                 permission_session_exc=None,
+                 permission_list_drain_after_first=None,
+                 permission_single_status_by_id=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.frames = frames if frames is not None else []
@@ -91,6 +94,22 @@ class _PGFakeClient:
         # every GET — the corroboration fail-closed ("unreadable") seam. None keeps
         # the readable-list default so the current suite is unchanged.
         self.permission_list_exc = permission_list_exc
+        # WAKE-07 (10-09 Task 2): raise ONLY on the global /permission/request
+        # route (the per-session list stays readable) — the global-unreadable seam.
+        self.permission_global_exc = permission_global_exc
+        # WAKE-07 (10-09 Task 2): raise ONLY on the per-session list route (the
+        # global list stays readable) — the per-session-unreadable seam, the
+        # symmetric counterpart of permission_global_exc for the fail-closed proof.
+        self.permission_session_exc = permission_session_exc
+        # WAKE-07 (10-09 Task 2): session ids whose per-session list returns its
+        # items on the FIRST read then [] on later reads — an arm-time sweep sees
+        # the hit but the wake-time corroboration sees it gone (drain seam).
+        self.permission_list_drain_after_first = set(permission_list_drain_after_first or ())
+        self._perm_list_reads = {}  # sid -> read count, for the drain seam
+        # WAKE-07 (10-09 Task 2): per-request-id status override for the single
+        # permission GET (e.g. 404 for resolved ids, 200 for pending ones), so the
+        # answer-cap test can mix resolved and pending gates in one run.
+        self.permission_single_status_by_id = dict(permission_single_status_by_id or {})
         # Write captures (AF-7 / T-10-18 proof): every POST, and permission
         # reply POSTs only.
         self.posts = []
@@ -112,31 +131,47 @@ class _PGFakeClient:
         if len(parts) == 4 and parts[0] == "session" and parts[2] == "permission":
             if self.permission_single_exc is not None:
                 raise self.permission_single_exc
+            rid = parts[3]
             body = self.permission_single
             if not isinstance(body, dict):
                 # Fall back to the matching request in the per-session list so an
                 # arm-time handoff's check-before-answer sees the real body.
-                rid = parts[3]
                 for item in self.permissions_by_session.get(parts[1], []):
                     if isinstance(item, dict) and item.get("id") == rid:
                         body = item
                         break
             body = body if isinstance(body, dict) else {}
-            return _PGResp(payload=body, status=self.permission_single_status)
+            status = self.permission_single_status
+            if rid in self.permission_single_status_by_id:
+                status = self.permission_single_status_by_id[rid]
+            return _PGResp(payload=body, status=status)
         # Global pending-permission list: /permission/request (list-permissions
         # CLI with no --session-id).
         if path == "/permission/request":
             if self.permission_list_exc is not None:
                 raise self.permission_list_exc
+            if self.permission_global_exc is not None:
+                raise self.permission_global_exc
             return _PGResp(payload={"data": self.permissions_global})
         # Per-session permission list: /session/<sid>/permission. GATE-01 (10-06)
         # arm-time tests seed pending permissions here; a reply POST removes them.
         # WAKE-07 gap closure (10-09): permission_list_exc makes this route (and
         # the global one above) raise — the corroboration fail-closed seam.
+        # permission_list_drain_after_first: items on the first read, [] after.
         if path.endswith("/permission"):
             if self.permission_list_exc is not None:
                 raise self.permission_list_exc
+            if self.permission_session_exc is not None:
+                raise self.permission_session_exc
             sid = parts[1] if len(parts) >= 2 else ""
+            self._perm_list_reads[sid] = self._perm_list_reads.get(sid, 0) + 1
+            # Drain seam: keep the arm-time handoff's two initial fetches (the
+            # sweep hit + `_first_pending_permission_request`) returning items,
+            # then drain the WAKE-time corroboration read (and the re-sweep) to
+            # [] — so the sweep sees the hit but the corroboration sees it gone.
+            if sid in self.permission_list_drain_after_first \
+                    and self._perm_list_reads[sid] > 2:
+                return _PGResp(payload={"data": []})
             return _PGResp(payload={"data": self.permissions_by_session.get(sid, [])})
         if path.endswith("/form"):
             sid = parts[1] if len(parts) >= 2 else ""
@@ -453,6 +488,197 @@ def test_corroboration_unreadable_list_escalates(
     assert payload["auto_answered"] is False
     assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
     assert marker not in payload["detail"], "no server text may leak into detail"
+
+
+# --- WAKE-07 (10-09 Task 2): BOTH pending-list routes, fail-closed on
+# unreadable, arm-time corroboration, and the answer-cap that counts real answers.
+
+def test_corroborate_helper_routes(monkeypatch):
+    """Direct helper contract (T-10-48/T-10-49): "empty" ONLY when BOTH routes
+    are readable and neither carries the id; "present" when EITHER carries it;
+    "unconfirmed" when ANY route is unreadable (fail-closed). An invalid id
+    issues no request and fails closed."""
+    req = {"id": "per_1", "sessionID": "ses_a", "action": "read",
+           "resources": ["/root/project/README.md"]}
+    # (1) both readable, neither carries the id -> empty
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": []},
+                    permissions_global=[])
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "empty"
+    # (2) per-session present + global empty -> present
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": [req]},
+                    permissions_global=[])
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "present"
+    # (3) per-session empty + global present -> present
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": []},
+                    permissions_global=[req])
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "present"
+    # (4) per-session unreadable + global readable-empty -> unconfirmed
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": []},
+                    permissions_global=[],
+                    permission_session_exc=httpx.ReadTimeout("x"))
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "unconfirmed"
+    # (5) per-session readable-empty + global unreadable -> unconfirmed
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": []},
+                    permissions_global=[],
+                    permission_global_exc=httpx.ReadTimeout("x"))
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "unconfirmed"
+    # (6) both unreadable -> unconfirmed
+    fake = _pg_mock(monkeypatch, permissions_by_session={"ses_a": []},
+                    permissions_global=[],
+                    permission_list_exc=httpx.ReadTimeout("x"))
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "per_1") == "unconfirmed"
+    # invalid id: no request issued, fail closed
+    fake = _pg_mock(monkeypatch)
+    assert watcher._corroborate_permission_pending(fake, "ses_a", "../bad") == "unconfirmed"
+    assert fake.get_paths == [], "an invalid id must issue no request"
+
+
+def test_corroboration_global_route_present_escalates(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """A request present ONLY on the global /permission/request route (the
+    per-session list readable-empty) still escalates — one blocked wake, zero
+    POSTs ("present" via the global route)."""
+    req = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+           "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permission_single=req, permission_single_status=200,
+                    permissions_by_session={"ses_a": []},
+                    permissions_global=[req])
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == []
+    assert fake.posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+
+
+def test_corroboration_unreadable_global_escalates(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Fail-closed (T-10-48): the per-session list is readable-empty but the
+    global route raises -> "unconfirmed" -> escalate (one blocked wake, zero
+    POSTs). A single unreadable route never suppresses."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permissions_by_session={"ses_a": []},
+                    permission_global_exc=httpx.ReadTimeout("ZZZ_GLOBAL_EXC_ZZZ"))
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert "ZZZ_GLOBAL_EXC_ZZZ" not in payload["detail"]
+
+
+def test_corroboration_both_empty_suppresses(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """BOTH pending-list routes readable and neither carries the request ->
+    "empty" -> NO wake; the run keeps listening to its timeout and the cursor
+    advances past the stale frame."""
+    frame = _pg_permission_frame("ses_a", request_id="per_1",
+                                 action="shell", resources=["rm -rf /x"])
+    fake = _pg_mock(monkeypatch, frames=[frame],
+                    permissions_by_session={"ses_a": []},
+                    permissions_global=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300"])
+    assert code == 2
+    payload = _one_line(capsys)
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload
+    assert fake.permission_posts == []
+    cursor = watcher.read_cursor("watch-ses_a")
+    assert cursor["last_created"] >= frame["created"]
+
+
+def test_flap_empty_then_present_never_suppresses(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """A stale (corroborated-empty) frame followed by a still-present frame never
+    lets the first suppression swallow the second — suppression is per-frame, so
+    a flap cannot mask a real pending gate."""
+    stale = _pg_permission_frame("ses_a", request_id="per_1",
+                                 action="shell", resources=["rm -rf /x"],
+                                 created=1796666807050)
+    present_req = {"id": "per_2", "sessionID": "ses_a", "action": "shell",
+                   "resources": ["rm -rf /y"]}
+    present = _pg_permission_frame("ses_a", request_id="per_2",
+                                   action="shell", resources=["rm -rf /y"],
+                                   created=1796666807250)
+    # per_1 is NOT in the list (stale -> empty -> suppress); per_2 IS (present).
+    fake = _pg_mock(monkeypatch, frames=[stale, present],
+                    permissions_by_session={"ses_a": [present_req]})
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked", "the present gate must still wake"
+    assert payload["gate"] == "permission"
+    assert payload["permission_id"] == "per_2"
+
+
+def test_answer_cap_counts_only_actual_answers(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """WR-04 (10-09 Task 2): the per-arc auto-answer cap counts ACTUAL "once"
+    answers only. Five RESOLVED gates (single GET 404 -> skip) do NOT consume the
+    cap, so the five SAFE gates that follow are ALL answered (len(posts)==5) and
+    the trailing done wake reports auto_answered "once" with no early escalation."""
+    resolved_ids = [f"per_r{i}" for i in range(1, 6)]
+    safe_ids = [f"per_s{i}" for i in range(1, 6)]
+    frames = []
+    for rid in resolved_ids + safe_ids:
+        frames.append(_pg_permission_frame("ses_a", request_id=rid,
+                                           created=1796666807000 + len(frames)))
+    frames.append(_pg_done_frame("ses_a"))
+    status_by_id = {rid: 404 for rid in resolved_ids}  # resolved ids -> 404
+    safe_reqs = [{"id": rid, "sessionID": "ses_a", "action": "read",
+                  "resources": ["/root/project/README.md"]} for rid in safe_ids]
+    fake = _pg_mock(monkeypatch, frames=frames,
+                    permission_single_status_by_id=status_by_id,
+                    permissions_by_session={"ses_a": list(safe_reqs)})
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert len(fake.permission_posts) == 5, \
+        f"five resolved gates must not consume the cap; got {len(fake.permission_posts)} posts"
+    assert watcher._PERMISSION_MAX_AUTO_ANSWERS == 5
+    payload = _one_line(capsys)
+    assert payload["status"] == "done"
+    assert payload["auto_answered"] == "once"
+
+
+def test_arm_time_corroboration_suppresses_resolved_between_sweep_and_wake(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Arm-time corroboration (10-09 Task 2): a destructive permission hit whose
+    request resolves between the sweep and the wake-time corroboration (drain
+    seam: the child list keeps its items for the handoff's first fetches then
+    drains) produces NO wake, no POST — the watch continues to its idle/root
+    check and times out (exit 2)."""
+    destructive = {"id": "per_9", "sessionID": "ses_child", "action": "shell",
+                   "resources": ["rm -rf /"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[],
+                    sessions=_pg_tree_sessions(),
+                    permissions_by_session={"ses_child": [destructive]},
+                    permission_list_drain_after_first={"ses_child"})
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-arm",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    assert code == 2, "a corroborated-empty arm-time gate must not wake blocked"
+    payload = _one_line(capsys)
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload
+    assert fake.permission_posts == []
+    assert fake.posts == []
 
 
 # --- Task 2 (10-06 / GATE-01): safe-class matcher discipline, the arm-time
