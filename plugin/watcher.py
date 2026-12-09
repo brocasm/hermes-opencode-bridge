@@ -818,6 +818,22 @@ def main(argv=None):
     code, result = run(args.session_id, until, args.timeout_ms,
                        loop_through_blocked=args.loop_through_blocked,
                        watch_id=args.watch_id)
+    # Record the terminal state in the registry (WAKE-07): status + exit_code +
+    # finished_at merge into the entry WITHOUT touching generation (the arm owns
+    # it — D-01). A persistence failure must never alter the exit code or the
+    # single JSON line: every state-dir error is swallowed. An unresolvable id
+    # skips the write entirely — no file is created for a bad id (run() already
+    # returned the setup-error payload with exit 3 before any registry write).
+    record_watch_id = _resolve_watch_id(args.session_id, args.watch_id)
+    if record_watch_id is not None:
+        try:
+            update_registry_entry(record_watch_id, {
+                "status": result.get("status"),
+                "exit_code": code,
+                "finished_at": int(time.time() * 1000),
+            })
+        except Exception:
+            pass
     # Exactly one stdout line: the wake payload the gateway delivers.
     print(json.dumps(_build_payload(result, args.session_id, until)))
     return code
