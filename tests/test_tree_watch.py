@@ -353,3 +353,116 @@ def test_tree_payload_after_ten_contractual_keys(monkeypatch, capsys, watches_di
                                 if ln.strip()][0])
     assert "tree" not in plain_payload
     assert list(plain_payload)[:10] == contractual
+
+
+# --- Task 1 (10-04 / WAKE-10): the arm-time forms+permissions tree sweep ----
+# E-14 field evidence (10-CONTEXT D-06): GET /session/<orchestrator>/form and
+# /permission both returned [] while frm_2548b08ee0016MlQZkMpkbi0aj sat on the
+# CHILD session. A watch rooted only at the orchestrator is blind to it; the
+# arm-time sweep is not. The sweep is READ-ONLY (AF-7 / T-10-18): it never
+# POSTs a reply, so every sweep test proves fake.posts == [].
+
+SWEEP_FORM_ID = "frm_2548b08ee0016MlQZkMpkbi0aj"
+
+
+def test_sweep_finds_form_on_descendant(monkeypatch, capsys, watches_dir):
+    """Tracer (E-14 regression): a form on a DESCENDANT wakes the ROOT watch.
+
+    Root /form and /permission are EMPTY (exactly E-14) while the child holds
+    the form. Arm → --tree → exit 0 with exactly one stdout line: status
+    blocked, the contractual session_id stays the ROOT, form_confirmed True,
+    and the child is named ONLY inside tree.sweep.hit.
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[],
+        session=_root_session(),
+        sessions=_tree_sessions(),
+        forms=[],
+        forms_by_session={"ses_child": [{"id": SWEEP_FORM_ID}]},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-e14",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "blocked"
+    assert payload["matched"] == "blocked"
+    assert payload["session_id"] == "ses_root", "the contractual session_id stays the root"
+    assert payload["form_confirmed"] is True
+
+    expected_action = getattr(watcher, "_NEXT_ACTION_SWEEP_BLOCKED", None)
+    assert expected_action is not None, "_NEXT_ACTION_SWEEP_BLOCKED is not defined"
+    assert payload["next_action"] == expected_action
+
+    tree = payload.get("tree") or {}
+    assert tree.get("sweep") is not None, "tree.sweep is missing — the arm-time sweep never ran"
+    assert tree == {
+        "root": "ses_root",
+        "resolved": 1,
+        "coverage": "full",
+        "fired_session_id": None,
+        "sweep": {"checked": 2, "forms": 1, "permissions": 0,
+                  "coverage": "full",
+                  "hit": {"session_id": "ses_child", "gate": "form"}},
+    }
+    # T-9-02: no session id and no server text in the contractual fields —
+    # the child appears only inside tree.sweep.hit.
+    assert "ses_child" not in payload["detail"]
+    assert "ses_child" not in payload["next_action"]
+    # AF-7 / T-10-18: read-only at arm time.
+    assert fake.posts == []
+
+
+def test_sweep_clear_arms_and_waits(monkeypatch, capsys, watches_dir):
+    """A clear sweep changes nothing: the watch arms and waits exactly as
+    10-03 left it — root done frame wakes exit 0 as done, tree.sweep.hit is
+    None, coverage "full", and checked == 1 + resolved (root + every member)."""
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_root")],
+        session=_root_session(),
+        sessions=_tree_sessions(),
+        forms=[],
+        permissions=[],
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-clear",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done"
+    tree = payload.get("tree") or {}
+    sweep = tree.get("sweep")
+    assert sweep is not None, "tree.sweep is missing — the arm-time sweep never ran"
+    assert sweep["hit"] is None
+    assert sweep["coverage"] == "full"
+    assert sweep["checked"] == 1 + tree["resolved"], "root first, then every member once"
+    assert fake.posts == []
+
+
+def test_sweep_not_run_without_tree(monkeypatch, capsys, watches_dir):
+    """Without --tree no sweep runs at all: zero /permission GETs and no
+    `tree` key — the Phase 9 / 10-03 root-only path stays byte-identical."""
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_root")],
+        session=_root_session(),
+        sessions=_tree_sessions(),
+        forms_by_session={"ses_child": [{"id": SWEEP_FORM_ID}]},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-off",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done"
+    assert "tree" not in payload, "a non-tree payload carries no tree key"
+    assert fake.permission_attempts == 0, "no /permission GET without --tree"
+    assert fake.posts == []

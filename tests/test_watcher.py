@@ -51,6 +51,19 @@ class _FakeResp:
         return False
 
 
+def _path_session_id(path):
+    """Session id carried by a ``/session/<id>[/<tail>]`` fake-client path.
+
+    Returns None for the bare ``/session`` list scan, so a test can tell "the
+    sweep asked about no particular session" from "it asked about a bad one".
+    """
+    parts = [p for p in path.split("/") if p]
+    # ["session", "<sid>"] or ["session", "<sid>", "form"|"permission"]
+    if len(parts) >= 2 and parts[0] == "session":
+        return parts[1]
+    return None
+
+
 class _FakeWatcherClient:
     """Stand-in for the httpx client the watcher uses.
 
@@ -69,7 +82,10 @@ class _FakeWatcherClient:
 
     def __init__(self, session=None, forms=None, frames=None, raw_lines=None,
                  session_exc=None, forms_exc=None, stream_exc=None, forms_fn=None,
-                 sessions=None, sessions_fn=None, sessions_exc=None):
+                 sessions=None, sessions_fn=None, sessions_exc=None,
+                 forms_by_session=None, permissions=None,
+                 permissions_by_session=None, form_exc_sessions=None,
+                 permission_exc_sessions=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -88,10 +104,24 @@ class _FakeWatcherClient:
         self.sessions = sessions
         self.sessions_fn = sessions_fn
         self.sessions_exc = sessions_exc
+        # Arm-time tree sweep (10-04 / WAKE-10): per-session form and
+        # permission lists, so a gate can sit on a DESCENDANT while the root's
+        # own list is empty (E-14). ``*_exc_sessions`` makes one session's
+        # check raise (degradation tests). Every default preserves the
+        # pre-10-04 suite: empty forms/permissions everywhere.
+        self.forms_by_session = forms_by_session or {}
+        self.permissions = permissions if permissions is not None else []
+        self.permissions_by_session = permissions_by_session or {}
+        self.form_exc_sessions = form_exc_sessions or set()
+        self.permission_exc_sessions = permission_exc_sessions or set()
         self.last_params = None
         self.stream_opened = False
         self.form_attempts = 0
         self.session_list_attempts = 0
+        # Read-only proof (AF-7 / T-10-18): every POST the sweep could issue.
+        self.posts = []
+        self.permission_attempts = 0
+        self.form_get_paths = []
 
     def __enter__(self):
         return self
@@ -110,16 +140,41 @@ class _FakeWatcherClient:
                 return _FakeResp(payload={"data": self.sessions_fn(self.session_list_attempts)})
             return _FakeResp(payload={
                 "data": self.sessions if self.sessions is not None else []})
+        # /permission BEFORE /form: the arm-time tree sweep (10-04) reads both
+        # per member, and the permission tail must never fall through to the
+        # /session/<id> branch below.
+        if path.endswith("/permission"):
+            self.permission_attempts += 1
+            sid = _path_session_id(path)
+            if sid in self.permission_exc_sessions:
+                raise RuntimeError(f"permission list unreachable for {sid}")
+            items = self.permissions_by_session.get(sid, self.permissions)
+            return _FakeResp(payload={"data": items})
         if path.endswith("/form"):
             self.form_attempts += 1
+            self.form_get_paths.append(path)
+            sid = _path_session_id(path)
+            if sid in self.form_exc_sessions:
+                raise RuntimeError(f"form list unreachable for {sid}")
             if self.forms_exc is not None:
                 raise self.forms_exc
-            forms = (self.forms_fn(self.form_attempts)
-                     if self.forms_fn is not None else self.forms)
+            if self.forms_fn is not None:
+                forms = self.forms_fn(self.form_attempts)
+            else:
+                forms = self.forms_by_session.get(sid, self.forms)
             return _FakeResp(payload={"data": forms})
         if self.session_exc is not None:
             raise self.session_exc
         return _FakeResp(payload={"data": self.session})
+
+    def post(self, path, json=None, **kw):
+        """Record every write the watcher could issue (AF-7 / T-10-18 proof).
+
+        The arm-time sweep is READ-ONLY: a test asserting ``fake.posts == []``
+        proves no form was auto-answered and no permission decided.
+        """
+        self.posts.append({"path": path, "json": json})
+        return _FakeResp(payload={}, status=204)
 
     def stream(self, method, path, params=None, timeout=None, **kw):
         self.stream_opened = True
@@ -136,13 +191,21 @@ class _FakeWatcherClient:
 def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   session_exc=None, forms_exc=None, raw_lines=None,
                   stream_exc=None, forms_fn=None, sessions=None,
-                  sessions_fn=None, sessions_exc=None):
+                  sessions_fn=None, sessions_exc=None,
+                  forms_by_session=None, permissions=None,
+                  permissions_by_session=None, form_exc_sessions=None,
+                  permission_exc_sessions=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
                               forms_exc=forms_exc, stream_exc=stream_exc,
                               forms_fn=forms_fn, sessions=sessions,
-                              sessions_fn=sessions_fn, sessions_exc=sessions_exc)
+                              sessions_fn=sessions_fn, sessions_exc=sessions_exc,
+                              forms_by_session=forms_by_session,
+                              permissions=permissions,
+                              permissions_by_session=permissions_by_session,
+                              form_exc_sessions=form_exc_sessions,
+                              permission_exc_sessions=permission_exc_sessions)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
