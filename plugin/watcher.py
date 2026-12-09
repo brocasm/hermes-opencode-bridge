@@ -115,6 +115,23 @@ POLL_INTERVAL_S = 2.0
 SSE_READ_TIMEOUT_S = 25.0
 MAX_CONSECUTIVE_ERRORS = 15
 
+# WAKE-11 (10-05 / D-07): the stale poller's OWN cadence. It is independent of
+# the SSE error budget — it never feeds or reads MAX_CONSECUTIVE_ERRORS
+# (Pitfall 5): a quiet window polls for staleness without counting as a stream
+# error, and a stale tick never resets the SSE error counter.
+STALE_POLL_INTERVAL_S = 60.0
+
+
+def _now_ms():
+    """Wall-clock epoch milliseconds — the single injectable clock source.
+
+    Every stale computation reads time through this (tests monkeypatch it);
+    never compare a server wall-clock timestamp against ``time.monotonic()``
+    (Research Pattern 4 / precision edge: the server's ``time.updated`` is
+    wall-clock epoch ms, and monotonic is incomparable with it).
+    """
+    return int(time.time() * 1000)
+
 
 class _DeadlineReached(Exception):
     """Private signal: the run() budget expired.
@@ -123,6 +140,24 @@ class _DeadlineReached(Exception):
     included) and caught by ``run()`` so a quiet or silent stream exits 2 at
     ``timeout_ms`` instead of churning reconnects or exiting 3 early (T-9-06).
     """
+
+
+class _StaleTick(Exception):
+    """Private signal: the stale poller fired (WAKE-11 / D-08).
+
+    Raised by the ``_stale_eval``/``_tick`` closures inside ``_run_watch`` and
+    caught there, so a frozen session exits 2 as the additive ``stale`` status —
+    or, when ``displaced``, as the labeled ``cancelled`` non-event (10-02
+    ordering: displacement is checked BEFORE any liveness read). Never crosses
+    into the broad ``except Exception`` handler.
+    """
+
+    def __init__(self, displaced=False, age_ms=0, last_updated=None, source=None):
+        super().__init__()
+        self.displaced = displaced
+        self.age_ms = age_ms
+        self.last_updated = last_updated
+        self.source = source
 
 # Machine-readable re-arm rule (D-03): exactly re-arm-fresh | drop.
 # `cancelled` (D-08, additive on exit 2): a displaced/replaced waiter is a
@@ -133,6 +168,9 @@ _REARM_BY_STATUS = {
     "timeout": "drop",
     "error": "drop",
     "cancelled": "drop",
+    # WAKE-11 / D-08 (additive on exit 2): a frozen session is a labeled
+    # non-event — never re-arm blindly from it.
+    "stale": "drop",
 }
 
 # Human-readable guidance, plugin-authored constants only (T-9-02): server-
@@ -146,6 +184,13 @@ _NEXT_ACTION_BY_STATUS = {
     # non-event — never a misleading done/blocked wake (Pattern 1 semantics).
     "cancelled": ("Watch cancelled or replaced — this wake is a labeled "
                   "non-event; no action. Re-arm only if a wait is still needed."),
+    # WAKE-11 / D-08 (plugin-authored constant, T-9-02: never interpolate
+    # server text): the session stopped updating and may be frozen — inspect
+    # before deciding; never auto re-arm.
+    "stale": ("Session has not updated for the stale threshold — it may be "
+              "frozen. Inspect the session state (list_sessions / session "
+              "messages / list_pending_forms) and decide whether to re-arm; "
+              "never auto re-arm."),
 }
 
 # Unconfirmed blocked (form check failed every attempt, D-07/T-9-04): the
@@ -684,6 +729,77 @@ def _session_done(session):
     return bool(t.get("idle") and t.get("busy", 0) > t.get("created", 0))
 
 
+def stale_age_ms(session, now_ms=None):
+    """Wall-clock age (ms) of a session's last update, or None when unknown.
+
+    Reads ``time.updated``, else ``time.created``, else None (both missing is
+    the FRESH default — never a fabricated frozen wake). The timestamp is
+    coerced to int inside try/except (a non-numeric value counts as missing).
+    Negatives clamp to 0: a server timestamp ahead of a lagging local clock is
+    age 0, never an immediate stale. ``now_ms`` defaults to ``_now_ms()`` — the
+    single injectable wall-clock source — never ``time.monotonic`` (Research
+    Pattern 4 / precision edge: the server timestamp is wall-clock epoch and
+    monotonic is incomparable with it).
+    """
+    if not isinstance(session, dict):
+        return None
+    t = session.get("time")
+    t = t if isinstance(t, dict) else {}
+    ts = t.get("updated")
+    if ts is None:
+        ts = t.get("created")
+    if ts is None:
+        return None
+    try:
+        ts = int(ts)
+    except (TypeError, ValueError):
+        return None
+    now = _now_ms() if now_ms is None else now_ms
+    return max(0, now - ts)
+
+
+def _stale_state(client, session_id, stale_after_ms, session=None):
+    """Liveness state for the ROOT session: ``(is_stale, age_ms, last_updated, source)``.
+
+    ``source`` is ``"updated"`` | ``"created"`` | ``"none"`` | ``"error"``.
+    ``is_stale`` is False for ``"none"``/``"error"`` — a missing or unreadable
+    timestamp is NEVER read as frozen (D-07: a failed liveness read must not
+    fabricate a wake). The comparison is STRICTLY greater than ``stale_after_ms``
+    (exclusive at the threshold). Fetches with ``_session_payload`` only when
+    ``session`` is None; any exception is swallowed -> ``(False, 0, None,
+    "error")`` and never raises. Tree staleness is ROOT-only (Research Pattern
+    4 / D-07): this is always called with the root ``session_id``, never a
+    descendant's timestamp.
+    """
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return (False, 0, None, "error")
+    if session is None:
+        try:
+            session = _session_payload(client, session_id)
+        except Exception:
+            return (False, 0, None, "error")
+    if not isinstance(session, dict):
+        return (False, 0, None, "none")
+    t = session.get("time")
+    t = t if isinstance(t, dict) else {}
+    updated = t.get("updated")
+    created = t.get("created")
+    ts = updated
+    source = "updated"
+    if ts is None:
+        ts = created
+        source = "created"
+    if ts is None:
+        return (False, 0, None, "none")
+    try:
+        ts = int(ts)
+    except (TypeError, ValueError):
+        return (False, 0, None, "none")
+    age = max(0, _now_ms() - ts)
+    return (age > stale_after_ms, age, ts, source)
+
+
 def _match_outcome(session, matched):
     """Session outcome for a done match; known outcomes only, else None."""
     if matched != "done" or not isinstance(session, dict):
@@ -855,13 +971,18 @@ def _poll_resolution(client, session_id, deadline):
     return False
 
 
-def _iter_sse(client, types, deadline=None):
+def _iter_sse(client, types, deadline=None, on_tick=None):
     """Yield parsed SSE events (dicts with type/data) for the given types.
 
     ``deadline`` is a ``time.monotonic()`` budget checked at the top of every
     line — BEFORE the blank/comment/data-prefix skip — so comment-only
     heartbeats also observe it and a quiet stream raises ``_DeadlineReached``
     instead of blocking past the budget (Pitfall 2 / T-9-06).
+
+    ``on_tick`` (WAKE-11 / 10-05) is called immediately AFTER that deadline
+    check and BEFORE the skip, so a server heartbeat line ticks the stale
+    poller too. The tick is a clock, never a liveness signal: it does not reset
+    ``last_updated`` nor count toward any error budget (Pitfall 5).
     """
     import httpx
 
@@ -876,6 +997,8 @@ def _iter_sse(client, types, deadline=None):
         for line in resp.iter_lines():
             if deadline is not None and time.monotonic() >= deadline:
                 raise _DeadlineReached()
+            if on_tick is not None:
+                on_tick()
             if not line or line.startswith(":") or not line.startswith("data: "):
                 continue
             try:
@@ -928,8 +1051,38 @@ def _timeout_result(arc):
     return _arc_result(result, arc)
 
 
+def _stale_result(age_ms, last_updated, source, threshold_ms, arc):
+    """Additive ``stale`` wake result (WAKE-11 / D-08, exit 2).
+
+    ``detail`` names the frozen age in whole minutes; the additive ``stale``
+    object carries the exact age/threshold/last_updated/source so the gateway
+    can act on it. ``rearm``/``next_action`` come from the plugin-authored
+    maps only (T-9-02: never interpolate server text). Loop context rides on
+    through ``_arc_result`` (D-04), so a loop-mode stale wake keeps its arc.
+    """
+    result = _mk_result("stale", None, f"no update for {age_ms // 60000} min (frozen?)")
+    result["stale"] = {"age_ms": age_ms, "threshold_ms": threshold_ms,
+                       "last_updated": last_updated, "source": source}
+    return _arc_result(result, arc)
+
+
+def _stale_exit(tick, arc, stale_after_ms):
+    """Map a ``_StaleTick`` to its ``(code, result)`` exit — one semantic, one place.
+
+    Displaced -> the exact 10-02 ``cancelled`` result (a labeled non-event,
+    never a misleading stale wake; D-08). Otherwise -> the additive ``stale``
+    result on exit 2 (D-08: stale rides the frozen exit code, never a new one).
+    Shared by every ``except _StaleTick`` site so the handler logic lives once.
+    """
+    if tick.displaced:
+        return 2, _arc_result(_mk_result("cancelled", None,
+                             "watch cancelled or replaced (no action)"), arc)
+    return 2, _stale_result(tick.age_ms, tick.last_updated, tick.source,
+                            stale_after_ms, arc)
+
+
 def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None,
-        tree=False):
+        tree=False, stale_after_ms=None):
     """Thin public wrapper (10-02): _run_core + generation-guarded exit record.
 
     Keeps the 10-01 signature and contract. The registry exit record moved
@@ -942,18 +1095,32 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
     ``tree`` (10-03 / WAKE-10, per-call opt-in, default OFF) widens the
     membership set to the root's parentID descendant closure; the wake
     contract is unchanged and the additive ``tree`` key rides on every exit.
+
+    ``stale_after_ms`` (10-05 / WAKE-11, D-07): liveness threshold in ms, used
+    only when ``"stale"`` is in ``until``. Defaults to 1800000 (30 min); a
+    bool, a non-int, or a value outside 1000..86400000 is rejected with exit 3
+    (the existing error code — D-08 freezes 0/2/3, never a new code). When
+    ``stale`` is absent this parameter is inert and behavior is unchanged.
     """
+    if "stale" in (until or []):
+        if stale_after_ms is None:
+            stale_after_ms = 1800000
+        if (isinstance(stale_after_ms, bool) or not isinstance(stale_after_ms, int)
+                or stale_after_ms < 1000 or stale_after_ms > 86400000):
+            return 3, _mk_result("error", None,
+                                 "stale_after_ms must be an integer between 1000 and 86400000")
     state = {}
     code, result = _run_core(session_id, until, timeout_ms,
                              loop_through_blocked=loop_through_blocked,
-                             watch_id=watch_id, state=state, tree=tree)
+                             watch_id=watch_id, state=state, tree=tree,
+                             stale_after_ms=stale_after_ms)
     _record_exit(_resolve_watch_id(session_id, watch_id),
                  state.get("generation"), result.get("status"), code)
     return code, result
 
 
 def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
-              watch_id=None, state=None, tree=False):
+              watch_id=None, state=None, tree=False, stale_after_ms=None):
     """Tree fan-out wrapper (10-03): _run_watch + additive tree coverage.
 
     Builds the membership set and the tree state, runs the watch, and attaches
@@ -977,13 +1144,14 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
     code, result = _run_watch(session_id, until, timeout_ms,
                               loop_through_blocked=loop_through_blocked,
                               watch_id=watch_id, state=state, tree=tree,
-                              tree_state=tree_state, watched={session_id})
+                              tree_state=tree_state, watched={session_id},
+                              stale_after_ms=stale_after_ms)
     return code, _attach_tree(result, tree_state)
 
 
 def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                watch_id=None, state=None, tree=False, tree_state=None,
-               watched=None):
+               watched=None, stale_after_ms=None):
     """Block until the session matches an `until` state, timeout, or error.
 
     ``state`` (optional dict filled for the run() wrapper) receives this arm's
@@ -1115,6 +1283,47 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                                              outcome=_match_outcome(initial, matched),
                                              form_confirmed=form_confirmed), arc)
 
+        # WAKE-11 (10-05 / D-07): the stale poller. Wired ONLY when `stale` is
+        # in `until`; age is wall-clock epoch ms from time.updated (via _now_ms),
+        # polled on its OWN cadence (STALE_POLL_INTERVAL_S), independent of the
+        # SSE error budget (Pitfall 5). Tree staleness is ROOT-only (Research
+        # Pattern 4): _stale_eval always reads the root session_id, never a
+        # descendant. Displacement is checked FIRST so a cancelled/replaced watch
+        # exits `cancelled`, never stale (10-02 ordering).
+        stale_enabled = "stale" in until
+        if stale_enabled:
+            def _stale_eval(session=None):
+                if _displaced(watch_id, generation):
+                    raise _StaleTick(displaced=True)
+                is_stale, age, last_updated, source = _stale_state(
+                    client, session_id, stale_after_ms, session=session)
+                if is_stale:
+                    raise _StaleTick(displaced=False, age_ms=age,
+                                     last_updated=last_updated, source=source)
+
+            _last_poll = [0.0]  # monotonic throttle; never stored as a liveness value
+
+            def _tick():
+                # A heartbeat line only triggers this poll — it never resets
+                # last_updated and never counts as an update (Research Pattern 4).
+                now = time.monotonic()
+                if now - _last_poll[0] >= STALE_POLL_INTERVAL_S:
+                    _last_poll[0] = now
+                    _stale_eval()
+        else:
+            _stale_eval = None
+            _tick = None
+
+        if _stale_eval is not None:
+            # Eval point 1 (10-05): right after the initial API check found no
+            # match, before the loop — reuse the already-fetched `initial` so no
+            # extra GET is spent. Raised _StaleTick is caught here (this call is
+            # outside the in-loop try), mapped by the one _stale_exit semantic.
+            try:
+                _stale_eval(session=initial)
+            except _StaleTick as tick:
+                return _stale_exit(tick, arc, stale_after_ms)
+
         # Reconnect refresh flag (10-03, RESEARCH Pattern 3): the arm-time scan
         # above is the FIRST pass, so the loop-top refresh fires only when
         # _iter_sse is RE-ENTERED after a stream close or error — one cheap GET
@@ -1126,7 +1335,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 _refresh_tree_members(watched, tree_state, client)
             _tree_first_pass = False
             try:
-                for ev in _iter_sse(client, types, deadline):
+                if _stale_eval is not None:
+                    # Eval point 2 (10-05): top of every iteration, fresh read.
+                    _stale_eval()
+                for ev in _iter_sse(client, types, deadline, on_tick=_tick):
                     # Displacement check (WAKE-07/08), point 2 of 3: at the
                     # TOP of every event iteration, BEFORE the session filter
                     # and type dispatch — a cancel or a newer arm is observed
@@ -1216,6 +1428,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # budget never churns another cycle (T-9-06).
                 if time.monotonic() >= deadline:
                     break
+                if _stale_eval is not None:
+                    # Eval point 3a (10-05): stale check before the SSE-close
+                    # fallback session GET (inside the try -> _StaleTick caught).
+                    _stale_eval()
                 sess = _session_payload(client, session_id)
                 matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                 if matched == "done":
@@ -1241,6 +1457,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # IN-04: clean close with no match — back off before
                 # reconnecting (mirror the error path), clamped to deadline.
                 time.sleep(min(POLL_INTERVAL_S, max(0.1, deadline - time.monotonic())))
+            except _StaleTick as tick:
+                # WAKE-11 (10-05): a stale tick from the in-stream on_tick, the
+                # loop-top eval, or the SSE-close fallback eval. One semantic via
+                # _stale_exit (displaced -> cancelled non-event, else additive
+                # stale on exit 2 — D-08: never a new exit code).
+                return _stale_exit(tick, arc, stale_after_ms)
             except _DeadlineReached:
                 # Budget expired (per-line check in _iter_sse): exit 2, never
                 # exit 3 (T-9-06); mid-arc carries the arc state (D-06).
@@ -1253,6 +1475,14 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 errors += 1
                 if errors > MAX_CONSECUTIVE_ERRORS:
                     return 3, _mk_result("error", None, "OpenCode event stream unreachable")
+                if _stale_eval is not None:
+                    # Eval point 3b (10-05): stale check before the SSE-error
+                    # fallback session GET. Raised INSIDE `except Exception`, so
+                    # it escapes that handler and is caught here locally.
+                    try:
+                        _stale_eval()
+                    except _StaleTick as tick:
+                        return _stale_exit(tick, arc, stale_after_ms)
                 try:
                     sess = _session_payload(client, session_id)
                     matched, form_confirmed = _check_api(client, session_id, until, session=sess)
@@ -1344,6 +1574,11 @@ def _build_payload(result, session_id, until):
         payload["loop_through_blocked"] = True
         payload["last_status"] = result.get("last_status")
         payload["blocked_reached"] = result.get("blocked_reached")
+    if result.get("stale"):
+        # Additive liveness object (WAKE-11 / D-08): AFTER the contractual ten
+        # and the arc enrichment, BEFORE tree — never inside the ten keys, so a
+        # concise-mode truncation can never eat it or a contractual key.
+        payload["stale"] = result["stale"]
     if result.get("tree") is not None:
         # Additive tree coverage (10-03 / WAKE-10): LAST of every key so a
         # gateway concise-mode truncation can never eat a contractual key or
@@ -1356,7 +1591,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session-id", required=True)
     parser.add_argument("--until", default="done,blocked",
-                        help="comma-separated statuses (done,blocked,...)")
+                        help="comma-separated statuses (done,blocked,stale,...); "
+                             "'stale' wakes when the session's time.updated age "
+                             "exceeds --stale-after-ms (opencode mode only)")
     parser.add_argument("--timeout-ms", type=int, default=1800000)
     parser.add_argument("--loop-through-blocked", action="store_true",
                         help="opt-in bounded loop (WAKE-05/D-02): blocked is a "
@@ -1371,11 +1608,18 @@ def main(argv=None):
                              "/session scan; a child event wakes the root watch "
                              "once and the payload carries an additive `tree` "
                              "coverage object")
+    parser.add_argument("--stale-after-ms", type=int, default=1800000,
+                        help="liveness threshold in ms (1000..86400000, default "
+                             "1800000 = 30 min) used only when --until contains "
+                             "'stale'; age is now - time.updated (wall-clock epoch "
+                             "ms) and a strictly greater age wakes with status "
+                             "'stale' on exit 2 (opencode mode only)")
     args = parser.parse_args(argv)
     until = [u.strip() for u in str(args.until).split(",") if u.strip()]
     code, result = run(args.session_id, until, args.timeout_ms,
                        loop_through_blocked=args.loop_through_blocked,
-                       watch_id=args.watch_id, tree=args.tree)
+                       watch_id=args.watch_id, tree=args.tree,
+                       stale_after_ms=args.stale_after_ms)
     # The generation-guarded exit record now lives inside run()/_record_exit
     # (moved out of main() by 10-02 so the guard lives in one place): a
     # displaced waiter never clobbers a newer arm's entry, an unresolvable id
