@@ -31,6 +31,11 @@ import watcher  # noqa: E402
 from test_watcher import _done_frame, _mock_watcher  # noqa: E402
 
 
+def _now_ms():
+    """Current wall clock in ms — the resolver's `now` for fresh fixtures."""
+    return int(time.time() * 1000)
+
+
 def _tree_sessions(root="ses_root", child="ses_child", now_ms=None):
     """Two-session fixture: root + one direct child (fresh time.updated)."""
     now = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -203,3 +208,148 @@ def test_parentid_cycle_terminates():
     ]}
     ids = run_resolver(payload, "ses_root")
     assert ids == {"ses_mid", "ses_c1", "ses_c2"}
+
+
+# --- Task 3: re-resolution, stated degradation, additive payload contract --
+
+def _frame(session_id, etype, created):
+    """A v2.4.5-shaped event frame with an explicit monotonic `created`."""
+    return {"id": f"evt_{created}", "created": created, "type": etype,
+            "data": {"sessionID": session_id}}
+
+
+def _root_session():
+    return {"id": "ses_root", "parentID": None, "time": {"updated": _now_ms() - 60_000}}
+
+
+def test_tree_reresolves_on_session_created(monkeypatch, capsys, watches_dir):
+    """A child created AFTER arming becomes watchable after one refresh.
+
+    Arm scan sees no descendants; a session.created frame for ses_newchild
+    triggers a second scan that adds it; the child's done frame then wakes the
+    ROOT watch. The session-list call count grows by exactly one (arm +
+    refresh) — the refresh is throttle-free and deterministic (T-10-14)."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "timeout_ms": 2000}))
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_frame("ses_newchild", "session.created", 1796666807100),
+                _frame("ses_newchild", "session.execution.succeeded", 1796666807200)],
+        session=_root_session(),
+        sessions_fn=lambda attempt: ([{"id": "ses_root", "parentID": None,
+                                       "time": {"updated": _now_ms()}}]
+                                     if attempt == 1 else
+                                     [{"id": "ses_root", "parentID": None,
+                                       "time": {"updated": _now_ms()}},
+                                      {"id": "ses_newchild", "parentID": "ses_root",
+                                       "time": {"updated": _now_ms()}}]))
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done"
+    assert payload["session_id"] == "ses_root", "the contractual session_id stays the root"
+    assert payload["tree"]["resolved"] == 1
+    assert payload["tree"]["coverage"] == "full"
+    assert payload["tree"]["fired_session_id"] == "ses_newchild"
+    assert fake.session_list_attempts == 2, "arm scan + one refresh, no more"
+
+
+def test_tree_degraded_when_session_list_fails(monkeypatch, capsys, watches_dir):
+    """A failed list scan is STATED, never silent: the watch stays root-only
+    and still delivers root wakes (T-10-15/D-12). No exception escapes."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session(),
+                  sessions_exc=RuntimeError("session list unreachable"))
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done"
+    assert payload["tree"] == {"root": "ses_root", "resolved": 0,
+                               "coverage": "degraded", "fired_session_id": "ses_root"}
+
+
+def test_tree_degraded_on_non_json_session_list(monkeypatch, capsys, watches_dir):
+    """The SPA trap: a 200 text/html body makes .json() unusable, so the scan
+    yields a non-list payload. Coverage is "degraded" and nothing escapes."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session(), sessions="html-ish")
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["tree"]["coverage"] == "degraded"
+    assert payload["tree"]["resolved"] == 0
+
+
+def test_tree_full_with_zero_descendants(monkeypatch, capsys, watches_dir):
+    """"full" with 0 descendants is legitimate, not an error: the scan parsed
+    and the root simply has no children. A root event still wakes."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session(),
+                  sessions=[{"id": "ses_root", "parentID": None,
+                             "time": {"updated": _now_ms()}}])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["tree"] == {"root": "ses_root", "resolved": 0,
+                               "coverage": "full", "fired_session_id": "ses_root"}
+
+
+def test_tree_payload_after_ten_contractual_keys(monkeypatch, capsys, watches_dir):
+    """`tree` is appended AFTER the ten contractual keys (and after the loop
+    enrichment), so a concise-mode truncation can never eat a contractual key;
+    a non-tree payload carries no `tree` key at all."""
+    contractual = ["status", "matched", "session_id", "rearm", "fired_event",
+                   "outcome", "form_confirmed", "until", "detail", "next_action"]
+
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    # Distinct watch_ids: both arms would otherwise share the default
+    # watch-ses_root, and the second arm's cursor would cover the first
+    # arm's done frame (same `created`) and skip it.
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-order-tree",
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session(),
+                  sessions=[{"id": "ses_root", "parentID": None,
+                             "time": {"updated": _now_ms()}}])
+    assert watcher.main(armed["command"][3:]) == 0
+    payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                          if ln.strip()][0])
+    assert list(payload)[:10] == contractual
+    assert "tree" in payload
+    assert list(payload).index("tree") > 9
+
+    # Non-tree: the same arm without the flag carries no `tree` key.
+    capsys.readouterr()
+    plain = json.loads(tools.watch_session({"session_id": "ses_root",
+                                            "watch_id": "watch-order-plain",
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session())
+    assert watcher.main(plain["command"][3:]) == 0
+    plain_payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                                if ln.strip()][0])
+    assert "tree" not in plain_payload
+    assert list(plain_payload)[:10] == contractual

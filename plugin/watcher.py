@@ -989,7 +989,16 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                                              outcome=_match_outcome(initial, matched),
                                              form_confirmed=form_confirmed), arc)
 
+        # Reconnect refresh flag (10-03, RESEARCH Pattern 3): the arm-time scan
+        # above is the FIRST pass, so the loop-top refresh fires only when
+        # _iter_sse is RE-ENTERED after a stream close or error — one cheap GET
+        # per reconnect, throttle-free, so a tree that grew while the stream was
+        # down is picked up without waiting for a session.created.
+        _tree_first_pass = True
         while time.monotonic() < deadline:
+            if tree_state is not None and not _tree_first_pass:
+                _refresh_tree_members(watched, tree_state, client)
+            _tree_first_pass = False
             try:
                 for ev in _iter_sse(client, types, deadline):
                     # Displacement check (WAKE-07/08), point 2 of 3: at the
@@ -1010,6 +1019,11 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         # (T-10-14); a failed scan keeps the previous members
                         # and marks coverage degraded (T-10-15/D-12).
                         _refresh_tree_members(watched, tree_state, client)
+                        # A creation event is never terminal: it only widens
+                        # the membership set, so it is consumed here and the
+                        # loop moves on. No cursor advance — nothing was
+                        # delivered, so a re-arm still sees it.
+                        continue
                     ev_sid = _event_session_id(ev)
                     # Membership filter (10-03): the root alone when tree is
                     # off (byte-identical to the pre-10-03 equality check), the

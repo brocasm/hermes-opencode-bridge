@@ -626,6 +626,52 @@ def test_watch_session_loop_flag_reaches_argv(monkeypatch):
         "loop_through_blocked is only supported in watch_mode='opencode'"
 
 
+def test_tree_flag_threaded_from_watch_session(monkeypatch):
+    """10-03 (WAKE-10): watch_session(tree=true) threads --tree into argv
+    exactly once BETWEEN --watch-id and --until and echoes tree: true on the
+    armed return; the default call carries neither. No child event is needed —
+    this pins the tool-level wiring, the watcher side is pinned in
+    tests/test_tree_watch.py."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+
+    def _no_spawn(*a, **kw):
+        raise AssertionError("opencode mode must not spawn a process")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session({"session_id": "ses_a", "tree": True}))
+    assert out["status"] == "armed"
+    assert out["tree"] is True
+    cmd = out["command"]
+    assert cmd.count("--tree") == 1
+    assert cmd.index("--watch-id") < cmd.index("--tree") < cmd.index("--until")
+
+    out_default = json.loads(tools.watch_session({"session_id": "ses_a"}))
+    assert out_default["status"] == "armed"
+    assert out_default["tree"] is False
+    assert "--tree" not in out_default["command"]
+
+
+def test_tree_rejected_in_herdr_mode(monkeypatch):
+    """10-03 (WAKE-10): the tree closure is resolved from the OpenCode session
+    list (GET /session), which herdr `agent wait` has no equivalent of — so
+    herdr mode rejects the flag inside the deterministic first-statements
+    block, before any agent_name/PATH/reachability probe, and builds no
+    herdr command."""
+    def _no_spawn(*a, **kw):
+        raise AssertionError("herdr must not be spawned")
+
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+    monkeypatch.setattr(tools, "_herdr_reachable", lambda *a, **kw: (True, "ok"))
+    monkeypatch.setattr(tools.shutil, "which", lambda name: "/usr/bin/herdr")
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "watch_mode": "herdr", "tree": True}))
+    assert out["status"] == "error"
+    assert out["detail"] == "tree is only supported in watch_mode='opencode'"
+    assert "command" not in out
+
+
 def test_loop_midarc_timeout_drop(monkeypatch, capsys, watches_dir):
     """09-05-02 (WAKE-05/D-05/D-06): a blocked-then-quiet arc ends at the
     SINGLE global budget with exit 2 (never 3), exactly one stdout line,
