@@ -18,7 +18,11 @@
 
 ## In progress
 - [x] 10-07 (wave 7) — WAKE-09 replay catch-up: log-route live probe (A2), replay hardening regression pins, SUMMARY `8843452` (289 l.)
-- [ ] 10-08 (wave 8, dep 10-01..10-07) — executor `ses_da4c14163ffeojq7g7n1t3mgad`, dispatched 15:39
+- [x] 10-08 (wave 8) — docs/deploy gate : `plugin/COVERAGE.md` (route ledger + lignes D-12), contrat 12 outils dans les 2 README, rechargement manuel documenté ; `9149c05`..`a7e0117`
+
+## Phase 10 — exécution terminée (8/8)
+- [ ] Vérification de phase (gates) — en attente
+- [ ] Clôture + phase 11 (Session Resume)
 
 ## Pending — phase 10 gates
 - [ ] Verify the 7 criteria: cursor WAKE-07, registry-replaces, cancel/list_watches 12 tools WAKE-08, verified replay WAKE-09, answerable permissions GATE-01, tree WAKE-10, liveness WAKE-11
