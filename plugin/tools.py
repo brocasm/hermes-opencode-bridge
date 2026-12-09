@@ -1801,6 +1801,26 @@ def _watch_main(argv=None) -> int:
     return _watcher.main(list(argv) if argv is not None else sys.argv[2:])
 
 
+class _PermissionCLIParser(argparse.ArgumentParser):
+    """argparse parser for the permission CLIs, with their TOTAL exit contract.
+
+    The permission CLIs publish a total contract: exit 0 with exactly one
+    parseable JSON line on success, 3 with one JSON line on ANY error — invalid
+    ids, HTTP rejection, unreadable service, and argparse usage errors alike.
+    argparse's default error path exits 2 with a usage dump on stderr and
+    nothing on stdout: that unparseable failure is exactly the mode CR-01
+    produced. ``error`` therefore prints one JSON object (status error, detail
+    combining the prog name and the argparse message) to stdout and raises
+    SystemExit(3). ``--help`` is not an error and keeps its own exit 0 via
+    ``parser.exit`` (never routed through ``error``).
+    """
+
+    def error(self, message):
+        print(json.dumps({"status": "error",
+                          "detail": f"{self.prog}: {message}"}))
+        raise SystemExit(3)
+
+
 def _answer_permission_main(argv=None) -> int:
     """CLI: answer one pending OpenCode permission request (GATE-01 / 10-06).
 
@@ -1809,11 +1829,13 @@ def _answer_permission_main(argv=None) -> int:
     first (a 404 means already resolved — no POST), then replies. ``once`` is the
     safe per-request decision; ``always`` persists project allow rules and
     ``reject`` also rejects sibling requests of the same message, so both are
-    PO-only and the reply carries a plugin-authored note. Exit 0 on
-    answered/resolved, 2 on an HTTP rejection or invalid ids, 3 on an unexpected
-    error. Never raises out of the function.
+    PO-only and the reply carries a plugin-authored note. Exit contract (total,
+    10-11): exit 0 on answered/resolved, 3 on ANY error — invalid ids, an HTTP
+    rejection, an unreadable service, or an argparse usage error — emitting
+    exactly one JSON line on stdout in both cases. Never raises out of the
+    function for handled errors.
     """
-    parser = argparse.ArgumentParser(
+    parser = _PermissionCLIParser(
         prog="answer-permission",
         description="Answer a pending OpenCode permission request.")
     parser.add_argument("--session-id", required=True,
@@ -1826,7 +1848,9 @@ def _answer_permission_main(argv=None) -> int:
                              "allow rule (PO-only); reject: refuse (PO-only)")
     parser.add_argument("--message", default=None,
                         help="rejection message (forwarded ONLY for --decision reject)")
-    args = parser.parse_args(argv)
+    # 10-11 / CR-01: parse the TAIL — the __main__ dispatch consumed
+    # sys.argv[1] (the subcommand token); argparse must never see it.
+    args = parser.parse_args(argv if argv is not None else sys.argv[2:])
     # Validate BOTH ids before any path interpolation (T-10-29).
     err = (_validate_session_id(args.session_id)
            or _validate_request_id(args.request_id))
@@ -1834,7 +1858,7 @@ def _answer_permission_main(argv=None) -> int:
         print(json.dumps({"status": "error", "detail": err,
                           "session_id": args.session_id,
                           "request_id": args.request_id}))
-        return 2
+        return 3
     try:
         with _client.build_client() as c:
             # E-21 check-before-answer: read the request state first.
@@ -1879,7 +1903,7 @@ def _answer_permission_main(argv=None) -> int:
                           "session_id": args.session_id,
                           "request_id": args.request_id,
                           "decision": args.decision}))
-        return 2
+        return 3
     except httpx.HTTPError as e:
         print(json.dumps({"status": "error", "detail": str(e),
                           "session_id": args.session_id,
@@ -1903,7 +1927,7 @@ def _list_permissions_main(argv=None) -> int:
     [{session_id, request_id, action, resources}], empty}. Exit 0 on success, 3
     on an error. Never raises out of the function.
     """
-    parser = argparse.ArgumentParser(
+    parser = _PermissionCLIParser(
         prog="list-permissions",
         description="List pending OpenCode permission requests.")
     parser.add_argument("--session-id", default=None,
@@ -1953,6 +1977,8 @@ if __name__ == "__main__" and len(sys.argv) > 1:
     if sys.argv[1] == "watch":
         sys.exit(_watch_main())
     elif sys.argv[1] == "answer-permission":
-        sys.exit(_answer_permission_main())
+        # 10-11: pass the tail explicitly so the dispatch consumes the
+        # subcommand token even if a future edit drops the in-function default.
+        sys.exit(_answer_permission_main(sys.argv[2:]))
     elif sys.argv[1] == "list-permissions":
-        sys.exit(_list_permissions_main())
+        sys.exit(_list_permissions_main(sys.argv[2:]))

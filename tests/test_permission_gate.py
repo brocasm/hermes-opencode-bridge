@@ -1027,14 +1027,22 @@ def test_cli_list_permissions_global_and_session(monkeypatch, capsys):
     assert out["count"] == 1 and out["permissions"][0]["request_id"] == "per_1"
 
 
-def test_cli_dispatch_includes_permission_subcommands():
-    """The CLI surfaces exist and the module dispatch names both subcommands — no
-    live process is spawned and nothing is registered as a tool."""
+def test_cli_subcommands_dispatch_without_a_source_scan():
+    """WR-05 (10-11): the dispatch is proven by callable BEHAVIOUR, not by a
+    source substring. The replaced test asserted the module source contained
+    '_answer_permission_main()' — the pre-fix no-argv call shape — so the green
+    suite structurally could not catch CR-01 (the dead CLI at the real entry).
+    WR-05's defect was a green suite asserting the broken shape, so this test
+    proves behaviour only: both mains are callable; a missing-required-args
+    invocation raises SystemExit with code 3 (the total exit contract through
+    the new parser); an invalid session id returns 3. No source-text scan of
+    the module file and no substring assertion on the source."""
     assert callable(tools._answer_permission_main)
     assert callable(tools._list_permissions_main)
-    src = Path(tools.__file__).read_text()
-    assert "answer-permission" in src and "list-permissions" in src
-    assert "_answer_permission_main()" in src and "_list_permissions_main()" in src
+    with pytest.raises(SystemExit) as exc:
+        tools._answer_permission_main([])
+    assert exc.value.code == 3
+    assert tools._list_permissions_main(["--session-id", "ses_/bad"]) == 3
 
 
 # --- allocated edges: encoding / ordering / concurrency / adjacency / AF-7 ----
