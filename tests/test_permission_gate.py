@@ -67,7 +67,8 @@ class _PGFakeClient:
                  permission_single=None, permission_single_status=200,
                  permission_single_exc=None, permission_post_status=204,
                  sessions=None, permissions_by_session=None,
-                 forms_by_session=None, permissions_global=None):
+                 forms_by_session=None, permissions_global=None,
+                 permission_list_exc=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.frames = frames if frames is not None else []
@@ -86,6 +87,10 @@ class _PGFakeClient:
         self.permission_single_status = permission_single_status
         self.permission_single_exc = permission_single_exc
         self.permission_post_status = permission_post_status
+        # WAKE-07 gap closure (10-09): when set, BOTH pending-list routes raise on
+        # every GET — the corroboration fail-closed ("unreadable") seam. None keeps
+        # the readable-list default so the current suite is unchanged.
+        self.permission_list_exc = permission_list_exc
         # Write captures (AF-7 / T-10-18 proof): every POST, and permission
         # reply POSTs only.
         self.posts = []
@@ -121,10 +126,16 @@ class _PGFakeClient:
         # Global pending-permission list: /permission/request (list-permissions
         # CLI with no --session-id).
         if path == "/permission/request":
+            if self.permission_list_exc is not None:
+                raise self.permission_list_exc
             return _PGResp(payload={"data": self.permissions_global})
         # Per-session permission list: /session/<sid>/permission. GATE-01 (10-06)
         # arm-time tests seed pending permissions here; a reply POST removes them.
+        # WAKE-07 gap closure (10-09): permission_list_exc makes this route (and
+        # the global one above) raise — the corroboration fail-closed seam.
         if path.endswith("/permission"):
+            if self.permission_list_exc is not None:
+                raise self.permission_list_exc
             sid = parts[1] if len(parts) >= 2 else ""
             return _PGResp(payload={"data": self.permissions_by_session.get(sid, [])})
         if path.endswith("/form"):
@@ -257,7 +268,10 @@ def test_tracer_destructive_permission_escalates_without_post(
         monkeypatch, capsys, watches_dir, permission_policy):
     """A destructive request under a pinned allowlist that does not contain it
     escalates: ZERO POSTs, one blocked wake with the permission gate guidance
-    and auto_answered False."""
+    and auto_answered False. WAKE-07 (10-09): the request is seeded present on
+    the per-session list so wake-time corroboration confirms it and escalates."""
+    destructive = {"id": "per_2", "sessionID": "ses_a", "action": "shell",
+                   "resources": ["rm -rf /tmp/x"]}
     fake = _pg_mock(monkeypatch,
                     frames=[_pg_permission_frame("ses_a", request_id="per_2",
                                                  action="shell",
@@ -265,7 +279,8 @@ def test_tracer_destructive_permission_escalates_without_post(
                     permission_single={"id": "per_2", "sessionID": "ses_a",
                                        "action": "shell",
                                        "resources": ["rm -rf /tmp/x"]},
-                    permission_single_status=200)
+                    permission_single_status=200,
+                    permissions_by_session={"ses_a": [destructive]})
     code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
                          "--timeout-ms", "2000"])
     assert code == 0
@@ -307,9 +322,12 @@ def test_check_before_answer_unknown_state_never_blind_posts(
     fail-closed: ZERO POSTs, blocked wake, and a plugin-authored detail that
     never interpolates the server exception text."""
     marker = "ZZZ_SERVER_EXCEPTION_TEXT_ZZZ"
+    pending = {"id": "per_4", "sessionID": "ses_a", "action": "read",
+               "resources": ["/root/project/README.md"]}
     fake = _pg_mock(monkeypatch,
                     frames=[_pg_permission_frame("ses_a", request_id="per_4")],
-                    permission_single_exc=httpx.ReadTimeout(marker))
+                    permission_single_exc=httpx.ReadTimeout(marker),
+                    permissions_by_session={"ses_a": [pending]})
     code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
                          "--timeout-ms", "2000"])
     assert code == 0
@@ -341,6 +359,100 @@ def test_tracer_malformed_permission_frame_escalates_without_post(
     assert payload["gate"] == "permission"
     assert payload["auto_answered"] is False
     assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+
+
+# --- WAKE-07 gap closure (10-09 / CR-02 / E-29): wake-time pending-list
+# corroboration. A permission.asked whose request the server already cleared must
+# NOT wake; a corroborated-present or unreadable-list gate escalates as today.
+
+def test_tracer_stale_permission_only_no_wake_cursor_advances(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Tracer no-wake: a destructive permission.asked whose per-session pending
+    list is CONFIRMED empty produces NO blocked wake — the stale frame is
+    consumed, the cursor advances past it, and the run keeps listening until the
+    budget expires (exit 2, status timeout), never a blocked escalation."""
+    frame = _pg_permission_frame("ses_a", request_id="per_1",
+                                 action="shell", resources=["rm -rf /x"])
+    fake = _pg_mock(monkeypatch, frames=[frame])
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300"])
+    assert code == 2, "a corroborated-empty gate must not wake blocked"
+    payload = _one_line(capsys)
+    assert payload["status"] == "timeout", "suppression keeps listening -> timeout"
+    assert "gate" not in payload, "a suppressed gate leaves no gate tail"
+    assert fake.permission_posts == [], "no corroboration read may POST"
+    cursor = watcher.read_cursor("watch-ses_a")
+    assert cursor["last_created"] >= frame["created"], \
+        "the stale frame must advance the cursor so it cannot re-fire"
+
+
+def test_tracer_stale_permission_then_done_keeps_listening(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Tracer keep-listening: the same stale frame followed by a done frame
+    produces exactly ONE stdout line — the done wake. The suppressed stale gate
+    leaves no gate tail and no blocked line in between."""
+    frame = _pg_permission_frame("ses_a", request_id="per_1",
+                                 action="shell", resources=["rm -rf /x"])
+    fake = _pg_mock(monkeypatch, frames=[frame, _pg_done_frame("ses_a")])
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    payload = _one_line(capsys)
+    assert payload["status"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert "gate" not in payload, "the suppressed stale gate must leave no tail"
+    assert "permission_id" not in payload
+    assert fake.permission_posts == []
+
+
+def test_corroboration_present_on_list_still_escalates(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """WAKE-07 / T-10-48: a destructive request still PRESENT on the per-session
+    pending list escalates exactly as today — one blocked wake with the gate tail
+    and escalation guidance, zero reply POSTs."""
+    destructive = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+                   "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permission_single=destructive, permission_single_status=200,
+                    permissions_by_session={"ses_a": [destructive]})
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == [], "a present gate must never be blind-POSTed"
+    assert fake.posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+
+
+def test_corroboration_unreadable_list_escalates(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """WAKE-07 fail-closed / T-10-48: the per-session pending-list GET raising on
+    every attempt escalates rather than suppressing — one blocked wake, zero
+    POSTs, plugin-authored detail with no server exception text."""
+    marker = "ZZZ_LIST_EXCEPTION_ZZZ"
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permission_list_exc=httpx.ReadTimeout(marker))
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == [], "an unreadable list must never blind POST"
+    assert fake.posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+    assert marker not in payload["detail"], "no server text may leak into detail"
 
 
 # --- Task 2 (10-06 / GATE-01): safe-class matcher discipline, the arm-time
@@ -721,8 +833,15 @@ def test_ordering_multiple_pending_answer_cap_escalates_sixth(
     frames = [_pg_permission_frame("ses_a", request_id=f"per_{i}",
                                    created=1796666807000 + i)
               for i in range(1, 7)]
+    # WAKE-07 (10-09): seed all six pending so the sixth (cap breach -> escalate)
+    # is corroborated present. The fake's reply POST removes the five answered
+    # ids, so per_6 remains for the wake-time corroboration read.
+    pending_six = [{"id": f"per_{i}", "sessionID": "ses_a", "action": "read",
+                    "resources": ["/root/project/README.md"]}
+                   for i in range(1, 7)]
     fake = _pg_mock(monkeypatch, frames=frames,
-                    permission_single=_safe_single(), permission_single_status=200)
+                    permission_single=_safe_single(), permission_single_status=200,
+                    permissions_by_session={"ses_a": pending_six})
     code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
                          "--timeout-ms", "2000"])
     assert code == 0
@@ -799,13 +918,17 @@ def test_forms_never_auto_answered(monkeypatch, capsys, watches_dir):
 def test_gate_payload_permission_escalation_tail(
         monkeypatch, capsys, watches_dir, permission_policy):
     """The escalation wake's gate tail (gate/auto_answered/permission_id) is
-    additive: it sits AFTER the ten contractual keys, never inside them."""
+    additive: it sits AFTER the ten contractual keys, never inside them.
+    WAKE-07 (10-09): the request is seeded present so corroboration escalates."""
+    destructive = {"id": "per_2", "sessionID": "ses_a", "action": "shell",
+                   "resources": ["rm -rf /"]}
     fake = _pg_mock(monkeypatch,
                     frames=[_pg_permission_frame("ses_a", request_id="per_2",
                                                  action="shell", resources=["rm -rf /"])],
                     permission_single={"id": "per_2", "sessionID": "ses_a",
                                        "action": "shell", "resources": ["rm -rf /"]},
-                    permission_single_status=200)
+                    permission_single_status=200,
+                    permissions_by_session={"ses_a": [destructive]})
     code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
                          "--timeout-ms", "2000"])
     assert code == 0
