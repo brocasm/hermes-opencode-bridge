@@ -428,6 +428,33 @@ def test_cr01_sticky_permission_id_never_corroborates_later_malformed_frame(
     assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
 
 
+def test_wr01_malformed_frame_wake_omits_stale_permission_id(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """WR-01 regression (phase-10 review): the escalation wake for a malformed
+    frame must not publish the PREVIOUS gate's sticky permission_id. The safe
+    gate below is auto-answered (sticky ``per_1``); the malformed frame that
+    follows carries no id of its own, so its fail-closed wake omits the
+    permission_id key entirely — the PO is never told the unparseable frame is
+    gate ``per_1``."""
+    safe = {"id": "per_1", "sessionID": "ses_a", "action": "read",
+            "resources": ["/root/project/README.md"]}
+    malformed = {"id": "evt_bad", "created": 1796666807050,
+                 "type": "permission.asked", "data": {"sessionID": "ses_a"}}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1"),
+                            malformed],
+                    permission_single=safe, permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300"])
+    assert code == 0
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert "permission_id" not in payload, (
+        "a malformed frame's wake must not publish the stale sticky id")
+
+
 # --- WAKE-07 gap closure (10-09 / CR-02 / E-29): wake-time pending-list
 # corroboration. A permission.asked whose request the server already cleared must
 # NOT wake; a corroborated-present or unreadable-list gate escalates as today.
