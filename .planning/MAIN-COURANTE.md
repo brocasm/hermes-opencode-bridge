@@ -680,3 +680,7 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   sweep arm-time existe déjà, il manque le sweep **au moment du wake**.
 - **Gate de phase 10** : « un `permission.asked` déjà résolu au moment du wake ne doit produire
   aucun réveil » (symétrique du critère E-27 sur les forms).
+- **3ᵉ occurrence à 14:53** (`per_25b19bace001KuXulx6gW38udq`) : listes vides aux deux niveaux, session
+  `busy` Δ 6,7 s. **Conséquence côté pilote** : j'arrête le `watch --until done` sur 10-07 (il réveille
+  `blocked` sur chacun de ces transitoires) et je le remplace par un poll de `outcome` toutes les 2 min
+  + l'inotify `STATE.md`. Le `watch` redevient utilisable quand le correctif E-29 sera livré.
