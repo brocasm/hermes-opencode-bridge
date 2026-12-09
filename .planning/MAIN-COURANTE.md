@@ -649,3 +649,20 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - **Décision** : pas de veille `blocked` armée sur la racine. Supervision = SSE `--until done` sur l'enfant
   actif + inotify `STATE.md` + sonde de vivacité. **Critère d'acceptation à ajouter au gate de phase 10** :
   armer un tree watch sur une racine dont un enfant a une permission récente **ne doit produire aucun wake**.
+
+### E-28 — GATE-01 : les CLI `list-permissions` / `answer-permission` sont cassés à l'entrée
+- Le gate a **fonctionné en réel** sur 10-07 : wake `permission.asked`, `auto_answered: false`,
+  `permission_id per_25b121241001T2jAa33CU25Ufn` (« refused: destructive, unknown class, unreadable or
+  capped state »). **Contrôle avant réponse** : `/permission/request` global `[]` et
+  `/session/<id>/permission` `[]` ⇒ permission déjà résolue, **aucune réponse envoyée** (règle E-21).
+- **Défaut trouvé** : la commande documentée par le gate échoue :
+  `python plugin/tools.py list-permissions --session-id X` ⇒
+  `list-permissions: error: unrecognized arguments: list-permissions`.
+  Cause : `_list_permissions_main(argv=None)` fait `parser.parse_args(argv)`, donc `argv` vaut
+  `sys.argv[1:]` **qui contient déjà le nom de sous-commande**. Les tests passent parce qu'ils appellent
+  la fonction avec un `argv` explicite — **la CLI n'est jamais exercée**.
+  Même structure dans `_answer_permission_main` (même `parse_args(argv)`).
+- **Correctif attendu** : `__main__` doit passer `sys.argv[2:]` (ou `parse_args(sys.argv[2:])`), + un test
+  qui exécute la CLI en sous-processus, pas seulement la fonction.
+- **Gate de phase 10** : ajouter « chaque commande documentée par un wake (`list-permissions`,
+  `answer-permission`) est exécutée telle qu'écrite et rend 0 ».
