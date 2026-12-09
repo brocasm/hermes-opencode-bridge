@@ -230,3 +230,128 @@ def test_list_permissions_invalid_id_exits_3_before_http(stub_service, tmp_home)
     assert "session_id" in payload["detail"]
     assert stub_service.state["calls"] == [], \
         "an invalid id must not reach the HTTP seam"
+
+
+# --- Task 2: answer-permission at the real entry + the total exit contract ---
+
+def _pending(request_id="per_10", session_id="ses_stub1"):
+    return {"id": request_id, "sessionID": session_id,
+            "action": "read", "resources": ["/root/x"]}
+
+
+_ANSWER_ARGS = ["answer-permission", "--session-id", "ses_stub1",
+                "--request-id", "per_10", "--decision", "once"]
+
+
+def test_answer_permission_pending_answered_one_post(stub_service, tmp_home):
+    """Pending request at the real entry: a GET check before EXACTLY one POST
+    {"decision": "once"}; exit 0 with one JSON line (answered / replied true)."""
+    stub_service.configure(permissions_by_session={"ses_stub1": [_pending()]},
+                           single_body=_pending(), single_status=200,
+                           reply_status=200)
+    proc = run_cli(_ANSWER_ARGS, tmp_home, stub_service.port)
+    assert proc.returncode == 0, f"expected exit 0, got {proc.returncode}: {proc.stderr!r}"
+    payload = parsed(proc)
+    assert payload["status"] == "answered"
+    assert payload["decision"] == "once"
+    assert payload["request_id"] == "per_10"
+    assert payload["replied"] is True
+    calls = stub_service.state["calls"]
+    assert len(calls) == 2, f"expected exactly two calls (GET check + POST reply), got {calls!r}"
+    assert calls[0]["method"] == "GET"
+    assert calls[0]["path"] == "/api/session/ses_stub1/permission/per_10", \
+        "check-before-answer GET runs first"
+    assert calls[1]["method"] == "POST"
+    assert calls[1]["path"] == "/api/session/ses_stub1/permission/per_10/reply"
+    assert calls[1]["body"] == {"decision": "once"}
+
+
+def test_answer_permission_404_reports_resolved_no_post(stub_service, tmp_home):
+    """E-21 preserved at the real entry: a 404 on the state check reports
+    status resolved, replied false, sends ZERO POSTs, exits 0 with one line."""
+    stub_service.configure(single_status=404)
+    proc = run_cli(_ANSWER_ARGS, tmp_home, stub_service.port)
+    assert proc.returncode == 0, f"expected exit 0, got {proc.returncode}: {proc.stderr!r}"
+    payload = parsed(proc)
+    assert payload["status"] == "resolved"
+    assert payload["replied"] is False
+    posts = [c for c in stub_service.state["calls"] if c["method"] == "POST"]
+    assert posts == [], "a resolved gate must never POST"
+
+
+def test_answer_permission_http_rejection_exits_3(stub_service, tmp_home):
+    """A reply the server rejects (409) exits 3 with one JSON line carrying
+    status error and http_status 409 — never a usage dump, never exit 2."""
+    stub_service.configure(single_body=_pending(), single_status=200,
+                           reply_status=409)
+    proc = run_cli(_ANSWER_ARGS, tmp_home, stub_service.port)
+    assert proc.returncode == 3, f"expected exit 3, got {proc.returncode}: {proc.stderr!r}"
+    payload = parsed(proc)
+    assert payload["status"] == "error"
+    assert payload["http_status"] == 409
+
+
+def test_unreachable_service_exits_3_one_json_line(tmp_home):
+    """An unreachable service (HERMES_OPENCODE_PORT on a bound-then-released
+    socket) exits 3 with exactly one JSON line (status error)."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()  # released -> connection refused
+    proc = run_cli(_ANSWER_ARGS, tmp_home, port)
+    assert proc.returncode == 3, f"expected exit 3, got {proc.returncode}: {proc.stderr!r}"
+    payload = parsed(proc)
+    assert payload["status"] == "error"
+
+
+def test_usage_errors_exit_3_one_json_line(stub_service, tmp_home):
+    """Argparse usage errors on BOTH mains exit 3 with exactly one JSON line
+    (status error) and zero HTTP calls — the CR-01 unparseable failure mode
+    (exit 2 + usage dump + empty stdout) cannot return."""
+    cases = [
+        ["answer-permission", "--session-id", "ses_stub1"],  # missing required flags
+        ["answer-permission", "--session-id", "ses_stub1", "--request-id", "per_10",
+         "--decision", "maybe"],  # invalid choice
+        ["list-permissions", "--session-id"],  # missing value
+        ["list-permissions", "--bogus"],  # unknown flag
+    ]
+    for args in cases:
+        proc = run_cli(args, tmp_home, stub_service.port)
+        assert proc.returncode == 3, \
+            f"{args}: expected exit 3, got {proc.returncode}: {proc.stderr!r}"
+        payload = parsed(proc)  # exactly one JSON line + password guard
+        assert payload["status"] == "error"
+    assert stub_service.state["calls"] == [], \
+        "usage errors must not reach the HTTP seam"
+
+
+def test_invalid_ids_exit_3_before_http(stub_service, tmp_home):
+    """Path-steering ids at the real entry exit 3 with one JSON line naming the
+    field — validation runs before any HTTP (zero stub calls) (T-10-59)."""
+    cases = [
+        (["answer-permission", "--session-id", "ses_a", "--request-id", "per/1",
+          "--decision", "once"], "request_id"),
+        (["answer-permission", "--session-id", "ses/a", "--request-id", "per_1",
+          "--decision", "once"], "session_id"),
+    ]
+    for args, field in cases:
+        proc = run_cli(args, tmp_home, stub_service.port)
+        assert proc.returncode == 3, \
+            f"{args}: expected exit 3, got {proc.returncode}: {proc.stderr!r}"
+        payload = parsed(proc)
+        assert payload["status"] == "error"
+        assert field in payload["detail"]
+    assert stub_service.state["calls"] == [], \
+        "invalid ids must not reach the HTTP seam"
+
+
+def test_permission_cli_help_exits_0(stub_service, tmp_home):
+    """--help is NOT an error under the total contract: it keeps its own exit 0
+    and a usage dump on stdout (parser.exit, never the JSON error path)."""
+    for sub in ("answer-permission", "list-permissions"):
+        proc = run_cli([sub, "--help"], tmp_home, stub_service.port)
+        assert proc.returncode == 0, \
+            f"{sub} --help: expected exit 0, got {proc.returncode}: {proc.stderr!r}"
+        assert "usage:" in proc.stdout, f"{sub} --help printed no usage"
+    assert stub_service.state["calls"] == []

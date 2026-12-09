@@ -958,13 +958,16 @@ def test_cli_answer_permission_always_body_and_note(monkeypatch, capsys):
 
 
 def test_cli_answer_permission_invalid_decision_rejected(monkeypatch, capsys):
-    """--decision maybe is an argparse choices error (exit 2); no client is built,
-    no GET, no POST."""
+    """--decision maybe is an argparse choices error under the permission CLIs'
+    TOTAL exit contract (10-11): exit 3 with exactly one JSON line on stdout
+    (status error, no usage dump); no client is built, no GET, no POST."""
     fake = _cli_mock(monkeypatch)
     with pytest.raises(SystemExit) as exc:
         tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per_1",
                                        "--decision", "maybe"])
-    assert exc.value.code == 2
+    assert exc.value.code == 3
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "error"
     assert fake.get_paths == [] and fake.posts == []
 
 
@@ -974,14 +977,14 @@ def test_cli_answer_permission_rejects_path_steering_ids(monkeypatch, capsys):
     fake = _cli_mock(monkeypatch)
     code = tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per/1",
                                           "--decision", "once"])
-    assert code == 2
+    assert code == 3
     out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
     assert out["status"] == "error" and "request_id" in out["detail"]
     assert fake.get_paths == [] and fake.posts == []
     capsys.readouterr()
     code = tools._answer_permission_main(["--session-id", "ses/a", "--request-id", "per_1",
                                           "--decision", "once"])
-    assert code == 2
+    assert code == 3
     out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
     assert out["status"] == "error" and "session_id" in out["detail"]
     assert fake.get_paths == [] and fake.posts == []
