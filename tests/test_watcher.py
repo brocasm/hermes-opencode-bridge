@@ -2399,10 +2399,15 @@ def test_replay_permission_asked_uses_permission_engine(monkeypatch, capsys,
     assert p2["catchup_reason"] == "replayed"
 
     # (c) unreadable state: fail closed — escalate, one blocked wake, zero POSTs.
+    # WAKE-07 (10-09): the gate is genuinely pending, so the per-session list is
+    # seeded present — wake-time corroboration confirms it and escalates (the
+    # unreadable-LIST fail-closed case is proven separately in
+    # test_permission_gate.py::test_corroboration_unreadable_list_escalates).
     replay_cursor(watches_dir, watch_id="watch-i", last_seq=41)
     fake3 = _mock_watcher(
         monkeypatch, frames=[], session={"time": {"created": 1}},
         log_frames=[per_frame(55)],
+        permissions_by_session={"ses_a": [per_frame(55)["data"]]},
         permission_single_exc=httpx.ReadTimeout("permission state unreadable"))
     code3 = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-i",
                           "--until", "done", "--timeout-ms", "300"])

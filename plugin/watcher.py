@@ -979,6 +979,50 @@ def _permission_request_state(client, session_id, request_id):
     return ("unknown", None)
 
 
+def _corroborate_permission_pending(client, session_id, request_id):
+    """Wake-time corroboration: is ``request_id`` STILL pending? (WAKE-07 /
+    CR-02 / E-29 gap closure, 10-09.)
+
+    A stale or replayed ``permission.asked`` frame can arrive after the server
+    already cleared the request; waking on it is the E-29 escalation storm.
+    Before an escalation wake fires, re-read the pending list so the caller can
+    suppress a wake for a gate that no longer exists. Returns exactly one of
+    ``"empty"`` | ``"present"`` | ``"unconfirmed"``:
+
+    - ``"present"``: a CONFIRMED-readable list carries a dict item whose ``id``
+      equals ``request_id`` — the gate is still pending; escalate.
+    - ``"empty"``: the route is CONFIRMED readable (a list under ``data``, a bare
+      list tolerated) and carries no matching id — the gate is gone; the caller
+      may suppress the wake and advance the cursor.
+    - ``"unconfirmed"``: the route is unreadable (exception / non-2xx / a
+      non-list body after ``_FORM_CHECK_ATTEMPTS`` attempts) or an id fails
+      validation — fail CLOSED and escalate; a read we cannot trust is NEVER
+      read as empty (T-10-48 / T-10-49).
+
+    Task 1 reads ONLY the per-session route (``GET /session/<sid>/permission``);
+    Task 2 extends it to BOTH pending-list routes. READ-ONLY: never POSTs (the
+    E-21 check-before-answer discipline stays in force), never raises, and
+    retries no more than ``_FORM_CHECK_ATTEMPTS``.
+    """
+    if _validate_session_id_generic(session_id) or _validate_permission_id(request_id):
+        return "unconfirmed"
+    for _ in range(_FORM_CHECK_ATTEMPTS):
+        try:
+            resp = client.get(f"/session/{session_id}/permission")
+            resp.raise_for_status()
+            payload = resp.json()
+        except Exception:
+            continue
+        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get("id") == request_id:
+                return "present"
+        return "empty"
+    return "unconfirmed"
+
+
 def _answer_permission_once(client, session_id, request_id):
     """Answer one permission request with exactly ``{"decision": "once"}``.
 
@@ -1751,6 +1795,23 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 if outcome in ("auto_answered", "skip"):
                     # gate handled, no wake — keep listening for the terminal
                     return None
+                # WAKE-07 gap closure (10-09 / CR-02 / E-29): corroborate that
+                # the gate is STILL pending before waking. A stale/replayed
+                # permission.asked whose request the server already cleared must
+                # NOT wake — a confirmed-empty pending list advances the cursor
+                # (the frame cannot re-fire) and keeps the watcher listening.
+                # Present or unreadable falls through to the escalation below.
+                # A malformed frame (no request) and an invalid id skip it.
+                _cid = perm_state.get("permission_id")
+                if _cid is None and isinstance(request, dict):
+                    _cid = request.get("id")
+                if _cid is not None and _validate_permission_id(_cid) is None:
+                    if _corroborate_permission_pending(client, ev_sid, _cid) == "empty":
+                        # Confirmed gone: no wake, no gate tail, keep listening.
+                        perm_state["permission_id"] = None
+                        _advance_cursor(cursor, ev)
+                        write_cursor(watch_id, cursor)
+                        return None
                 # escalate (or a malformed frame): the triggering gate was
                 # NOT auto-answered; fail closed with zero POSTs and steer to
                 # the answer-permission CLI path (D-11).
