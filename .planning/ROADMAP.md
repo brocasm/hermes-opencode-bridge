@@ -182,6 +182,10 @@ Plans:
   7. **Liveness / stale:** `--until stale --stale-after-ms` (default 30 min) computed from `time.updated` age wakes the pilot on a frozen run with additive status `stale` + exit 2 (single-line JSON) instead of expiring silently (field evidence: 9 h frozen run, zero events, two silent 2 h expirations) (WAKE-11)
 **Out of scope:** gateway-side consumer / relay / wake queue (withdrawn: the gateway cannot host a long-lived event consumer nor wake a Hermes session; a wake is a prompt to the existing orchestrator); MQTT; multi-session watch (D-5).
 **Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
+- [x] 10-09-PLAN.md
+- [ ] 10-10-PLAN.md
+- [ ] 10-11-PLAN.md
+
 **Wave 1**
 - [x] 10-01-PLAN.md
 
@@ -232,6 +236,6 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
-| 10. Watch Lifecycle Ops | 8/8 | In Progress | — |
+| 10. Watch Lifecycle Ops | 9/11 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
