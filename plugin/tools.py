@@ -1908,7 +1908,9 @@ def _list_permissions_main(argv=None) -> int:
         description="List pending OpenCode permission requests.")
     parser.add_argument("--session-id", default=None,
                         help="list only this session's pending permissions")
-    args = parser.parse_args(argv)
+    # 10-11 / CR-01: parse the TAIL — the __main__ dispatch consumed
+    # sys.argv[1] (the subcommand token); argparse must never see it.
+    args = parser.parse_args(argv if argv is not None else sys.argv[2:])
     session_id = args.session_id
     if session_id is not None:
         err = _validate_session_id(session_id)
