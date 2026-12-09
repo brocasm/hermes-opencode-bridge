@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: executing
-stopped_at: Completed 10-05-PLAN.md (WAKE-11 stale liveness poller)
-last_updated: "2026-12-09T13:31:47+01:00"
+stopped_at: Completed 10-06-PLAN.md (GATE-01 permission gate answering)
+last_updated: "2026-12-09T14:36:40+01:00"
 last_activity: 2026-12-09
-last_activity_desc: 10-05 executed and verified — WAKE-11 stale liveness poller complete
+last_activity_desc: 10-06 executed and verified — GATE-01 permission gate answering complete
 state_head: 8f6c963eb98ee923d096bafa4c792629c948272e
 progress:
   total_phases: 4
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 5 of 8 — 10-05 COMPLETE (WAKE-11 stale liveness poller: a frozen session wakes as additive `stale` status on exit 2); next plan 10-06
-Status: Phase 10 execution — 10-05 shipped: a wall-clock `time.updated` age poller (default 30 min via `--stale-after-ms`, clamp 1000..86400000, exit 3 on invalid) threaded through `watch_session` + `WATCH_SESSION_SCHEMA`; a session whose age is strictly greater than the threshold wakes as the additive `stale` status on exit 2 carrying a `stale` object `{age_ms, threshold_ms, last_updated, source}`, `matched` null, `rearm` drop; displacement checked FIRST so a cancelled/replaced watch exits 10-02's labeled `cancelled` non-event; missing/unreadable timestamps are the fresh default (a failed read never fabricates a wake); heartbeats tick the poller but never reset `last_updated`; tree staleness is root-only; liveness reads isolated from the SSE error budget; `stale` joins `_WATCH_STATUSES` OpenCode-only (herdr rejects before any probe); the `stale` object rides after the ten contractual keys; registry stays 12 tools, `_subscription_types()` stays 5, exit codes stay 0/2/3; 5 task commits across 3 TDD tasks (Task 3 unexpected GREEN, mutation-verified regression pins); offline suite 198 passed / 14 skipped
-Last activity: 2026-12-09 — 10-05 executed and verified
-Note: WAKE-11 is now COMPLETE — 10-05 delivers it in full (single plan), so REQUIREMENTS.md marks WAKE-11 Complete. WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Still Pending in phase 10: WAKE-09 (10-07), GATE-01 (10-06).
+Plan: 6 of 8 — 10-06 COMPLETE (GATE-01 permission gate answering: a pinned-safe permission is auto-answered `once` after a check-before-answer with no wake, every destructive/unknown gate escalates with zero POSTs, `answer-permission`/`list-permissions` CLI subcommands ship beside `watch`, registry stays 12 tools); next plan 10-07
+Status: Phase 10 execution — 10-06 shipped: a permission gate a wake reports is now answerable. A `permission.asked` of the pinned safe class is checked (`GET /session/<sid>/permission/<rid>`, E-21) then auto-answered `once` with exactly one POST — no wake — and the run's terminal wake carries the additive tail `gate: "permission"` / `auto_answered: "once"` / `permission_id`; the safe-class matcher is fail-closed at HEAD (`SAFE_CLASS_PINNED = False`, `SAFE_ACTIONS = {}` deny every shape, byte-for-byte exact, no normalization), so unknown/truncated/non-list/missing/unreadable gates all escalate with zero POSTs; a 404 check / a POST 404/409 is resolved-elsewhere (skip, no retry), a duplicate request id posts at most once, and the per-arc cap (5) escalates the sixth; arm-time tree handoff answers a safe descendant permission `once` + re-sweeps once, a destructive one escalates with zero POSTs, a form hit keeps 10-04 byte-for-byte (AF-7); `answer-permission`/`list-permissions` CLI subcommands (path-safe id validation, PO-only `always`/`reject` notes) widen the `sys.argv[1]` dispatch beside `watch` with no 13th registered tool; A1 field verification observed NO pending request → pin stays off, matcher fail-closed; registry stays 12 tools, exit codes stay 0/2/3, `_subscription_types()` untouched, ten contractual keys keep indices 0-9; 4 task commits across 3 TDD tasks (Task 1 tracer RED→GREEN); offline suite 228 passed / 15 skipped
+Last activity: 2026-12-09 — 10-06 executed and verified
+Note: GATE-01 is now COMPLETE — 10-06 delivers it (safe-class auto-answer `once` + zero-POST escalation + `gate`/`auto_answered`/`permission_id` payload tail + `answer-permission`/`list-permissions` CLI), so REQUIREMENTS.md marks GATE-01 Complete. WAKE-11 remains COMPLETE (10-05). WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Still Pending in phase 10: WAKE-09 (10-07).
 CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect is in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot added a phase-10 gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Not yet satisfied — tracked to closure before the phase gate.
 
 ## Performance Metrics
@@ -119,6 +119,12 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-05: heartbeats tick the poller but never reset `last_updated` (they prove server liveness, not session liveness); tree staleness is ROOT-only — `_stale_state` is always called with the root `session_id`, never a descendant's timestamp; liveness reads are isolated from the SSE error budget so a dead endpoint ends the run via the deadline, not the error limit
 - [Phase 10]: 10-05: `--stale-after-ms` (default 1800000, clamp 1000..86400000, exit 3 on invalid) is parsed first in `watch_session` and validated identically in the watcher CLI so tool and CLI can never disagree; `stale` joins `tools._WATCH_STATUSES` OpenCode-only (herdr rejects it before any probe); the `stale` object rides after the ten contractual keys guarded by `if result.get("stale")`, registry stays 12 tools, `_subscription_types()` stays 5, exit codes stay 0/2/3
 - [Phase 10]: 10-05: Task 3 hit an unexpected GREEN (Task 1 already shipped the full detector and precision comments) — no RED evidence was fabricated; three pins were mutation-verified to have teeth and committed as regression pins (the 10-04 precedent); the plan's `_finish(code, result)` closure does not exist in the shipped code, so the stale closures and `except _StaleTick` were placed in `_run_watch` (the real main-loop site), documented as a deviation
+- [Phase 10]: 10-06: GATE-01 permission gate answering — a pinned-safe `permission.asked` is checked (`GET /session/<sid>/permission/<rid>`, E-21) then auto-answered `once` with exactly one POST (body `{"decision":"once"}`, no wake); the run's terminal wake carries the additive tail `gate`/`auto_answered`/`permission_id` AFTER the ten contractual keys, after `tree` and after `stale`
+- [Phase 10]: 10-06: the safe-class matcher is fail-closed at HEAD — `SAFE_CLASS_PINNED = False` + `SAFE_ACTIONS = {}` deny every shape (byte-for-byte exact action+resources, no normalization); A1 (live safe-class values) is UNOBSERVED (field_verify found no pending request), so the pin stays off and every permission escalates — a fabricated allowlist is invalid
+- [Phase 10]: 10-06: check-before-answer at every POST site — a 404 state GET is resolved-elsewhere (no POST, no wake), a POST answering 404/409 is skipped (no retry), a duplicate request id posts at most once per arc, and the per-arc cap `_PERMISSION_MAX_AUTO_ANSWERS = 5` escalates the sixth instead of answering
+- [Phase 10]: 10-06: `always` and `reject` are PO-only and reachable ONLY through the `answer-permission` CLI (plugin-authored notes: `always` persists project allow rules, `reject` also rejects sibling requests); the waiter's decision is the literal `once`; AF-7 (no auto-answering forms) unchanged — a form gate wakes `blocked` with `gate: "form"` and zero POSTs
+- [Phase 10]: 10-06: arm-time tree handoff supersedes 10-04's read-only sweep guidance for a PERMISSION hit only — a safe descendant permission is answered `once` + the sweep re-runs once, a destructive one escalates with zero POSTs, a FORM hit keeps 10-04 byte-for-byte; the `tree.sweep` key set is never mutated (a re-pass replaces the dict wholesale)
+- [Phase 10]: 10-06: `answer-permission`/`list-permissions` are CLI subcommands widening the `sys.argv[1]` dispatch beside `watch` — `plugin/__init__.py` untouched, registered-tool count stays 12 (D-02 one-way lock); request ids fullmatch `^per[A-Za-z0-9_-]*$` before interpolation (T-10-29)
 
 ### Pending Todos
 
@@ -142,6 +148,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T13:31:47+01:00
-Stopped at: Completed 10-05-PLAN.md (WAKE-11 stale liveness poller) — next plan 10-06
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-06-PLAN.md
+Last session: 2026-12-09T14:36:40+01:00
+Stopped at: Completed 10-06-PLAN.md (GATE-01 permission gate answering) — next plan 10-07
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-07-PLAN.md
