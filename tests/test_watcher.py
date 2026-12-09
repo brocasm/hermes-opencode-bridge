@@ -1472,3 +1472,103 @@ def test_stale_boundary_one_step_over_wakes(monkeypatch, capsys, watches_dir,
     assert len(lines) == 1
     payload = json.loads(lines[0])
     assert payload["status"] == "stale"
+
+
+# --- WAKE-11 tool/schema wiring (10-05 Task 2) --------------------------
+# watch_session must accept `stale` in `until`, validate + thread
+# `stale_after_ms` into the armed argv (default 1800000), reject invalid
+# values and herdr usage, and the schema must document both. Names keep the
+# `until_stale` token so the 10-VALIDATION row `-k until_stale` selects them.
+
+
+def _no_spawn(*a, **kw):
+    raise AssertionError("opencode mode must not spawn a process")
+
+
+def test_until_stale_vocabulary_accepted(monkeypatch):
+    """watch_session(until=["stale"]) arms (no invalid-until error), the argv
+    carries --until stale and --stale-after-ms 1800000 (the default), and the
+    armed return echoes stale_after_ms 1800000."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "until": ["stale"], "timeout_ms": 2000}))
+    assert out["status"] == "armed"
+    assert out["until"] == ["stale"]
+    cmd = out["command"]
+    assert cmd[cmd.index("--until") + 1] == "stale"
+    assert "--stale-after-ms" in cmd
+    assert cmd[cmd.index("--stale-after-ms") + 1] == "1800000"
+    assert out["stale_after_ms"] == 1800000
+
+
+def test_until_stale_explicit_stale_after_ms(monkeypatch):
+    """An explicit stale_after_ms (60000) is threaded into argv and echoed."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "until": ["stale"], "stale_after_ms": 60000}))
+    assert out["status"] == "armed"
+    cmd = out["command"]
+    assert cmd[cmd.index("--stale-after-ms") + 1] == "60000"
+    assert out["stale_after_ms"] == 60000
+
+
+def test_until_stale_with_done_accepted(monkeypatch):
+    """until=["done","stale"] arms; argv carries both until values joined and
+    the stale flag pair."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "until": ["done", "stale"]}))
+    assert out["status"] == "armed"
+    assert "done" in out["until"] and "stale" in out["until"]
+    cmd = out["command"]
+    assert cmd[cmd.index("--until") + 1] == "done,stale"
+    assert "--stale-after-ms" in cmd
+    assert out["stale_after_ms"] == 1800000
+
+
+def test_until_stale_not_added_for_non_stale_until(monkeypatch):
+    """A non-stale until keeps the pre-plan argv byte-for-byte: no
+    --stale-after-ms flag, and the echoed stale_after_ms is None."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "until": ["done", "blocked"]}))
+    assert out["status"] == "armed"
+    cmd = out["command"]
+    assert "--stale-after-ms" not in cmd
+    assert out.get("stale_after_ms") is None
+
+
+@pytest.mark.parametrize("bad", ["abc", -1, 0, 999, 86400001, True, 1.5])
+def test_until_stale_invalid_stale_after_ms_rejected(monkeypatch, bad):
+    """A non-int / bool / out-of-range stale_after_ms returns status error
+    naming stale_after_ms, with NO command key (no argv, no client)."""
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    monkeypatch.setattr(tools.subprocess, "Popen", _no_spawn)
+
+    out = json.loads(tools.watch_session(
+        {"session_id": "ses_a", "until": ["stale"], "stale_after_ms": bad}))
+    assert out["status"] == "error"
+    assert "stale_after_ms" in out["detail"]
+    assert "command" not in out
+
+
+def test_until_stale_rejected_in_herdr_mode(monkeypatch):
+    """herdr mode rejects stale in until as the FIRST statement of the herdr
+    branch (no probes, no herdr on the host); subprocess.Popen is never called."""
+    calls = []
+    monkeypatch.setattr(tools.subprocess, "Popen",
+                        lambda *a, **kw: calls.append(a))
+    out = json.loads(tools.watch_session(
+        {"agent_name": "a1", "watch_mode": "herdr", "until": ["stale"]}))
+    assert out["status"] == "error"
+    assert out["detail"] == \
+        "until 'stale' is only supported in watch_mode='opencode'"
+    assert calls == []
