@@ -666,3 +666,17 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
   qui exécute la CLI en sous-processus, pas seulement la fonction.
 - **Gate de phase 10** : ajouter « chaque commande documentée par un wake (`list-permissions`,
   `answer-permission`) est exécutée telle qu'écrite et rend 0 ».
+
+### E-29 — GATE-01 réveille sur des permissions **transitoires** (2ᵉ fois de suite)
+- Deux wakes consécutifs sur 10-07 : `per_25b121241001T2jAa33CU25Ufn` puis
+  `per_25b133d320019c0rFSBGVre30c`. À chaque fois, **contrôle immédiat** : `/permission/request` `[]`
+  et `/session/<id>/permission` `[]`, session `busy` et progressing ⇒ **permission déjà résolue**,
+  rien à répondre.
+- Ce n'est pas un bug du gate au sens strict (il rapporte honnêtement `auto_answered: false`), mais
+  **il réveille sur un état qui n'existe plus** : la permission demandée par OpenCode est accordée
+  (ou retirée) dans la seconde. Même classe que E-27 : *event ≠ état*.
+- **Correctif attendu** : sur `permission.asked`, **relire `/permission/request` (ou la session) avant
+  d'émettre le wake** ; si la liste est vide, sortir en `no-op` (pas de wake, pas de bruit) — le
+  sweep arm-time existe déjà, il manque le sweep **au moment du wake**.
+- **Gate de phase 10** : « un `permission.asked` déjà résolu au moment du wake ne doit produire
+  aucun réveil » (symétrique du critère E-27 sur les forms).
