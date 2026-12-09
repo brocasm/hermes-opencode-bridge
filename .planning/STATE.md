@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 2 of 8 — 10-01 COMPLETE (watch registry + event cursor, WAKE-07); next plan 10-02
-Status: Phase 10 execution — 10-01 shipped: per-watch registry + cursor persistence, watch_id threading, exit-status recording (6 task commits; offline suite 140 passed / 14 skipped)
-Last activity: 2026-12-09 — 10-01 executed and verified
+Plan: 2 of 8 — 10-02 COMPLETE (generation-guarded registry takeover + cancel_watch/list_watches, WAKE-07/WAKE-08); next plan 10-03
+Status: Phase 10 execution — 10-02 shipped: displaced waiters exit 2 as additive `cancelled` (no done wake), `_record_exit` generation-guarded in the run() wrapper, cancel_watch (mark-before-signal, probe-gated SIGTERM, idempotent), list_watches (alive probe, corrupt/empty tolerant), exactly 12 registered tools (D-02); 6 task commits; offline suite 152 passed / 14 skipped
+Last activity: 2026-12-09 — 10-02 executed and verified
 
 ## Performance Metrics
 
@@ -95,6 +95,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-01: cursor is seq-primary (durable.seq) with created fallback — once any seq seen only last_seq governs (seq/created never mix); max-only advance; the SSE consumer never sorts (arrival order == resume order); missing/corrupt state reads COLD, never "all delivered" (T-10-03)
 - [Phase 10]: 10-01: watch_id charset ^[A-Za-z0-9_-]+$ validated module-local in tools.py (no watcher import); herdr mode rejects watch_id; --watch-id threaded into the armed argv between --session-id and --until; registered tool count stays 10 (cancel/list tools land in 10-02)
 - [Phase 10]: 10-01: state-dir persistence failures are swallowed — the exit code and the single-line payload never change (T-10-04); exit codes remain 0/2/3 only
+- [Phase 10]: 10-02: generation-guarded registry takeover — a displaced waiter (older generation or stored status `cancelled`) exits 2 with additive status `cancelled`, rearm drop, labeled non-event; displacement observed at 3 points (after arm write, top of every SSE iteration BEFORE dispatch, start of every API-fallback cycle); exit codes stay 0/2/3 (WAKE-07/ROADMAP SC2, D-08)
+- [Phase 10]: 10-02: `_record_exit` generation-guarded terminal record lives in the run() wrapper (moved out of main()) — a retiring process never clobbers a newer arm's entry; missing entry/generation or stored-cancelled-with-non-cancelled-status skips the write; every state-dir error swallowed (T-10-09)
+- [Phase 10]: 10-02: cancel_watch marks the registry `cancelled` SYNCHRONOUSLY before any signal and SIGTERMs only a pid_alive(os.kill(pid,0))-confirmed live pid that is not already cancelled; idempotent (already_cancelled, no second signal); list_watches reports every entry with `alive` — dead pids reported never hidden, corrupt/empty registry reads as count 0 (WAKE-08)
+- [Phase 10]: 10-02: plugin registers exactly 12 tools (D-02 one-way lock): cancel_watch + list_watches added; list_pending_permissions/answer_permission stay CLI-only (A5); README/COVERAGE doc contract updates (10→12, cancelled status) land in 10-08
 
 ### Pending Todos
 

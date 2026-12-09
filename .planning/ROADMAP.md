@@ -183,7 +183,7 @@ Plans:
 **Out of scope:** gateway-side consumer / relay / wake queue (withdrawn: the gateway cannot host a long-lived event consumer nor wake a Hermes session; a wake is a prompt to the existing orchestrator); MQTT; multi-session watch (D-5).
 **Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
 - [x] 10-01-PLAN.md
-- [ ] 10-02-PLAN.md
+- [x] 10-02-PLAN.md
 - [ ] 10-03-PLAN.md
 - [ ] 10-04-PLAN.md
 - [ ] 10-05-PLAN.md
@@ -217,6 +217,6 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
-| 10. Watch Lifecycle Ops | 1/8 | In Progress | — |
+| 10. Watch Lifecycle Ops | 2/8 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
