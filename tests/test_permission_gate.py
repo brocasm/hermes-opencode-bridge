@@ -769,6 +769,43 @@ def test_arm_time_corroboration_suppresses_resolved_between_sweep_and_wake(
     assert fake.posts == []
 
 
+def test_wr03_resweep_wake_after_suppression_carries_the_remaining_gate_id(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """WR-03 regression (phase-10 review): after a corroborated-empty arm-time
+    suppression resets the sticky id, the re-sweep's remaining-gate wake must
+    still carry a permission_id — resolved from the re-sweep hit itself, not
+    from the reset sticky. ``per_A`` (ses_child) drains away between the sweep
+    and the corroboration read (suppressed, sticky reset to None); ``per_B``
+    (ses_other) remains and its wake must name ``per_B``, never wake with
+    gate=permission but no id."""
+    now = watcher._now_ms()
+    sessions = [
+        {"id": "ses_root", "parentID": None, "time": {"updated": now - 60_000}},
+        {"id": "ses_child", "parentID": "ses_root", "time": {"updated": now - 60_000}},
+        {"id": "ses_other", "parentID": "ses_root", "time": {"updated": now - 60_000}},
+    ]
+    per_a = {"id": "per_A", "sessionID": "ses_child", "action": "shell",
+             "resources": ["rm -rf /"]}
+    per_b = {"id": "per_B", "sessionID": "ses_other", "action": "shell",
+             "resources": ["rm -rf /"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[],
+                    sessions=sessions,
+                    permissions_by_session={"ses_child": [per_a],
+                                            "ses_other": [per_b]},
+                    permission_list_drain_after_first={"ses_child"})
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-wr03",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == [], "zero POSTs on the escalation path"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_B", (
+        "the re-sweep wake must name the REMAINING gate, not lose the id")
+
+
 # --- Task 2 (10-06 / GATE-01): safe-class matcher discipline, the arm-time
 # tree permission handoff, and the A1 field-verification observation. The
 # matcher is fail-closed by construction (T-10-28): the pin is the gate, an
