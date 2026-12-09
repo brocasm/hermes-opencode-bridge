@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tools  # noqa: E402
 import watcher  # noqa: E402
 
-from test_watcher import _done_frame, _mock_watcher  # noqa: E402
+from test_watcher import (_FakeWatcherClient, _done_frame,  # noqa: E402
+                          _mock_watcher)
 
 
 def _now_ms():
@@ -480,3 +481,256 @@ def test_sweep_not_run_without_tree(monkeypatch, capsys, watches_dir):
     assert "tree" not in payload, "a non-tree payload carries no tree key"
     assert fake.permission_attempts == 0, "no /permission GET without --tree"
     assert fake.posts == []
+
+
+# --- Task 2 (10-04 / WAKE-10): sweep edges — permission gates at arm time,
+# bounded degradation, role-split dedupe, payload contract -------------------
+# Edge allocation (10-PLAN-OUTLINE §Fallback edge row 6, WAKE-10 root-also-
+# watched half): within ONE sweep pass each session id is queried at most once,
+# the root exactly once even under a parentID cycle, and an id failing the
+# generic guard is skipped without a path interpolation. A descendant that is
+# ALSO the root of a different watch_id stays that watch's business — this
+# sweep never merges registries nor queries outside its own closure.
+
+
+def _chain_sessions(*ids):
+    """A flat parentID chain rooted at ids[0] — each later id's parent is the
+    previous one, all fresh."""
+    now = _now_ms()
+    out = [{"id": ids[0], "parentID": None, "time": {"updated": now}}]
+    for parent, sid in zip(ids, ids[1:]):
+        out.append({"id": sid, "parentID": parent, "time": {"updated": now}})
+    return out
+
+
+def test_sweep_permission_on_descendant(monkeypatch, capsys, watches_dir):
+    """A permission pending on a DESCENDANT wakes blocked with gate permission.
+
+    The root's own /form and /permission are empty (E-14 shape); the child
+    holds the permission. Read-only: zero POSTs — answering belongs to
+    GATE-01/10-06, never to the arm-time sweep (T-10-18).
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[],
+        session=_root_session(),
+        sessions=_tree_sessions(),
+        forms=[],
+        permissions=[],
+        permissions_by_session={"ses_child": [{"id": "per_2548b08ee0016MlQZkMpkbi0aj"}]},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-perm",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "blocked"
+    assert payload["session_id"] == "ses_root", "the contractual session_id stays the root"
+    assert payload["form_confirmed"] is True
+    assert payload["next_action"] == watcher._NEXT_ACTION_SWEEP_BLOCKED
+    sweep = payload["tree"]["sweep"]
+    assert sweep["hit"] == {"session_id": "ses_child", "gate": "permission"}
+    assert sweep["permissions"] == 1
+    assert sweep["forms"] == 0
+    assert "ses_child" not in payload["detail"]
+    assert fake.posts == [], "the sweep must never POST a permission reply (T-10-18)"
+
+
+def test_sweep_form_wins_over_permission_on_one_member(monkeypatch, capsys, watches_dir):
+    """A member holding BOTH gates counts both and names the FORM.
+
+    AF-7's interactive gate outranks a permission on the same member; the
+    permission counter still increments so the payload never under-reports.
+    """
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[],
+        session=_root_session(),
+        sessions=[{"id": "ses_root", "parentID": None, "time": {"updated": _now_ms()}}],
+        forms_by_session={"ses_root": [{"id": SWEEP_FORM_ID}]},
+        permissions_by_session={"ses_root": [{"id": "per_1"}]},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-both",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                          if ln.strip()][0])
+    assert code == 0
+    assert payload["status"] == "blocked"
+    sweep = payload["tree"]["sweep"]
+    assert sweep["forms"] == 1
+    assert sweep["permissions"] == 1
+    assert sweep["hit"] == {"session_id": "ses_root", "gate": "form"}, \
+        "a form outranks a permission on the SAME member (AF-7)"
+    assert fake.posts == []
+
+
+def test_sweep_partial_failure_degraded(monkeypatch, capsys, watches_dir):
+    """One member's form check fails on both attempts: coverage is stated
+    degraded, the members already confirmed are kept, and the watch STILL ARMS
+    — the root done frame wakes exit 0 as done. No exception escapes and no
+    wake is fabricated (T-10-15/D-12)."""
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_root")],
+        session=_root_session(),
+        sessions=_tree_sessions(),
+        forms=[],
+        form_exc_sessions={"ses_child"},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-partial",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done", "a degraded sweep never blocks the watch"
+    tree = payload["tree"]
+    assert tree["coverage"] == "full", "the list scan itself parsed — resolution coverage is full"
+    sweep = tree["sweep"]
+    assert sweep["coverage"] == "degraded", "the failed member check is STATED, never silent"
+    assert sweep["hit"] is None
+    assert sweep["checked"] == 1 + tree["resolved"]
+    assert fake.posts == []
+
+
+def test_sweep_stops_after_max_unconfirmed(monkeypatch, capsys, watches_dir):
+    """Five members whose form checks all raise: the sweep stops at
+    _SWEEP_MAX_UNCONFIRMED members, states degraded coverage and arms.
+
+    A dead service therefore costs three members' worth of retries — never one
+    client timeout per member (T-10-19). ``--until done`` keeps the root's own
+    ``_check_api`` form poll out of the count, so the form-GET total is exactly
+    the swept members' retries (T-10-19 bound, no retry storm).
+    """
+    ids = ["ses_root", "ses_m1", "ses_m2", "ses_m3", "ses_m4", "ses_m5"]
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_root")],
+        session=_root_session(),
+        sessions=_chain_sessions(*ids),
+        forms=[],
+        permissions=[],
+        form_exc_sessions=set(ids),
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-stop",
+                         "--tree", "--until", "done", "--timeout-ms", "2000"])
+    payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                          if ln.strip()][0])
+    assert code == 0
+    assert payload["status"] == "done", "a stopped sweep arms rather than blocking"
+    sweep = payload["tree"]["sweep"]
+    assert sweep["checked"] == watcher._SWEEP_MAX_UNCONFIRMED == 3
+    assert sweep["coverage"] == "degraded"
+    assert sweep["hit"] is None
+    assert fake.form_attempts == 3 * watcher._FORM_CHECK_ATTEMPTS, \
+        "three members x the retry cap — no per-member timeout storm (T-10-19)"
+    assert fake.posts == []
+
+
+def test_sweep_no_double_query_role_split(monkeypatch, capsys, watches_dir):
+    """Role-split dedupe (E-19/Pitfall 1): a closure whose parentID cycle
+    re-reaches the root queries every id AT MOST ONCE, the root EXACTLY ONCE,
+    and the sweep exits before _check_api — so each form path is unique.
+
+    ``tree.sweep.checked == 1 + tree.resolved`` on the full pass: one watcher
+    owns root ∪ descendants, so one gate can never wake the pilot twice.
+    """
+    now = _now_ms()
+    sessions = [
+        {"id": "ses_root", "parentID": None, "time": {"updated": now}},
+        {"id": "ses_c1", "parentID": "ses_root", "time": {"updated": now}},
+        {"id": "ses_c2", "parentID": "ses_c1", "time": {"updated": now}},
+        # Malformed duplicate row closing the loop c1 -> c2 -> root: the cycle
+        # re-reaches the root, which resolve_tree's `seen` guard absorbs.
+        {"id": "ses_root", "parentID": "ses_c2", "time": {"updated": now}},
+    ]
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[],
+        session={"id": "ses_root", "time": {"created": 1}},
+        sessions=sessions,
+        forms=[],
+        permissions=[],
+        forms_by_session={"ses_c1": [{"id": SWEEP_FORM_ID}]},
+    )
+    code = watcher.main(["--session-id", "ses_root", "--watch-id", "watch-sweep-nodouble",
+                         "--tree", "--until", "done,blocked", "--timeout-ms", "2000"])
+    payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                          if ln.strip()][0])
+    assert code == 0
+    assert payload["status"] == "blocked"
+    tree = payload["tree"]
+    sweep = tree["sweep"]
+    assert sweep["hit"] == {"session_id": "ses_c1", "gate": "form"}
+    assert sweep["checked"] == 1 + tree["resolved"], "root first, then each member once"
+    sids = [p.split("/")[2] for p in fake.form_get_paths]
+    assert len(sids) == len(set(sids)), f"a session id was queried twice: {sids!r}"
+    assert sids.count("ses_root") == 1, "the root is queried exactly once under a cycle"
+    assert set(sids) == {"ses_root", "ses_c1", "ses_c2"}
+    assert fake.posts == []
+
+
+def test_sweep_skips_invalid_session_id():
+    """T-10-17: a member id failing the generic guard is skipped with NO request
+    and NO path interpolation, and coverage is stated degraded.
+
+    The valid root IS still queried (checked == 1) — the point is that the
+    invalid id never reaches a REST path and is never silently dropped.
+    """
+    fake = _FakeWatcherClient()
+    result = watcher._sweep_tree_gates(fake, "ses_root", {"ses_root", "bad/id"})
+    assert result["coverage"] == "degraded", "a skipped member is stated, never silent"
+    assert result["checked"] == 1, "only the valid root was checked"
+    assert result["hit"] is None
+    # No path interpolation for the invalid id (T-10-17).
+    assert all("bad/id" not in p for p in fake.form_get_paths), \
+        f"an invalid id reached a REST path: {fake.form_get_paths!r}"
+    assert fake.form_get_paths == ["/session/ses_root/form"], \
+        "only the valid root was queried — the invalid member issued nothing"
+    assert fake.permission_attempts == 1, "one permission GET, for the root only"
+    assert fake.posts == []
+
+
+def test_sweep_payload_extended_not_renamed(monkeypatch, capsys, watches_dir):
+    """The `tree` object is EXTENDED, never renamed: 10-03's four keys keep
+    their names, `tree.coverage` keeps exactly full|degraded, the sweep is a
+    nested additive member, and `tree` still sits after the ten contractual
+    keys. A non-tree payload carries no `tree` key at all."""
+    contractual = ["status", "matched", "session_id", "rearm", "fired_event",
+                   "outcome", "form_confirmed", "until", "detail", "next_action"]
+
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-sweep-contract",
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session(),
+                  sessions=[{"id": "ses_root", "parentID": None,
+                             "time": {"updated": _now_ms()}}])
+    assert watcher.main(armed["command"][3:]) == 0
+    payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                          if ln.strip()][0])
+    assert list(payload)[:10] == contractual, "the ten contractual keys keep their order"
+    assert list(payload).index("tree") > 9, "tree rides after the contractual keys"
+    assert set(payload["tree"]) == {"root", "resolved", "coverage",
+                                    "fired_session_id", "sweep"}, \
+        "tree keeps 10-03's four names and gains only `sweep`"
+    assert payload["tree"]["coverage"] in {"full", "degraded"}
+    assert set(payload["tree"]["sweep"]) == {"checked", "forms", "permissions",
+                                             "coverage", "hit"}
+
+    # Non-tree: no `tree` key at all.
+    capsys.readouterr()
+    plain = json.loads(tools.watch_session({"session_id": "ses_root",
+                                            "watch_id": "watch-sweep-plain2",
+                                            "timeout_ms": 2000}))
+    _mock_watcher(monkeypatch, frames=[_done_frame("ses_root")],
+                  session=_root_session())
+    assert watcher.main(plain["command"][3:]) == 0
+    plain_payload = json.loads([ln for ln in capsys.readouterr().out.splitlines()
+                                if ln.strip()][0])
+    assert "tree" not in plain_payload
+    assert list(plain_payload)[:10] == contractual
