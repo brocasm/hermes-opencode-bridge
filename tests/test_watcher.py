@@ -27,10 +27,13 @@ import watcher  # noqa: E402
 
 
 class _FakeResp:
-    def __init__(self, payload=None, lines=None, status=200):
+    def __init__(self, payload=None, lines=None, status=200, headers=None):
         self._payload = payload
         self._lines = lines or []
         self.status_code = status
+        # WAKE-09 (10-07): the replay reader guards on content-type BEFORE
+        # parsing any line, so the fake log response must carry headers.
+        self.headers = headers if headers is not None else {}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -89,7 +92,16 @@ class _FakeWatcherClient:
                  # GATE-01 (10-06): single-permission request state + reply POST.
                  permission_by_session=None, permission_single=None,
                  permission_single_status=200, permission_single_exc=None,
-                 permission_post_status=204, permission_posts=None):
+                 permission_post_status=204, permission_posts=None,
+                 # WAKE-09 (10-07): durable-log replay route state. ``stream``
+                 # routes "/log" paths here instead of the /event SSE;
+                 # ``log_requests`` records every attempt (method/path/params)
+                 # so the GET-only + after/follow params assertions read off
+                 # it. ``log_raw`` serves a raw body (the text/html SPA shell,
+                 # malformed data lines); ``log_exc`` raises at open. Defaults
+                 # keep the pre-10-07 suite untouched: no frames, no requests.
+                 log_status=200, log_content_type="text/event-stream",
+                 log_frames=None, log_exc=None, log_requests=None, log_raw=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -135,6 +147,13 @@ class _FakeWatcherClient:
         self.permission_single_exc = permission_single_exc
         self.permission_post_status = permission_post_status
         self.permission_posts = permission_posts if permission_posts is not None else []
+        # WAKE-09 (10-07): durable-log replay route state + request record.
+        self.log_status = log_status
+        self.log_content_type = log_content_type
+        self.log_frames = log_frames if log_frames is not None else []
+        self.log_exc = log_exc
+        self.log_requests = log_requests if log_requests is not None else []
+        self.log_raw = log_raw
 
     def __enter__(self):
         return self
@@ -210,6 +229,23 @@ class _FakeWatcherClient:
         return _FakeResp(payload={}, status=self.permission_post_status)
 
     def stream(self, method, path, params=None, timeout=None, **kw):
+        # WAKE-09 (10-07): the durable-log replay route. Recorded separately
+        # from the live /event stream: log_requests proves the GET-only
+        # contract and the after/follow param shape; the live stream_opened /
+        # last_params bookkeeping is untouched (the replay route must never
+        # masquerade as the SSE stream the wire-format tests inspect).
+        if "/log" in path:
+            self.log_requests.append({"method": method, "path": path,
+                                      "params": params})
+            if self.log_exc is not None:
+                raise self.log_exc
+            if self.log_raw is not None:
+                lines = (self.log_raw.splitlines()
+                         if isinstance(self.log_raw, str) else list(self.log_raw))
+            else:
+                lines = ["data: " + json.dumps(f) for f in self.log_frames]
+            return _FakeResp(lines=lines, status=self.log_status,
+                             headers={"content-type": self.log_content_type})
         self.stream_opened = True
         self.last_params = params
         if self.stream_exc is not None:
@@ -231,7 +267,11 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   # GATE-01 (10-06) pass-throughs.
                   permission_by_session=None, permission_single=None,
                   permission_single_status=200, permission_single_exc=None,
-                  permission_post_status=204, permission_posts=None):
+                  permission_post_status=204, permission_posts=None,
+                  # WAKE-09 (10-07) replay-route pass-throughs.
+                  log_status=200, log_content_type="text/event-stream",
+                  log_frames=None, log_exc=None, log_requests=None,
+                  log_raw=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
@@ -248,7 +288,11 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                               permission_single_status=permission_single_status,
                               permission_single_exc=permission_single_exc,
                               permission_post_status=permission_post_status,
-                              permission_posts=permission_posts)
+                              permission_posts=permission_posts,
+                              log_status=log_status,
+                              log_content_type=log_content_type,
+                              log_frames=log_frames, log_exc=log_exc,
+                              log_requests=log_requests, log_raw=log_raw)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -976,8 +1020,14 @@ def test_payload_contract(monkeypatch, capsys, watches_dir):
     assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-p1",
                          "--timeout-ms", "2000"]) == 0
     payload = _one_line()
-    assert list(payload.keys()) == contract, \
-        f"key order drift: {list(payload.keys())} != {contract}"
+    # 10-07 (WAKE-09): the additive catchup tail rides on EVERY wake, so the
+    # contract is a PREFIX assertion — the ten keys keep their exact order at
+    # indices 0-9 and catchup/catchup_reason follow the tail. A cold-start
+    # wake (no cursor) states catchup none / no-cursor.
+    assert list(payload.keys())[:10] == contract, \
+        f"key order drift: {list(payload.keys())[:10]} != {contract}"
+    assert payload["catchup"] == "none"
+    assert payload["catchup_reason"] == "no-cursor"
     assert payload["rearm"] == "drop"
     assert payload["form_confirmed"] is None
     assert payload["outcome"] == "succeeded"
@@ -1006,8 +1056,13 @@ def test_payload_contract(monkeypatch, capsys, watches_dir):
     assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-p3",
                          "--timeout-ms", "2000"]) == 3
     payload = _one_line()
-    assert list(payload.keys()) == contract, \
-        f"key order drift: {list(payload.keys())} != {contract}"
+    # 10-07 (WAKE-09): the error exit fires before the catch-up arm runs, so
+    # it carries the cold-start default catchup none / no-cursor; the ten
+    # contractual keys keep their exact order at indices 0-9.
+    assert list(payload.keys())[:10] == contract, \
+        f"key order drift: {list(payload.keys())[:10]} != {contract}"
+    assert payload["catchup"] == "none"
+    assert payload["catchup_reason"] == "no-cursor"
     assert payload["rearm"] == "drop"
 
 
@@ -1878,3 +1933,196 @@ def test_stale_root_only_for_tree_watch(monkeypatch, capsys, watches_dir,
     assert code == 2
     assert payload["status"] == "timeout"  # root fresh -> never stale
     assert "stale" not in payload
+
+
+# --- WAKE-09 replay catch-up (10-07) ---------------------------------------
+# A re-armed watch reads the durable session log window from its persisted
+# cursor (GET /experimental/session/<id>/log?after=&follow=false — the
+# live-verified D-12 contract), content-type-guarded against the 200
+# text/html SPA trap, dispatches what it recovers through the SAME rules as
+# in-stream events, and always states which catch-up path ran in the
+# additive catchup/catchup_reason payload tail — never a silent skip.
+# A2: the store was never observed to carry entries in live probes, so the
+# arm-time state check stays the authoritative half and the replay the
+# fidelity half. Every test here uses the watches_dir fixture (10-01
+# isolation): the real state directory is never touched.
+
+
+def _log_synced_frame(session_id="ses_a", seq=60):
+    """Live-verified log-route head marker (D-12): never an event itself."""
+    return {"type": "log.synced", "aggregateID": session_id, "seq": seq}
+
+
+def _replay_done_frame(session_id="ses_a", seq=55, created=1796666899000):
+    """A stored done entry as the durable log carries it: durable.seq at the
+    top level (the cursor's primary sequence source, 10-01)."""
+    return {"id": "evt_r", "created": created,
+            "type": "session.execution.succeeded",
+            "durable": {"seq": seq}, "data": {"sessionID": session_id}}
+
+
+def replay_cursor(watches_dir, watch_id="watch-a", session_id="ses_a",
+                  last_seq=41, last_created=0, types=None):
+    """Seed a persisted cursor through 10-01's write_cursor under the
+    watches_dir fixture (isolated state dir)."""
+    watcher.write_cursor(watch_id, {
+        "session_id": session_id,
+        "types": list(types) if types is not None else ["done", "blocked"],
+        "last_seq": int(last_seq),
+        "last_created": int(last_created),
+    })
+    return watcher.read_cursor(watch_id)
+
+
+def test_tracer_replay_recovers_missed_done_once(monkeypatch, capsys,
+                                                 watches_dir):
+    """Tracer (WAKE-09 replay half): a re-arm of watch-a whose persisted
+    cursor holds last_seq 41, whose session went done while the watcher was
+    down, and whose log route answers text/event-stream with a log.synced
+    marker (seq 60) + one stored session.execution.succeeded (durable.seq
+    55) exits 0 with exactly ONE line: status done, catchup log-replay,
+    catchup_reason replayed, detail naming the recovered type, cursor
+    last_seq 55. The same event also present on /event yields exactly ONE
+    wake — the replay batch is consumed to completion BEFORE the stream
+    opens, so the terminal recovery exits before /event is ever opened (and
+    the stream copy would be cursor-covered anyway)."""
+    replay_cursor(watches_dir, last_seq=41)
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_done_frame("ses_a")],  # duplicate copy on the live stream
+        log_frames=[_log_synced_frame(seq=60), _replay_done_frame(seq=55)],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["matched"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["detail"] == "event session.execution.succeeded"
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "replayed"
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_seq"] == 55, f"cursor must advance to the replayed seq, got {cur}"
+    # Exactly ONE wake: the replayed terminal exits before /event opens.
+    assert fake.stream_opened is False, \
+        "a replayed terminal event must exit before the live stream opens"
+
+
+def test_tracer_replay_spa_trap_falls_back_to_state_check(monkeypatch, capsys,
+                                                          watches_dir):
+    """Tracer (WAKE-09 degradation half): the same re-arm against a log route
+    that answers 200 text/html (the SPA shell) parses NOTHING from it,
+    fabricates no wake, and the mandatory state-check catch-up runs: the
+    session reads done through the existing arm-time API check — one line,
+    exit 0, status done, catchup state-check, catchup_reason non-sse."""
+    replay_cursor(watches_dir, last_seq=41)
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"time": {"created": 1, "busy": 2, "idle": 3},
+                 "outcome": "succeeded"},  # done at arm -> state check wakes
+        log_content_type="text/html",
+        log_raw="<html>app shell</html>",
+    )
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["catchup"] == "state-check"
+    assert payload["catchup_reason"] == "non-sse"
+    # The wake is the arm-time STATE check, never a fabricated event.
+    assert payload["detail"] == "already in target state"
+    assert payload["fired_event"] is None
+    # The log route was queried exactly once, GET-only; nothing was parsed.
+    assert len(fake.log_requests) == 1
+    assert fake.log_requests[0]["method"] == "GET"
+    assert fake.stream_opened is False
+
+
+def test_tracer_replay_empty_log_falls_back_to_state_check(monkeypatch,
+                                                           capsys, watches_dir):
+    """An SSE log carrying only the log.synced head marker (no stored
+    entries — the A2 status) yields the same state-check wake with
+    catchup_reason empty-log: the marker is never an event, and the
+    mandatory state check still runs."""
+    replay_cursor(watches_dir, last_seq=41)
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"time": {"created": 1, "busy": 2, "idle": 3},
+                 "outcome": "succeeded"},
+        log_frames=[_log_synced_frame(seq=60)],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["catchup"] == "state-check"
+    assert payload["catchup_reason"] == "empty-log"
+    assert payload["fired_event"] is None
+    assert len(fake.log_requests) == 1
+
+
+def test_replay_cold_start_skips_log_route(monkeypatch, capsys, watches_dir):
+    """Cold start: with NO cursor file, zero requests are issued to the log
+    route, the watch arms exactly as 10-01 left it, and the wake carries
+    catchup none with catchup_reason no-cursor."""
+    fake = _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-cold",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["catchup"] == "none"
+    assert payload["catchup_reason"] == "no-cursor"
+    assert fake.log_requests == [], "a cold start must never touch the log route"
+    assert fake.stream_opened is True  # the normal in-stream wake, unchanged
+
+
+def test_catchup_payload_keys_follow_permission_tail(watches_dir):
+    """The ten contractual keys stay at indices 0-9 in their fixed order;
+    catchup then catchup_reason are appended AFTER the loop enrichment,
+    tree, stale, gate, auto_answered and permission_id — present on EVERY
+    wake, single-line valid JSON within the 1000-char budget."""
+    contract = ["status", "matched", "session_id", "rearm", "fired_event",
+                "outcome", "form_confirmed", "until", "detail", "next_action"]
+    result = {
+        "status": "done", "matched": "done",
+        "fired_event": "session.execution.succeeded", "outcome": "succeeded",
+        "form_confirmed": None, "detail": "event session.execution.succeeded",
+        "stale": {"age_ms": 0, "last_updated": 1, "source": "session"},
+        "tree": {"root": "ses_a", "resolved": 0, "coverage": "full",
+                 "fired_session_id": None, "sweep": dict(watcher._EMPTY_SWEEP)},
+        "gate": "permission", "auto_answered": "once", "permission_id": "per_1",
+        "catchup": "log-replay", "catchup_reason": "replayed",
+    }
+    payload = watcher._build_payload(result, "ses_a", ["done", "blocked"])
+    keys = list(payload.keys())
+    assert keys[:10] == contract, f"key order drift: {keys[:10]} != {contract}"
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "replayed"
+    for key in ("catchup", "catchup_reason"):
+        assert key in payload, f"{key} must be present on every wake"
+        assert keys.index(key) > keys.index("permission_id")
+        assert keys.index(key) > keys.index("gate")
+        assert keys.index(key) > keys.index("auto_answered")
+        assert keys.index(key) > keys.index("stale")
+        assert keys.index(key) > keys.index("tree")
+    assert keys.index("catchup_reason") > keys.index("catchup")
+    line = json.dumps(payload)
+    assert "\n" not in line
+    assert len(line) <= 1000, f"payload line too long: {len(line)} chars"
