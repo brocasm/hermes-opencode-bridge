@@ -1148,3 +1148,84 @@ def test_tracer_takeover_displaced_exits_cancelled(monkeypatch, capsys, watches_
     reg = json.loads((watches_dir / "registry.json").read_text())
     assert reg["watch-a"]["generation"] == 2  # displaced exit did not clobber
     assert reg["watch-a"]["pid"] == 999999
+
+
+def test_cancel_during_stream_exits_cancelled_no_done(monkeypatch, capsys,
+                                                      watches_dir):
+    """10-02 Task 3 (flagged edge WAKE-08/cancel-during-stream): a cancel
+    observed while the stream lifecycle is active — the fake client's session
+    GET marks the registry `cancelled` exactly once, SAME generation (a
+    cancel_watch mark, not a takeover: D-01 keeps the generation counter with
+    the arm) — exits the waiter 2 as a labeled non-event. The done frame that
+    follows is NEVER dispatched: the displacement check sits at the TOP of
+    every SSE event iteration, before the session filter and type dispatch."""
+    frames = [
+        {"id": "evt_inert", "type": "message.updated", "created": 1796666806000,
+         "data": {"sessionID": "ses_a"}},
+        _done_frame("ses_a", created=1796666807000),
+    ]
+    fake = _mock_watcher(monkeypatch, frames=frames)
+
+    # The session GET (initial API check) marks the registry `cancelled`
+    # exactly once — a same-generation merge, never a generation bump.
+    real_get = fake.get
+    marked = {"n": 0}
+
+    def _get_with_cancel(path, **kw):
+        if path == "/session/ses_a" and marked["n"] == 0:
+            marked["n"] += 1
+            watcher.update_registry_entry("watch-a", {"status": "cancelled"})
+        return real_get(path, **kw)
+
+    fake.get = _get_with_cancel
+
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert payload["status"] == "cancelled"
+    assert payload["rearm"] == "drop"
+    assert payload["fired_event"] is None  # no done wake despite the done frame
+    # The registry keeps the cancel mark at the arm's own generation; the
+    # same-generation exit record merges without clobbering or bumping.
+    reg = json.loads((watches_dir / "registry.json").read_text())
+    assert reg["watch-a"]["status"] == "cancelled"
+    assert reg["watch-a"]["generation"] == 1
+
+
+def test_exit_record_generation_guard(watches_dir):
+    """10-02 Task 3 (T-10-09): _record_exit is generation-guarded. A displaced
+    (older-generation) exit never touches a newer arm's entry; a
+    same-generation exit merges status/exit_code/finished_at WITHOUT bumping
+    generation; an already-`cancelled` entry is never overwritten by a
+    non-cancelled status."""
+    # Two arms of the same watch_id: the entry ends at generation 2.
+    watcher.write_registry_entry("watch-a", {"pid": 4242, "session_id": "ses_a"})
+    watcher.write_registry_entry("watch-a", {"pid": 999999, "session_id": "ses_a"})
+    assert watcher.read_registry()["watch-a"]["generation"] == 2
+
+    # Displaced exit (own generation 1 vs stored 2): no-op — entry untouched.
+    watcher._record_exit("watch-a", 1, "timeout", 2)
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["generation"] == 2
+    assert entry["status"] == "armed"
+    assert "exit_code" not in entry
+    assert "finished_at" not in entry
+
+    # Same-generation exit (2 vs stored 2): merges, generation preserved.
+    watcher._record_exit("watch-a", 2, "done", 0)
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["generation"] == 2
+    assert entry["status"] == "done"
+    assert entry["exit_code"] == 0
+    assert isinstance(entry["finished_at"], int)
+
+    # Cancelled-entry guard: a non-cancelled status never overwrites it.
+    watcher.update_registry_entry("watch-a", {"status": "cancelled"})
+    watcher._record_exit("watch-a", 2, "timeout", 2)
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["status"] == "cancelled"
+    assert entry["exit_code"] == 0  # unchanged by the skipped record

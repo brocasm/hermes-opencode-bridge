@@ -259,3 +259,64 @@ def test_list_watches_empty(watches_dir, monkeypatch):
     assert result["watches"] == []
     assert result["empty"] is True
     assert calls == []
+
+
+def test_concurrent_cancel_idempotent(watches_dir, monkeypatch):
+    """10-02 Task 3 (flagged edge WAKE-08/concurrent-cancels): cancel_watch
+    is idempotent. The first cancel marks + signals the live pid; a second
+    cancel of the already-`cancelled` entry returns already_cancelled true,
+    sends NO second signal (the liveness probe still runs — it feeds the
+    `alive` report — but signals nothing twice), and never errors."""
+    watcher.write_registry_entry(
+        "watch-a", {"pid": 4242, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done", "blocked"]})
+
+    calls = []
+
+    def fake_kill(pid, sig):
+        calls.append((pid, sig))
+        if sig == 0:
+            return  # liveness probe succeeds -> live pid
+
+    monkeypatch.setattr(watcher.os, "kill", fake_kill)
+
+    first = json.loads(tools.cancel_watch({"watch_id": "watch-a"}))
+    assert first["status"] == "cancelled"
+    assert first["alive"] is True
+    assert first["signalled"] is True
+    assert first["already_cancelled"] is False
+
+    second = json.loads(tools.cancel_watch({"watch_id": "watch-a"}))
+    assert second["status"] == "cancelled"
+    assert second["already_cancelled"] is True
+    assert second["signalled"] is False  # no second signal
+    assert second["alive"] is True
+
+    # Exactly one SIGTERM ever left the process; the sig-0 probe ran once per
+    # cancel (needed for the alive report) but signalled nothing twice.
+    assert sum(1 for _, sig in calls if sig == signal.SIGTERM) == 1
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["status"] == "cancelled"
+    assert entry["generation"] == 1  # cancels never bump the arm generation
+    assert entry["cancelled_by"] == "cancel_watch"
+
+
+def test_list_watches_corrupt_registry_count_zero(watches_dir, monkeypatch):
+    """10-02 Task 3 (RESEARCH Pitfall 8): a corrupt registry.json reads as
+    empty — read_registry() returns {} and list_watches reports count 0
+    without raising; no pid is probed when there are no entries."""
+    p = watches_dir / "registry.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{not json", encoding="utf-8")
+
+    def fake_kill(pid, sig):  # pragma: no cover - no entry, no probe
+        raise AssertionError("no pid should be probed for a corrupt registry")
+
+    monkeypatch.setattr(watcher.os, "kill", fake_kill)
+
+    assert watcher.read_registry() == {}
+    result = json.loads(tools.list_watches({}))
+    assert result["status"] == "ok"
+    assert result["count"] == 0
+    assert result["watches"] == []
+    assert result["empty"] is True
