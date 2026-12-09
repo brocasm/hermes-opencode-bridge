@@ -699,3 +699,18 @@ contexte. Séquence : learning après chaque phase, puis rapport final en deux c
 - Conséquence : le registre 12 outils n'est **pas** live ; le gate de phase 10 le dit déjà
   (`human_verification`). Ne pas prétendre le contraire.
 - Après le restart : vérifier `hermes gateway status` (MainPID ≠ 338) puis fermer `w17`.
+
+### E-31 — arborescence installée du plugin resynchronisée sur le repo (prérequis du restart)
+- Constat de la 2ᵉ vérification : `plugin/watcher.py`, `plugin/tools.py`, `plugin/README.md`,
+  `plugin/COVERAGE.md` **différaient** entre le repo et `/root/.hermes/plugins/hermes-opencode-bridge/`
+  (install du 14:28 pour `tools.py`, 15:22 pour `watcher.py` — donc *avant* les correctifs de la soirée).
+  Un restart sans synchronisation n'aurait rien rendu live.
+- PO (2026-12-09) : « Lance le rsync directement toi je peux lancer le restart autrement ». Le rsync
+  n'est pas une commande de cycle de vie du gateway → autorisé ; le restart reste humain (E-30).
+- Action : sauvegarde `hermes-opencode-bridge.bak-20261209T231004` puis
+  `rsync -a --exclude __pycache__ --exclude '*.pyc' <repo>/plugin/ <install>/`.
+- Preuve : hashes identiques sur les 8 fichiers (`watcher.py ea103bdd`, `tools.py b173bccb`,
+  `README.md 4ba7bac5`, `COVERAGE.md 05c14e7d`, + `__init__/schemas/client/config`), `diff -rq` vide
+  hors `__pycache__`, `py_compile` OK sur les 6 modules.
+- **Feu vert donné au PO** : le restart peut être lancé ; la vérification d'objectifs reste à
+  `human_needed` jusqu'à ce qu'il soit fait + `hermes gateway status` confirmé.
