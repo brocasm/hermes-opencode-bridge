@@ -265,6 +265,10 @@ No RED evidence was fabricated (the classifier would correctly return `unexpecte
 
 **Real watcher registry untouched.** All sweep tests isolate state through the `watches_dir` fixture; the preserved live watch entry was never read, written or deleted. No live gateway interaction was required or performed (the plan's `autonomous: true` scope).
 
+**E-27 — live-test false positive found in the tree watch's EVENT path after delivery (not by this plan).** The pilot session ran the new tree watch against the real service (`watch --session-id <root> --tree --until blocked`) and it exited immediately on `fired_event: permission.asked` with `fired_session_id` pointing at a child session that was **already terminal** — while the arm-time sweep correctly reported `{checked: 9, forms: 0, permissions: 0, coverage: "full"}`. Tree resolution itself worked (`resolved: 8`, `coverage: "full"`); the wake came from a **replayed historical event**, not from the sweep, so the WAKE-07 cursor failed to suppress it in tree mode.
+
+Scope read: this plan's sweep is exonerated — it found nothing pending and fabricated no wake, which is exactly the behaviour its tests pin. The defect is in the interaction between the event-replay/cursor path (WAKE-07, 10-01) and 10-03's tree fan-out, and it lands in the WAKE-09 replay-catch-up plan (10-07). The pilot logged it in `.planning/MAIN-COURANTE.md` (`b4e0dc3`) and added a **phase-10 gate acceptance criterion**: *arming a tree watch on a root whose child has a recent permission must produce no wake.* That criterion is not satisfied by anything shipped so far and must be tracked to closure before the phase gate — it is recorded here so it is not lost behind a "complete" plan.
+
 ## User Setup Required
 
 None - no external service configuration required. No package installed, no new env var, no new CLI flag.
@@ -276,7 +280,9 @@ None - no external service configuration required. No package installed, no new 
 - **10-08 (docs contract)** must still update `plugin/README.md` and `plugin/COVERAGE.md` — deliberately untouched here. The root README's stopgap row is already retired, so 10-08 has one fewer dangling reference to chase.
 - **12 (deploy gate)** must not re-sync the deleted scripts to the install root; they are gone from the index at `371d2e9`.
 - **WAKE-10 is now complete across both halves** (10-03 tree coverage + fan-out, 10-04 forms/permissions sweep), so `REQUIREMENTS.md` can flip WAKE-10 from Pending to Complete. The remaining Pending phase-10 requirements are WAKE-09 (10-07), WAKE-11 (10-05) and GATE-01 (10-06).
-- **No blockers.** The regression gate at phase end will source prior-phase test files from `.planning/phases/09-event-watch-wake/09-VERIFICATION.md` (the only prior-phase verification file present).
+- **One open defect carried forward: E-27** (see Issues Encountered). A tree watch armed on a root whose child holds a recent permission currently wakes spuriously from a replayed `permission.asked`, despite the sweep reporting nothing pending. The pilot's phase-10 gate criterion — *no wake in that situation* — is **not yet satisfied** and belongs to the cursor/replay path (WAKE-07/10-01, WAKE-09/10-07), not to this plan's sweep. Do not read this plan's `complete` status as closing E-27.
+- The regression gate at phase end will source prior-phase test files from `.planning/phases/09-event-watch-wake/09-VERIFICATION.md` (the only prior-phase verification file present).
+- **WAKE-10 is marked Complete on capability, with the E-27 caveat above.** All three parts of the requirement are implemented and unit-verified (arm-time closure, tree-member event fan-out, forms+permissions sweep). E-27 is a spurious-wake defect in the adjacent replay/cursor path rather than a missing half of WAKE-10, so it is tracked against WAKE-07/WAKE-09 and the phase gate rather than reopening this requirement.
 
 ## Self-Check
 

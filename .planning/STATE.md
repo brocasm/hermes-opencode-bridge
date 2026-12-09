@@ -34,6 +34,7 @@ Plan: 4 of 8 — 10-04 COMPLETE (arm-time forms/permissions tree sweep + stopgap
 Status: Phase 10 execution — 10-04 shipped: `_sweep_tree_gates` walks `[root] + sorted(members != root)` at arm time (between `_refresh_tree_members` and the root `_check_api`, so a confirmed hit outranks an idle root), GET-only (no POST — answering stays with 10-06), each id re-validated before path interpolation, form outranks permission on one member, `_SWEEP_MAX_UNCONFIRMED` (3) stops a failing sweep and states `degraded` while still arming; additive `tree.sweep` member `{checked, forms, permissions, coverage, hit}` — `tree` EXTENDED not renamed, ten contractual keys untouched; `_NEXT_ACTION_SWEEP_BLOCKED` names the field, never an id; the three stopgap assets (`scripts/session_tree.jq`, `scripts/form_sweep.sh`, `tests/test_session_tree_jq.py`) deleted via `git rm` and the root README's `## Scripts` row replaced by prose; tool count stays 12, exit codes stay 0/2/3, no new CLI flag; 4 task commits + docs; offline suite 173 passed / 14 skipped
 Last activity: 2026-12-09 — 10-04 executed and verified
 Note: WAKE-10 is now COMPLETE across both halves — 10-03 shipped tree coverage (descendant closure + wake fan-out + stated coverage) and 10-04 shipped the forms/permissions sweep, so REQUIREMENTS.md marks WAKE-10 Complete. Still Pending in phase 10: WAKE-09 (10-07), WAKE-11 (10-05), GATE-01 (10-06).
+CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect is in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot added a phase-10 gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Not yet satisfied — tracked to closure before the phase gate.
 
 ## Performance Metrics
 
@@ -125,7 +126,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ### Blockers/Concerns
 
-None yet.
+- [2026-12-09] [E-27, OPEN — phase-10 gate] Tree watch wakes spuriously on replayed history: `watch --session-id <root> --tree --until blocked` exited immediately on `fired_event: permission.asked` naming an already-terminal child, while the arm-time sweep reported `{checked: 9, forms: 0, permissions: 0, coverage: "full"}`. Tree resolution worked (`resolved: 8`, `coverage: "full"`); the WAKE-07 cursor did not suppress the replayed event in tree mode. The 10-04 sweep is exonerated (it found nothing and fabricated no wake). Owner: the event-replay/cursor path — WAKE-07 (10-01) and WAKE-09 (10-07), not the sweep. Gate criterion from the pilot (`.planning/MAIN-COURANTE.md`, `b4e0dc3`): **arming a tree watch on a root whose child has a recent permission must produce no wake.** Not yet satisfied. Interim supervision per the pilot: SSE `--until done` on the active child + `STATE.md` inotify + liveness probe; no `blocked` tree watch armed on the root.
 
 ## Deferred Items
 
