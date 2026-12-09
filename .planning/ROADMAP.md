@@ -184,7 +184,7 @@ Plans:
 **Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
 - [x] 10-09-PLAN.md
 - [x] 10-10-PLAN.md
-- [ ] 10-11-PLAN.md
+- [x] 10-11-PLAN.md
 
 **Wave 1**
 - [x] 10-01-PLAN.md
@@ -236,6 +236,6 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
-| 10. Watch Lifecycle Ops | 10/11 | In Progress | — |
+| 10. Watch Lifecycle Ops | 11/11 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
