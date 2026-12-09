@@ -2,7 +2,7 @@
 
 **Project:** hermes-opencode-bridge
 **Defined:** 2026-12-05
-**Updated:** 2026-12-08 (v1.1 — WAKE-10/WAKE-11 added per PO decision 2026-12-08)
+**Updated:** 2026-12-09 (phase-10 re-verification green 7/7 — WAKE-07..11 + GATE-01 returned to Complete; #2388 revert condition met)
 **Mode:** MVP (vertical slices)
 
 ## v1 Requirements
@@ -41,12 +41,12 @@
 
 ### Watch lifecycle ops (P2 items promoted into v1.1 by user decision 2026-12-07, overriding the research trigger-gate recommendation)
 
-- [ ] **WAKE-07** (D-3): A watch persists a **cursor** (`(session_id, event-type-set)` → last seen sequence) and a registry that dedupes and takes over — re-arming a session resumes after the cursor (a delivered event never re-fires) and REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers, re-arm storms and stale-event re-fires structurally prevented
-- [ ] **WAKE-08** (D-4): User can cancel a watch (`cancel_watch` tool, 11 → 12 tools); a killed run does not produce a spurious wake — ships together with WAKE-07, never half-built
-- [ ] **WAKE-09** (D-6): User can recover missed events by replaying the durable session log from the persisted cursor for catch-up after arming — **the real route and `after`/`follow` shape must be verified against the running service before planning** (the documented `/api/experimental/session/:id/log` returned `400 InvalidRequestError ["sessionID"]` on four probe variants); experimental-endpoint stability caveat documented; graceful degradation to an API status+form poll when the endpoint is unavailable
-- [ ] **WAKE-10** (new, 2026-12-08, PO decision): Watch covers the **session tree** — resolve parentID descendants at arm time (children-resolution route live-verified before planning, same no-unverified-route rule as WAKE-09), listen to their events (real enum, WAKE-01), and sweep their forms + permissions: forms/permissions live on sub-agent sessions, not the orchestrator (field evidence 2026-12-08: `frm_2548b08ee0016MlQZkMpkbi0aj` on child `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the orchestrator `/form`+`/permission` returned `[]`)
-- [ ] **WAKE-11** (new, 2026-12-08, PO decision): Liveness as a first-class signal — `--until stale --stale-after-ms` (default 30 min) computed from `time.updated` age; a frozen run wakes the pilot with additive status `stale` + exit 2 (single-line JSON) instead of expiring silently (field evidence: a 9 h frozen run produced zero events; two 2 h watches expired silently)
-- [ ] **GATE-01** (new, 2026-12-07): Every gate a wake reports is answerable — `list_pending_permissions` (`GET /api/session/{id}/permission`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (a `permission.asked` wake currently has no answer path). PO decision 2026-12-08 (Q1): the pilot auto-answers `once` only for the known-safe class (read-only inspection, test runs, `git status/diff/log`); `always` and anything destructive stay PO-only — AF-7 (no auto-answering *forms*) unchanged
+- [x] **WAKE-07** (D-3): A watch persists a **cursor** (`(session_id, event-type-set)` → last seen sequence) and a registry that dedupes and takes over — re-arming a session resumes after the cursor (a delivered event never re-fires) and REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers, re-arm storms and stale-event re-fires structurally prevented
+- [x] **WAKE-08** (D-4): User can cancel a watch (`cancel_watch` tool, 11 → 12 tools); a killed run does not produce a spurious wake — ships together with WAKE-07, never half-built
+- [x] **WAKE-09** (D-6): User can recover missed events by replaying the durable session log from the persisted cursor for catch-up after arming — **the real route and `after`/`follow` shape must be verified against the running service before planning** (the documented `/api/experimental/session/:id/log` returned `400 InvalidRequestError ["sessionID"]` on four probe variants); experimental-endpoint stability caveat documented; graceful degradation to an API status+form poll when the endpoint is unavailable
+- [x] **WAKE-10** (new, 2026-12-08, PO decision): Watch covers the **session tree** — resolve parentID descendants at arm time (children-resolution route live-verified before planning, same no-unverified-route rule as WAKE-09), listen to their events (real enum, WAKE-01), and sweep their forms + permissions: forms/permissions live on sub-agent sessions, not the orchestrator (field evidence 2026-12-08: `frm_2548b08ee0016MlQZkMpkbi0aj` on child `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the orchestrator `/form`+`/permission` returned `[]`)
+- [x] **WAKE-11** (new, 2026-12-08, PO decision): Liveness as a first-class signal — `--until stale --stale-after-ms` (default 30 min) computed from `time.updated` age; a frozen run wakes the pilot with additive status `stale` + exit 2 (single-line JSON) instead of expiring silently (field evidence: a 9 h frozen run produced zero events; two 2 h watches expired silently)
+- [x] **GATE-01** (new, 2026-12-07): Every gate a wake reports is answerable — `list_pending_permissions` (`GET /api/session/{id}/permission`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (a `permission.asked` wake currently has no answer path). PO decision 2026-12-08 (Q1): the pilot auto-answers `once` only for the known-safe class (read-only inspection, test runs, `git status/diff/log`); `always` and anything destructive stay PO-only — AF-7 (no auto-answering *forms*) unchanged
 
 ### Session resume
 
@@ -107,12 +107,12 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-04 | Phase 9 | Complete |
 | WAKE-05 | Phase 9 | Complete |
 | WAKE-06 | Phase 9 | Complete |
-| WAKE-07 | Phase 10 | Gaps Found |
-| WAKE-08 | Phase 10 | Gaps Found |
-| WAKE-09 | Phase 10 | Gaps Found |
-| WAKE-10 | Phase 10 | Gaps Found |
-| WAKE-11 | Phase 10 | Gaps Found |
-| GATE-01 | Phase 10 | Gaps Found |
+| WAKE-07 | Phase 10 | Complete |
+| WAKE-08 | Phase 10 | Complete |
+| WAKE-09 | Phase 10 | Complete |
+| WAKE-10 | Phase 10 | Complete |
+| WAKE-11 | Phase 10 | Complete |
+| GATE-01 | Phase 10 | Complete |
 | RESUME-01 | Phase 11 | Pending |
 | RESUME-02 | Phase 11 | Pending |
 | TEST-03 | Phase 12 | Pending |
