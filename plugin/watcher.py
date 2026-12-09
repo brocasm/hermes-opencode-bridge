@@ -223,6 +223,20 @@ _NEXT_ACTION_SWEEP_BLOCKED = (
     "session, answer it, then re-arm the watch."
 )
 
+# Permission-gate escalation (GATE-01 / 10-06 / D-11): a permission gate is
+# pending and was NOT auto-answered — destructive/unknown class, an unreadable
+# state, or the per-arc cap. Plugin-authored constant (T-9-02: never interpolate
+# a request id or server text); it names the CLI answer path, states that
+# `always` is PO-only, and keeps answer_form scoped to forms (AF-7).
+_NEXT_ACTION_PERMISSION_ESCALATION = (
+    "A permission gate is pending and was not auto-answered (destructive or "
+    "unknown class, unreadable state, or the per-arc cap). List it with the "
+    "list-permissions CLI, then answer it with answer-permission --session-id "
+    "<id> --request-id <id> --decision once|always|reject (--message only for "
+    "reject), then re-arm; `always` is PO-only (it persists project rules) and "
+    "answer_form is for forms only."
+)
+
 # Detail sentence for a sweep wake — module-authored, no interpolated id.
 _SWEEP_BLOCKED_DETAIL = "arm-time tree sweep: pending gate on a session-tree member"
 
@@ -240,6 +254,20 @@ _GENERIC_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 def _validate_session_id_generic(session_id) -> str | None:
     if not isinstance(session_id, str) or not _GENERIC_ID_RE.match(session_id):
         return f"session_id {session_id!r} has invalid format"
+    return None
+
+
+# GATE-01 (10-06 / T-10-29): a permission request id is interpolated into the
+# reply URL path. The live Permission.ID pattern is ^per; tightened to a
+# path-safe charset (no "/", "..", whitespace, query or fragment) so a
+# remote-derived id can never steer a GET/POST to an unintended endpoint.
+_PERMISSION_ID_RE = re.compile(r"^per[A-Za-z0-9_-]*$")
+
+
+def _validate_permission_id(request_id) -> str | None:
+    """Error string for a malformed permission request id, else None."""
+    if not isinstance(request_id, str) or not _PERMISSION_ID_RE.match(request_id):
+        return f"permission request id {request_id!r} has invalid format"
     return None
 
 
@@ -847,6 +875,187 @@ def _pending_permission_state(client, session_id):
     return (False, False)
 
 
+# --- GATE-01 (10-06): safe-class permission policy + answer engine ----------
+# Assumption A1: the real safe-class action/resources values were NEVER observed
+# on a live service, so the allowlist ships EMPTY and the matcher is fail-closed.
+# SAFE_CLASS_PINNED must be True AND SAFE_ACTIONS non-empty before ANY permission
+# is auto-answered; it is flipped only by the Task-2 field-verification
+# observation (a fabricated allowlist is invalid). While unpinned, is_safe_class
+# denies EVERY request, so every permission escalates to the PO instead.
+SAFE_CLASS_PINNED = False
+# action -> tuple of EXACT resource literals, compared byte-for-byte (no strip,
+# no casefold, no prefix match — a normalization would widen the allowlist, which
+# is fail-open, T-10-28). An empty tuple denies every resource for that action.
+SAFE_ACTIONS = {}
+# Per-arc cap on auto-answered permissions (T-10-33): past the cap the waiter
+# escalates instead of answering, so an auto-answer storm can never hot-loop.
+_PERMISSION_MAX_AUTO_ANSWERS = 5
+
+
+def is_safe_class(request) -> bool:
+    """True only for a request that EXACTLY matches the pinned safe class.
+
+    Fail-closed by construction (T-10-28): denies on a non-dict request, on
+    ``truncated: True``, when the class is not pinned or the allowlist is empty,
+    when ``action`` is not a non-empty string or ``resources`` is not a list of
+    strings, and whenever the action/resources pair is not an exact member of
+    SAFE_ACTIONS. Never raises.
+    """
+    if not isinstance(request, dict):
+        return False
+    if request.get("truncated") is True:
+        return False
+    if SAFE_CLASS_PINNED is not True:
+        return False
+    if not isinstance(SAFE_ACTIONS, dict) or not SAFE_ACTIONS:
+        return False
+    action = request.get("action")
+    resources = request.get("resources")
+    if not isinstance(action, str) or not action:
+        return False
+    if not isinstance(resources, list) or not all(isinstance(r, str) for r in resources):
+        return False
+    allowed = SAFE_ACTIONS.get(action)
+    if not isinstance(allowed, tuple):
+        return False
+    return all(r in allowed for r in resources)
+
+
+def _permission_request_state(client, session_id, request_id):
+    """Current state of one permission request: ``(state, body)`` (E-21).
+
+    ``state`` is ``"pending"`` | ``"resolved"`` | ``"unknown"``. Validates BOTH
+    ids before any request (T-10-29): an invalid id returns ``("unknown", None)``
+    with NO request issued. Up to ``_FORM_CHECK_ATTEMPTS`` GETs on
+    ``/session/<sid>/permission/<rid>``; a 404 returns ``("resolved", None)``; a
+    2xx with a dict body returns ``("pending", body)``; any other exception or a
+    non-dict body falls through to ``("unknown", None)``. NEVER raises, NEVER
+    POSTs — this is the read-only check-before-answer gate.
+    """
+    if _validate_session_id_generic(session_id) or _validate_permission_id(request_id):
+        return ("unknown", None)
+    for _ in range(_FORM_CHECK_ATTEMPTS):
+        try:
+            resp = client.get(f"/session/{session_id}/permission/{request_id}")
+            resp.raise_for_status()
+            body = resp.json()
+            if isinstance(body, dict):
+                return ("pending", body)
+            return ("unknown", None)
+        except Exception as e:
+            # httpx.HTTPStatusError carries .response.status_code; a 404 means the
+            # request is gone (resolved elsewhere). Anything else is retried, then
+            # degrades to "unknown" — never a blind answer.
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status == 404:
+                return ("resolved", None)
+            continue
+    return ("unknown", None)
+
+
+def _answer_permission_once(client, session_id, request_id):
+    """Answer one permission request with exactly ``{"decision": "once"}``.
+
+    Re-validates both ids (invalid -> ``"failed"``, NO request). POSTs
+    ``/session/<sid>/permission/<rid>/reply`` with ``json={"decision": "once"}``
+    ONLY — the route is additionalProperties:false and T-10-30 forbids any other
+    decision here (`always`/`reject` are PO-only via the CLI). A 2xx (204
+    included) returns ``"answered"``; a 404/409 returns ``"resolved"`` (another
+    actor answered or rejected it first); any other status or exception returns
+    ``"failed"``. NEVER raises, NEVER retries in a loop.
+    """
+    if _validate_session_id_generic(session_id) or _validate_permission_id(request_id):
+        return "failed"
+    try:
+        resp = client.post(f"/session/{session_id}/permission/{request_id}/reply",
+                           json={"decision": "once"})
+        resp.raise_for_status()
+        return "answered"
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (404, 409):
+            return "resolved"
+        return "failed"
+
+
+def _permission_event_request(event):
+    """The request dict carried by a permission.asked frame, or None.
+
+    The live v2.4.5 event ``data`` IS the permission request object
+    (``{id, sessionID, action, resources[], ...}``). Returns None when ``data``
+    is not a dict or carries no non-empty string ``id`` — a malformed frame the
+    caller escalates, never auto-answers (T-10-32).
+    """
+    if not isinstance(event, dict):
+        return None
+    data = event.get("data")
+    if not isinstance(data, dict):
+        return None
+    rid = data.get("id")
+    if not isinstance(rid, str) or not rid:
+        return None
+    return data
+
+
+def _handle_permission_gate(client, session_id, request, answered, arc):
+    """Decide one permission gate: ``"auto_answered" | "escalate" | "skip"``.
+
+    ``answered`` is the per-arc set of request ids already handled, so a request
+    id is answered at most once per arc (T-10-31 concurrency); ``arc`` is mutated
+    for the audit (``arc["permission_id"]``, ``arc["auto_answered"]``). Order:
+    validate the id; skip if already answered or past the cap; check current state
+    (E-21) — resolved -> skip, unknown -> escalate (fail-closed), pending -> safe
+    class ? answer `once` : escalate. NEVER posts always/reject and never retries a
+    failed answer in a loop (T-10-30/T-10-33).
+    """
+    rid = request.get("id") if isinstance(request, dict) else None
+    if _validate_permission_id(rid) is not None:
+        # invalid/missing permission id -> escalate with no request issued (T-10-29)
+        return "escalate"
+    if rid in answered:
+        return "skip"
+    if len(answered) >= _PERMISSION_MAX_AUTO_ANSWERS:
+        # cap breach -> escalate (one wake naming this gate), never a hot loop
+        arc["permission_id"] = rid
+        return "escalate"
+    state, body = _permission_request_state(client, session_id, rid)
+    if state == "resolved":
+        answered.add(rid)
+        arc["permission_id"] = rid
+        return "skip"
+    if state == "unknown":
+        arc["permission_id"] = rid
+        return "escalate"
+    # pending: answer only the pinned safe class, byte-for-byte (T-10-28)
+    if not is_safe_class(body if isinstance(body, dict) else request):
+        arc["permission_id"] = rid
+        return "escalate"
+    outcome = _answer_permission_once(client, session_id, rid)
+    answered.add(rid)
+    arc["permission_id"] = rid
+    if outcome == "answered":
+        arc["auto_answered"] = "once"
+        return "auto_answered"
+    if outcome == "resolved":
+        return "skip"
+    return "escalate"
+
+
+def _attach_perm_gate(result, perm_state):
+    """Attach the additive GATE-01 tail to a terminal result, iff a permission
+    gate was observed in this arc. No-op (no keys added) when none was — a wake
+    with no gate involvement carries none of gate/auto_answered/permission_id."""
+    if not perm_state:
+        return result
+    pid = perm_state.get("permission_id")
+    if pid is None:
+        return result
+    result["gate"] = "permission"
+    result["auto_answered"] = perm_state.get("auto_answered", False)
+    result["permission_id"] = pid
+    return result
+
+
 def _pending_form_state(client, session_id):
     """Pending-form check returning ``(has_form, confirmed)`` (D-07/T-9-04).
 
@@ -1207,6 +1416,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
     # persistent config) — one dict per watch, never shared across sessions.
     arc = {"blocked_reached": False, "last_status": None,
            "form_confirmed": None, "loop_through_blocked": loop_through_blocked}
+    # GATE-01 (10-06): per-arc permission-gate state. ``answered`` guarantees one
+    # POST per request id (T-10-31); ``permission_id``/``auto_answered`` ride on
+    # the terminal wake via _attach_perm_gate. Initialized unconditionally — it is
+    # only read/written when a permission.asked frame or an arm-time sweep hit
+    # arrives, so a wake with no gate involvement carries none of the gate keys.
+    perm_state = {"auto_answered": False, "permission_id": None, "answered": set()}
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
     types = _subscription_types(loop_through_blocked, tree=tree)
     errors = 0
@@ -1374,14 +1589,49 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     # or written either.
                     if _cursor_covers(cursor, ev):
                         continue
+                    # GATE-01 (10-06): permission.asked is checked/answered BEFORE
+                    # the blocked/terminal dispatch. A pinned-safe request on a
+                    # watched session is verified (E-21) and auto-answered `once`
+                    # with NO wake; everything else escalates with zero POSTs.
+                    # form.created keeps its untouched blocked dispatch (AF-7).
+                    if etype == "permission.asked":
+                        request = _permission_event_request(ev)
+                        outcome = None
+                        if request is not None:
+                            outcome = _handle_permission_gate(client, ev_sid, request,
+                                                              perm_state["answered"],
+                                                              perm_state)
+                        if outcome in ("auto_answered", "skip"):
+                            # gate handled, no wake — keep listening for the terminal
+                            continue
+                        # escalate (or a malformed frame): the triggering gate was
+                        # NOT auto-answered; fail closed with zero POSTs and steer to
+                        # the answer-permission CLI path (D-11).
+                        _advance_cursor(cursor, ev)
+                        write_cursor(watch_id, cursor)
+                        if tree_state is not None:
+                            tree_state["fired_session_id"] = ev_sid
+                        _res = _mk_result(
+                            "blocked", "blocked",
+                            "permission gate pending: auto-answer refused "
+                            "(destructive, unknown class, unreadable or capped state)",
+                            form_confirmed=False)
+                        _res["gate"] = "permission"
+                        _res["auto_answered"] = False
+                        _pid = perm_state.get("permission_id")
+                        if _pid is not None:
+                            _res["permission_id"] = _pid
+                        return 0, _arc_result(_res, arc)
                     if etype in DONE_EVENTS and ("done" in until or loop_through_blocked):
                         _advance_cursor(cursor, ev)
                         write_cursor(watch_id, cursor)
                         if tree_state is not None:
                             tree_state["fired_session_id"] = ev_sid
-                        return 0, _arc_result(_mk_result("done", "done", f"event {etype}",
-                                                         fired_event=etype,
-                                                         outcome=etype.rsplit(".", 1)[-1]), arc)
+                        _res = _mk_result("done", "done", f"event {etype}",
+                                          fired_event=etype,
+                                          outcome=etype.rsplit(".", 1)[-1])
+                        _attach_perm_gate(_res, perm_state)
+                        return 0, _arc_result(_res, arc)
                     if etype in BLOCKED_EVENTS:
                         if not loop_through_blocked:
                             if "blocked" in until:
@@ -1580,10 +1830,43 @@ def _build_payload(result, session_id, until):
         # concise-mode truncation can never eat it or a contractual key.
         payload["stale"] = result["stale"]
     if result.get("tree") is not None:
-        # Additive tree coverage (10-03 / WAKE-10): LAST of every key so a
-        # gateway concise-mode truncation can never eat a contractual key or
-        # the arc enrichment. Absent entirely when tree mode is off.
+        # Additive tree coverage (10-03 / WAKE-10): after the contractual ten and
+        # the arc enrichment; the GATE-01 tail below still follows it. Absent
+        # entirely when tree mode is off.
         payload["tree"] = result["tree"]
+    # --- GATE-01 (10-06) additive tail: gate / auto_answered / permission_id ---
+    # Appended AFTER the contractual ten, the loop enrichment, stale and tree, so
+    # a concise-mode truncation can never eat a contractual key. A wake with no
+    # gate involvement carries none of the three (strictly additive). `gate` is
+    # "permission" when _run_watch attached it, else derived as "form" for a form
+    # blocked wake or a 10-04 sweep hit naming a form (AF-7: the interactive gate
+    # outranks a permission and is never auto-answered).
+    gate = result.get("gate")
+    if gate is None and status == "blocked":
+        if result.get("fired_event") == "form.created":
+            gate = "form"
+        else:
+            _tr = result.get("tree")
+            if isinstance(_tr, dict):
+                _sw = _tr.get("sweep")
+                if (isinstance(_sw, dict) and isinstance(_sw.get("hit"), dict)
+                        and _sw["hit"].get("gate") == "form"):
+                    gate = "form"
+    if gate is not None:
+        payload["gate"] = gate
+        # D-11: a blocked permission wake steers to the answer-permission CLI path;
+        # a form wake keeps the existing blocked/sweep guidance (answer_form). The
+        # override applies only to blocked wakes — a done wake after an answered
+        # permission keeps its done guidance.
+        if gate == "permission" and status == "blocked":
+            payload["next_action"] = _NEXT_ACTION_PERMISSION_ESCALATION
+        aa = result.get("auto_answered")
+        if aa is not None:
+            # contract (T-10-30): "once" or False, never True
+            payload["auto_answered"] = aa if aa in ("once", False) else False
+        pid = result.get("permission_id")
+        if pid is not None:
+            payload["permission_id"] = pid
     return payload
 
 
