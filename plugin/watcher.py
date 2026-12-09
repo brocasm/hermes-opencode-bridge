@@ -22,8 +22,9 @@ blocked wake the orchestrator (LLM, woken by the gateway) calls
 ``list_pending_forms``/``answer_form`` and re-arms the watch per the
 payload's ``rearm``/``next_action``.
 
-Exit codes: 0 = matched an ``until`` state, 2 = timeout, 3 = error
-(session not found / unreachable after retries).
+Exit codes: 0 = matched an ``until`` state, 2 = timeout or ``cancelled``
+(additive status on the same exit code, D-08: a displaced/replaced waiter),
+3 = error (session not found / unreachable after retries).
 
 herdr is NOT involved here: it is only a launch workaround (OpenCode #6573
 shell-tool freeze). Once OpenCode is patched, launching can go fully
@@ -98,11 +99,14 @@ class _DeadlineReached(Exception):
     """
 
 # Machine-readable re-arm rule (D-03): exactly re-arm-fresh | drop.
+# `cancelled` (D-08, additive on exit 2): a displaced/replaced waiter is a
+# labeled non-event — never re-arm from it.
 _REARM_BY_STATUS = {
     "done": "drop",
     "blocked": "re-arm-fresh",
     "timeout": "drop",
     "error": "drop",
+    "cancelled": "drop",
 }
 
 # Human-readable guidance, plugin-authored constants only (T-9-02): server-
@@ -112,6 +116,10 @@ _NEXT_ACTION_BY_STATUS = {
     "blocked": "Call list_pending_forms(session_id), then answer_form(...), then re-arm the watch.",
     "timeout": "Inspect the session state and decide explicitly whether to re-arm.",
     "error": "Fix connectivity or the session id, then re-arm deliberately.",
+    # Cancelled/replaced (WAKE-07/08, D-08 additive on exit 2): a labeled
+    # non-event — never a misleading done/blocked wake (Pattern 1 semantics).
+    "cancelled": ("Watch cancelled or replaced — this wake is a labeled "
+                  "non-event; no action. Re-arm only if a wait is still needed."),
 }
 
 # Unconfirmed blocked (form check failed every attempt, D-07/T-9-04): the
@@ -247,6 +255,79 @@ def update_registry_entry(watch_id, fields):
     reg[watch_id] = entry
     _atomic_write_json(_registry_path(), reg)
     return entry
+
+
+def pid_alive(pid):
+    """Liveness probe for a registry pid (T-10-08): True only for a positive
+    int whose ``os.kill(pid, 0)`` succeeds. Signal 0 never delivers anything;
+    every failure (ProcessLookupError, PermissionError, OSError) reads as not
+    alive. Callers MUST probe before signalling a recorded pid — a recycled
+    pid must never receive a signal.
+    """
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except (ProcessLookupError, PermissionError, OSError):
+        return False
+    return True
+
+
+def _displaced(watch_id, generation):
+    """True when this arm no longer owns the registry entry (WAKE-07).
+
+    Displaced = the entry is absent, its stored generation differs from this
+    arm's, or its status is already "cancelled" (cancel_watch marks it
+    synchronously). A None generation (setup error before the arm write) never
+    reads as displaced. The registry read is a tiny JSON file — cheap enough
+    to run on every SSE event and fallback cycle, with no throttle.
+    """
+    if generation is None:
+        return False
+    entry = read_registry().get(watch_id)
+    if not isinstance(entry, dict):
+        return True
+    try:
+        stored = int(entry.get("generation"))
+    except (TypeError, ValueError):
+        return True
+    if stored != int(generation):
+        return True
+    return entry.get("status") == "cancelled"
+
+
+def _record_exit(watch_id, generation, status, code):
+    """Generation-guarded terminal record (WAKE-07, T-10-09).
+
+    Merges status/exit_code/finished_at WITHOUT touching generation, but ONLY
+    while the stored generation still equals this watcher's own and the stored
+    status is not already "cancelled" (unless the new status is also
+    "cancelled") — a displaced waiter can never clobber a newer arm's entry.
+    Skips entirely on a missing entry or missing generation (an unresolvable
+    id creates no file). Every state-dir error is swallowed: persistence must
+    never change the exit code or the single JSON wake line.
+    """
+    if watch_id is None or generation is None:
+        return
+    try:
+        entry = read_registry().get(watch_id)
+        if not isinstance(entry, dict):
+            return
+        try:
+            stored = int(entry.get("generation"))
+        except (TypeError, ValueError):
+            return
+        if stored != int(generation):
+            return
+        if entry.get("status") == "cancelled" and status != "cancelled":
+            return
+        update_registry_entry(watch_id, {
+            "status": status,
+            "exit_code": code,
+            "finished_at": int(time.time() * 1000),
+        })
+    except Exception:
+        pass
 
 
 def read_cursor(watch_id):
@@ -549,7 +630,36 @@ def _timeout_result(arc):
 
 
 def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None):
+    """Thin public wrapper (10-02): _run_core + generation-guarded exit record.
+
+    Keeps the 10-01 signature and contract. The registry exit record moved
+    here from main() so the generation guard lives in one place: a displaced
+    waiter (older generation) never clobbers the newer arm's entry (T-10-09),
+    an unresolvable id still skips the write entirely (no file for a bad id),
+    and a persistence failure never changes the exit code or the single JSON
+    line (_record_exit swallows every state-dir error).
+    """
+    state = {}
+    code, result = _run_core(session_id, until, timeout_ms,
+                             loop_through_blocked=loop_through_blocked,
+                             watch_id=watch_id, state=state)
+    _record_exit(_resolve_watch_id(session_id, watch_id),
+                 state.get("generation"), result.get("status"), code)
+    return code, result
+
+
+def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
+              watch_id=None, state=None):
     """Block until the session matches an `until` state, timeout, or error.
+
+    ``state`` (optional dict filled for the run() wrapper) receives this arm's
+    resolved ``watch_id`` and ``generation`` so the exit record can be written
+    behind the generation guard (T-10-09). Displacement checks (WAKE-07/08)
+    observe a takeover or cancel at three points — after the arm write before
+    the initial API check, at the top of every SSE event iteration BEFORE the
+    session filter/dispatch, and at the start of every API-fallback cycle —
+    so a displaced waiter exits 2 as the additive `cancelled` status (D-08)
+    instead of producing a misleading done/blocked wake.
 
     Returns (exit_code, result_dict) where result_dict always carries
     status, matched, detail, fired_event, outcome, form_confirmed.
@@ -590,9 +700,19 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
     # per watch_id (re-arm REPLACES it; generation increments, never copied
     # between different watch_ids) and a cursor carrying the session id and
     # the persisted type list.
-    write_registry_entry(watch_id, {"pid": os.getpid(), "session_id": session_id,
-                                    "tree_root": session_id, "tree": False,
-                                    "until": list(until)})
+    entry = write_registry_entry(watch_id, {"pid": os.getpid(), "session_id": session_id,
+                                            "tree_root": session_id, "tree": False,
+                                            "until": list(until)})
+    generation = entry.get("generation")
+    if state is not None:
+        state["watch_id"] = watch_id
+        state["generation"] = generation
+    # Displacement check (WAKE-07/08), point 1 of 3: a takeover or cancel
+    # observed before the initial API check means this arm no longer owns the
+    # watch — exit as a labeled non-event instead of waking.
+    if _displaced(watch_id, generation):
+        return 2, _arc_result(_mk_result("cancelled", None,
+                                         "watch cancelled or replaced (no action)"), arc)
     cursor = read_cursor(watch_id)
     cursor["session_id"] = session_id
     cursor["types"] = sorted(until)
@@ -632,6 +752,14 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
         while time.monotonic() < deadline:
             try:
                 for ev in _iter_sse(client, types, deadline):
+                    # Displacement check (WAKE-07/08), point 2 of 3: at the
+                    # TOP of every event iteration, BEFORE the session filter
+                    # and type dispatch — a cancel or a newer arm is observed
+                    # before any later event is dispatched, so a done frame
+                    # arriving after displacement never produces a done wake.
+                    if _displaced(watch_id, generation):
+                        return 2, _arc_result(_mk_result("cancelled", None,
+                                                         "watch cancelled or replaced (no action)"), arc)
                     errors = 0
                     if _event_session_id(ev) != session_id:
                         continue
@@ -681,9 +809,15 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
                     write_cursor(watch_id, cursor)
                     if time.monotonic() >= deadline:
                         break
-                # SSE stream ended/closed without a terminal event. Re-check
-                # the deadline BEFORE the API fallback so an expired budget
-                # never churns another cycle (T-9-06).
+                # SSE stream ended/closed without a terminal event.
+                # Displacement check (WAKE-07/08), point 3 of 3: at the START
+                # of each API-fallback cycle, before any API interaction — a
+                # cancel or newer generation is observed before the cycle runs.
+                if _displaced(watch_id, generation):
+                    return 2, _arc_result(_mk_result("cancelled", None,
+                                                     "watch cancelled or replaced (no action)"), arc)
+                # Re-check the deadline BEFORE the API fallback so an expired
+                # budget never churns another cycle (T-9-06).
                 if time.monotonic() >= deadline:
                     break
                 sess = _session_payload(client, session_id)
@@ -774,6 +908,11 @@ def _build_payload(result, session_id, until):
         # Mid-arc expiry (D-06): the global budget ran out inside the blocked
         # phase — inspect-before-deciding guidance, never auto re-arm.
         next_action = _NEXT_ACTION_MIDARC_TIMEOUT
+    if status == "cancelled":
+        # Displaced/cancelled (WAKE-07/08, D-08 additive on exit 2): the wake
+        # is a labeled non-event — plugin-authored constant (T-9-02), never
+        # server text; re-arm only if a wait is still needed.
+        next_action = _NEXT_ACTION_BY_STATUS["cancelled"]
     # Essentials-first order (WAKE-06/D-04): under the gateway's default
     # `concise` verbosity the wake is ONE line, so the D-04 snapshot
     # (fired_event/outcome/form_confirmed) and the `rearm` decision must
@@ -818,22 +957,11 @@ def main(argv=None):
     code, result = run(args.session_id, until, args.timeout_ms,
                        loop_through_blocked=args.loop_through_blocked,
                        watch_id=args.watch_id)
-    # Record the terminal state in the registry (WAKE-07): status + exit_code +
-    # finished_at merge into the entry WITHOUT touching generation (the arm owns
-    # it — D-01). A persistence failure must never alter the exit code or the
-    # single JSON line: every state-dir error is swallowed. An unresolvable id
-    # skips the write entirely — no file is created for a bad id (run() already
-    # returned the setup-error payload with exit 3 before any registry write).
-    record_watch_id = _resolve_watch_id(args.session_id, args.watch_id)
-    if record_watch_id is not None:
-        try:
-            update_registry_entry(record_watch_id, {
-                "status": result.get("status"),
-                "exit_code": code,
-                "finished_at": int(time.time() * 1000),
-            })
-        except Exception:
-            pass
+    # The generation-guarded exit record now lives inside run()/_record_exit
+    # (moved out of main() by 10-02 so the guard lives in one place): a
+    # displaced waiter never clobbers a newer arm's entry, an unresolvable id
+    # still creates no file, and every state-dir error is swallowed there —
+    # persistence never alters this exit code or the line below.
     # Exactly one stdout line: the wake payload the gateway delivers.
     print(json.dumps(_build_payload(result, args.session_id, until)))
     return code
