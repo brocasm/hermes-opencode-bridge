@@ -539,6 +539,12 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         if loop_through_blocked:
             return json.dumps({"status": "error",
                                "detail": "loop_through_blocked is only supported in watch_mode='opencode'"})
+        # D-01: watch_id is a registry key for the OpenCode-native watcher
+        # only — reject a supplied id before building any herdr command
+        # (deterministic; unit-testable without herdr on the host, W-1).
+        if params.get("watch_id", kwargs.get("watch_id")):
+            return json.dumps({"status": "error",
+                               "detail": "watch_id is supported in watch_mode 'opencode' only"})
         if not agent_name:
             return json.dumps({"status": "error",
                                "detail": "watch_mode='herdr' requires agent_name "
@@ -572,6 +578,7 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "rearm": _ARMED_REARM_DEFAULT,
             "next_action": _NEXT_ACTION_ARMED_DEFAULT,
             "handle": f"wait-{proc.pid}",
+            "watch_id": None,
             "pid": proc.pid,
             "command": argv,
             "note": ("background waiter armed (token-free while waiting); pair with "
@@ -601,12 +608,23 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             if probe == "not_found":
                 return json.dumps({"status": "error",
                                    "detail": f"session {explicit_session_id!r} not found (not arming watcher)"})
+        # D-01 registry key (WAKE-07): absent/empty → watch-<session_id>; a
+        # supplied id is validated with the module-local generic guard before
+        # it is ever interpolated into argv or a registry filename (WR-01).
+        watch_id = params.get("watch_id", kwargs.get("watch_id"))
+        if not watch_id:
+            watch_id = f"watch-{session_id}"
+        else:
+            watch_id_err = _validate_generic_id(watch_id, "watch_id")
+            if watch_id_err:
+                return json.dumps({"status": "error", "detail": watch_id_err})
         # Run the waiter by FILE PATH, not `-m tools`: the armed command must
         # work from any cwd (the gateway runs it outside the plugin dir),
         # where `tools` is not importable. Executing tools.py directly puts
         # the plugin dir on sys.path[0] so `import watcher` resolves.
         argv = [sys.executable, str(Path(__file__).resolve()), "watch",
                 "--session-id", session_id,
+                "--watch-id", watch_id,
                 "--until", ",".join(until),
                 "--timeout-ms", str(timeout_ms)]
         if loop_through_blocked:
@@ -629,6 +647,7 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "next_action": (_NEXT_ACTION_ARMED_LOOP if loop_through_blocked
                             else _NEXT_ACTION_ARMED_DEFAULT),
             "loop_through_blocked": loop_through_blocked,
+            "watch_id": watch_id,
             "handle": f"watch-{session_id}",
             "pid": None,
             "command": argv,
