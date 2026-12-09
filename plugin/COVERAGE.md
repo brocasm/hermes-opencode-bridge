@@ -24,8 +24,8 @@
 | TUI control endpoints | OPT-OUT | explicitly out of scope — transport is REST/SSE; no TUI client duplication (AF-4) |
 | global config / OpenAPI document (`GET /openapi.json`) | INTEGRATE | read-only, used by the live event-enum drift guard |
 | permission get (`GET /session/{id}/permission/{requestID}`) | INTEGRATE | check-before-answer before any reply — a request can self-resolve (E-21) |
-| pending permission list (`GET /session/{id}/permission`) | INTEGRATE | surfaces a permission gate; `{"data":[…]}` — an empty list is a CONFIRMED empty, a failed GET is unconfirmed |
-| global permission request list (`GET /api/permission/request`) | INTEGRATE | location-keyed pending list behind the `list-permissions` CLI subcommand when no session id is given |
+| pending permission list (`GET /session/{id}/permission`) | INTEGRATE | surfaces a permission gate; `{"data":[…]}` — an empty list is a CONFIRMED empty, a failed GET is unconfirmed; re-read before ANY permission escalation wake (WAKE-07 corroboration) — both this list and the global list must be confirmed empty to suppress the wake, any unreadable route escalates, GET-only |
+| global permission request list (`GET /api/permission/request`) | INTEGRATE | location-keyed pending list behind the `list-permissions` CLI subcommand when no session id is given; also re-read before ANY permission escalation wake (WAKE-07 corroboration) — a request present here escalates, both lists confirmed empty suppresses the wake, any unreadable route escalates, GET-only |
 | event log replay (`GET /api/experimental/session/{id}/log?after=&follow=false`) | INTEGRATE | best-effort catch-up only — probes returned `log.synced` alone (A2); the state-check catch-up is the reliable path, stated in the payload |
 | children resolution (`GET /session/{id}/children` and variants) | OPT-OUT | NEGATIVE probe 2026-12-08 — no such route exists; descendants come from the `GET /api/session` parentID scan, which IS the mechanism (not a degradation) |
 | session liveness input (`session.time.updated`) | INTEGRATE | staleness age for `--until stale` — never event arrival, never an SSE heartbeat |
