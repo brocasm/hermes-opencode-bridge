@@ -113,6 +113,22 @@ WATCH_SESSION_SCHEMA = {
     "description": "Arm a wake waiter and return {handle, pid: null, command, wake_requires, rearm, next_action} — opencode mode spawns nothing (pid is null); the gateway runs command as a background terminal with notify-on-complete. Default (opencode mode): a token-free OpenCode-native waiter on the OpenCode SSE stream — herdr is only a launch workaround and is not needed to watch. Re-arm rule: obey the wake payload's rearm — 'drop' means do NOT re-arm (the session is finished or the watch expired); 're-arm-fresh' means answer the pending form first (list_pending_forms, then answer_form) and only then arm a fresh watch. launch_session alone never wakes the orchestrator (issues #2/#3). On blocked wake, check list_pending_forms(session_id) and answer_form if a form is pending.",
 }
 
+CANCEL_WATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "watch_id": {"type": "string", "description": "Registry key of the watch to cancel (charset ^[A-Za-z0-9_-]+$; default watch-<session_id> as issued by watch_session)"},
+    },
+    "required": ["watch_id"],
+    "description": "Cancel a watch waiter: marks the registry entry 'cancelled' FIRST (synchronous — a live waiter observes the mark at its next displacement check and exits 2 as a labeled non-event, no done wake), then probes the recorded pid with os.kill(pid, 0) and sends SIGTERM ONLY if the probe succeeds — a recycled pid is never signalled. Returns {status: cancelled|not_found|error, watch_id, pid, alive, signalled, already_cancelled, note}.",
+}
+
+LIST_WATCHES_SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "description": "List registered watch waiters: reads the local registry (watch_id -> entry) and reports each entry with an 'alive' flag from a non-delivering pid probe (os.kill(pid, 0)) — dead pids are reported, never hidden. Returns {status, count, watches, empty}; a corrupt or empty registry yields count 0 without raising.",
+}
+
 ONESHOT_SESSION_SCHEMA = {
     "type": "object",
     "properties": {

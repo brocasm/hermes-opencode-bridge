@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -656,6 +657,101 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
                      "notify-on-complete so the gateway wakes Hermes when it exits "
                      "(done/blocked, timeout, or error)"),
         })
+
+
+# Plugin-authored guidance constant for cancel_watch (T-9-02 style: plugin-owned
+# text only, never server-provided). A cancelled wake is a labeled non-event.
+_CANCEL_WATCH_NOTE = ("Cancelled watch: the waiter exits as a labeled non-event "
+                      "(status 'cancelled', rearm 'drop') — no done wake. "
+                      "Re-arm only if a wait is still needed.")
+
+
+def cancel_watch(params: dict | None = None, **kwargs) -> str:
+    """Cancel a watch waiter: mark `cancelled` FIRST, then probe-then-SIGTERM.
+
+    WAKE-07/08 (D-08): the registry mark is synchronous and lands BEFORE any
+    signal, so a live waiter observes `cancelled` at its next displacement
+    check and exits 2 as a labeled non-event instead of a misleading wake.
+    The pid is only signalled after the os.kill(pid, 0) liveness probe
+    succeeds — a recycled pid must never receive a signal (prohibition).
+    Never raises to the caller.
+    """
+    params = params or {}
+    watch_id = params.get("watch_id") or kwargs.get("watch_id")
+    if not watch_id:
+        return json.dumps({"status": "error", "detail": "watch_id is required"})
+    err = _validate_generic_id(watch_id, "watch_id")
+    if err:
+        return json.dumps({"status": "error", "detail": err})
+    try:
+        from . import watcher as _watcher
+    except ImportError:
+        import watcher as _watcher
+    try:
+        registry = _watcher.read_registry()
+        entry = registry.get(watch_id)
+        if not isinstance(entry, dict):
+            return json.dumps({"status": "not_found", "watch_id": watch_id,
+                               "cancelled": False})
+        pid = entry.get("pid")
+        already = entry.get("status") == "cancelled"
+        # Mark synchronously FIRST (before any signal): the displaced/cancelled
+        # waiter must observe `cancelled` on its next displacement check.
+        # update_registry_entry merges WITHOUT touching generation (D-01).
+        _watcher.update_registry_entry(watch_id, {
+            "status": "cancelled",
+            "cancelled_at": int(time.time() * 1000),
+            "cancelled_by": "cancel_watch",
+        })
+        # Probe BEFORE signalling: never signal a pid that is not alive
+        # (recycled-pid prohibition, RESEARCH Pitfall 8).
+        alive = _watcher.pid_alive(pid)
+        signalled = False
+        if alive and not already:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                signalled = True
+            except (ProcessLookupError, PermissionError, OSError):
+                signalled = False
+        return json.dumps({
+            "status": "cancelled",
+            "watch_id": watch_id,
+            "pid": pid,
+            "alive": alive,
+            "signalled": signalled,
+            "already_cancelled": already,
+            "note": _CANCEL_WATCH_NOTE,
+        })
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def list_watches(params: dict | None = None, **kwargs) -> str:
+    """List registered watch waiters with a per-entry liveness probe (WAKE-08).
+
+    Registry-backed (no HTTP): every entry gains `alive` via the non-delivering
+    os.kill(pid, 0) probe — dead pids are reported, never hidden (Pitfall 8).
+    A corrupt or empty registry reads as count 0, never as an error. Never
+    raises to the caller.
+    """
+    try:
+        from . import watcher as _watcher
+    except ImportError:
+        import watcher as _watcher
+    try:
+        registry = _watcher.read_registry()
+        items = []
+        for wid, entry in registry.items():
+            if not isinstance(entry, dict):
+                continue  # corrupt entry: skip, never raise
+            items.append({"watch_id": wid, **entry,
+                          "alive": _watcher.pid_alive(entry.get("pid"))})
+        return json.dumps({"status": "ok", "count": len(items),
+                           "watches": items, "empty": len(items) == 0})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
 def _api_session_payload(agent_name: str, model: str | None) -> dict:
