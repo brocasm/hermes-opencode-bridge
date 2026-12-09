@@ -58,15 +58,18 @@ class _FakeWatcherClient:
     (SSE lines from canned frames), capturing the params of the last stream
     call so wire-format tests can assert the repeated-``types`` format.
 
-    ``get`` routes on the path tail: ``/session/<id>`` returns ``session``
-    (or raises ``session_exc``); ``/session/<id>/form`` returns ``forms``
-    (or raises ``forms_exc``). ``stream_opened`` records whether the SSE
-    stream was ever opened; ``form_attempts`` counts form GETs (retry-path
+    ``get`` routes on the path tail: the EXACT path ``/session`` returns the
+    session list (``{"data": [...]}`` — the 10-03 tree scan); ``/session/<id>``
+    returns ``session`` (or raises ``session_exc``); ``/session/<id>/form``
+    returns ``forms`` (or raises ``forms_exc``). ``stream_opened`` records
+    whether the SSE stream was ever opened; ``form_attempts`` counts form GETs
+    and ``session_list_attempts`` counts list scans (retry / re-resolution
     assertions). The default session is NOT done (time.created, no idle).
     """
 
     def __init__(self, session=None, forms=None, frames=None, raw_lines=None,
-                 session_exc=None, forms_exc=None, stream_exc=None, forms_fn=None):
+                 session_exc=None, forms_exc=None, stream_exc=None, forms_fn=None,
+                 sessions=None, sessions_fn=None, sessions_exc=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -78,9 +81,17 @@ class _FakeWatcherClient:
         # Optional callable(n) -> form list, where n is the form-GET attempt
         # count (dynamic form lists, e.g. resolution-poll tests).
         self.forms_fn = forms_fn
+        # Tree-mode session list (GET /session, 10-03). ``sessions`` is the
+        # canned payload (a list, or any other value to exercise the SPA
+        # trap); ``sessions_fn(n)`` serves a different list per attempt
+        # (re-resolution tests); ``sessions_exc`` makes every scan raise.
+        self.sessions = sessions
+        self.sessions_fn = sessions_fn
+        self.sessions_exc = sessions_exc
         self.last_params = None
         self.stream_opened = False
         self.form_attempts = 0
+        self.session_list_attempts = 0
 
     def __enter__(self):
         return self
@@ -89,6 +100,16 @@ class _FakeWatcherClient:
         return False
 
     def get(self, path, **kw):
+        # EXACT /session first: the tree scan path must never be swallowed by
+        # the /form or /session/<id> branches below.
+        if path == "/session":
+            self.session_list_attempts += 1
+            if self.sessions_exc is not None:
+                raise self.sessions_exc
+            if self.sessions_fn is not None:
+                return _FakeResp(payload={"data": self.sessions_fn(self.session_list_attempts)})
+            return _FakeResp(payload={
+                "data": self.sessions if self.sessions is not None else []})
         if path.endswith("/form"):
             self.form_attempts += 1
             if self.forms_exc is not None:
@@ -114,12 +135,14 @@ class _FakeWatcherClient:
 
 def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   session_exc=None, forms_exc=None, raw_lines=None,
-                  stream_exc=None, forms_fn=None):
+                  stream_exc=None, forms_fn=None, sessions=None,
+                  sessions_fn=None, sessions_exc=None):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
                               forms_exc=forms_exc, stream_exc=stream_exc,
-                              forms_fn=forms_fn)
+                              forms_fn=forms_fn, sessions=sessions,
+                              sessions_fn=sessions_fn, sessions_exc=sessions_exc)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
