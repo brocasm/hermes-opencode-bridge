@@ -168,6 +168,24 @@ _NEXT_ACTION_MIDARC_TIMEOUT = (
     "to re-arm; never auto re-arm."
 )
 
+# Arm-time tree sweep hit (10-04 / WAKE-10): the gate lives on a DESCENDANT the
+# root's own /form and /permission lists hide (E-14). Plugin-authored constant
+# (T-9-02: never interpolate a session id or server text into guidance) — the
+# owning session is named additively in tree.sweep.hit, never in this string.
+_NEXT_ACTION_SWEEP_BLOCKED = (
+    "Arm-time tree sweep found a pending gate on a session-tree member. "
+    "Read tree.sweep.hit.session_id, call list_pending_forms for that "
+    "session, answer it, then re-arm the watch."
+)
+
+# Detail sentence for a sweep wake — module-authored, no interpolated id.
+_SWEEP_BLOCKED_DETAIL = "arm-time tree sweep: pending gate on a session-tree member"
+
+# The sweep member of the `tree` payload object when no sweep ran (a refresh
+# path that never reached the sweep): stated degraded, never a silent zero.
+_EMPTY_SWEEP = {"checked": 0, "forms": 0, "permissions": 0,
+                "coverage": "degraded", "hit": None}
+
 # Defense in depth (WR-01): session_id is interpolated into REST paths.
 # The waiter command is armed with a validated id, but reject any
 # path-steering value here too so a direct invocation can't build a bad URL.
@@ -625,6 +643,11 @@ def _attach_tree(result, tree_state):
         "resolved": tree_state["resolved"],
         "coverage": tree_state["coverage"],
         "fired_session_id": tree_state.get("fired_session_id"),
+        # Additive sweep member (10-04): the same four key names above are
+        # kept and `tree.coverage` keeps exactly full|degraded — nothing is
+        # renamed. A refresh path that never reached the sweep states degraded
+        # rather than claiming a clean scan it never ran.
+        "sweep": tree_state.get("sweep") or dict(_EMPTY_SWEEP),
     }
     return result
 
@@ -671,6 +694,42 @@ def _match_outcome(session, matched):
 
 _FORM_CHECK_ATTEMPTS = 2
 
+# Bounds a FAILING-service arm (10-04 / T-10-19): after this many CONSECUTIVE
+# members whose form AND permission checks both failed to confirm, the sweep
+# stops scanning and arms with coverage "degraded" — a dead service costs three
+# members' worth of retries, never one client timeout per member. A stopped
+# sweep is always reported as degraded and never fabricates a wake.
+_SWEEP_MAX_UNCONFIRMED = 3
+
+
+def _pending_permission_state(client, session_id):
+    """Pending-permission check returning ``(has_permission, confirmed)``.
+
+    Line-for-line mirror of ``_pending_form_state`` with the same retry
+    discipline: up to ``_FORM_CHECK_ATTEMPTS`` GET attempts on
+    ``/session/<id>/permission``; an id failing the generic guard returns
+    ``(False, False)`` without any request; a successful response reads
+    ``payload["data"]`` (a bare list tolerated) and returns ``(bool(items),
+    True)``; any exception continues, and exhausted attempts return
+    ``(False, False)`` — never a silent "no permission".
+
+    READ-ONLY (T-10-18 / AF-7): this function never POSTs. Answering a
+    permission belongs to GATE-01 (plan 10-06), not to the arm-time sweep.
+    """
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return (False, False)
+    for _ in range(_FORM_CHECK_ATTEMPTS):
+        try:
+            resp = client.get(f"/session/{session_id}/permission")
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            return (bool(items), True)
+        except Exception:
+            continue
+    return (False, False)
+
 
 def _pending_form_state(client, session_id):
     """Pending-form check returning ``(has_form, confirmed)`` (D-07/T-9-04).
@@ -695,6 +754,61 @@ def _pending_form_state(client, session_id):
         except Exception:
             continue
     return (False, False)
+
+
+def _sweep_tree_gates(client, root, watched):
+    """Arm-time sweep of forms AND permissions across root + every member.
+
+    Productized semantics of the retired ``scripts/form_sweep.sh`` stopgap
+    (D-04: do not re-invent traversal — the closure comes from 10-03's
+    ``resolve_tree`` and this sweep only reads each member).
+
+    Deterministic order — root FIRST, then sorted member ids — so the same
+    snapshot always names the same owning session, and the root is queried
+    exactly once even when a parentID cycle re-reaches it (T-10-20). Every id
+    is re-validated against the generic guard BEFORE any path interpolation
+    (T-10-17): an invalid id is skipped with no request and coverage is marked
+    degraded, never silently dropped.
+
+    A failed check is NEVER read as "no gate": it marks ``coverage`` degraded
+    and counts toward ``_SWEEP_MAX_UNCONFIRMED``, after which the scan stops
+    and the watch ARMS rather than waking on a fabricated gate. A confirmed
+    hit found before the failure is still reported.
+
+    READ-ONLY (T-10-18 / AF-7): only GET form/permission lists — no
+    ``POST .../reply``, no auto-answer of a form, no permission decision.
+    Never raises: each member goes through the already-returning helpers.
+    """
+    result = {"checked": 0, "forms": 0, "permissions": 0,
+              "coverage": "full", "hit": None}
+    order = [root] + sorted(sid for sid in watched if sid != root)
+    unconfirmed = 0
+    for sid in order:
+        if _validate_session_id_generic(sid) is not None:
+            # No request, no path interpolation — and never silent (T-10-17).
+            result["coverage"] = "degraded"
+            continue
+        result["checked"] += 1
+        has_form, form_ok = _pending_form_state(client, sid)
+        has_permission, permission_ok = _pending_permission_state(client, sid)
+        if has_form:
+            result["forms"] += 1
+        if has_permission:
+            result["permissions"] += 1
+        if result["hit"] is None and (has_form or has_permission):
+            # A form outranks a permission on the SAME member (AF-7's
+            # interactive gate); both counters still increment.
+            result["hit"] = {"session_id": sid,
+                             "gate": "form" if has_form else "permission"}
+        if form_ok and permission_ok:
+            unconfirmed = 0
+        else:
+            result["coverage"] = "degraded"
+            unconfirmed += 1
+            if unconfirmed >= _SWEEP_MAX_UNCONFIRMED:
+                # Bounded stop (T-10-19): arm degraded, keep any hit found.
+                break
+    return result
 
 
 def _check_api(client, session_id, until, session=None):
@@ -965,6 +1079,18 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
         # a silent empty tree (T-10-15/D-12).
         if tree_state is not None:
             _refresh_tree_members(watched, tree_state, client)
+            # Arm-time tree sweep (10-04 / WAKE-10): forms AND permissions
+            # across the root and EVERY resolved descendant, BEFORE the root's
+            # own API check — E-14's gate lives on a child the root's lists
+            # hide, and blocked-before-done precedence means a confirmed hit
+            # outranks a root that merely looks idle (Phase 9 rule). READ-ONLY
+            # (T-10-18/AF-7): no POST, no auto-answer. A degraded sweep still
+            # arms and waits; it never fabricates a wake.
+            tree_state["sweep"] = _sweep_tree_gates(client, session_id, watched)
+            if isinstance(tree_state["sweep"].get("hit"), dict):
+                return 0, _arc_result(_mk_result("blocked", "blocked",
+                                                 _SWEEP_BLOCKED_DETAIL,
+                                                 form_confirmed=True), arc)
 
         matched, form_confirmed = _check_api(client, session_id, until, session=initial)
         if matched == "done":
@@ -1175,6 +1301,16 @@ def _build_payload(result, session_id, until):
         # Unconfirmed blocked (form check failed): verify-first guidance
         # (D-07/T-9-04), distinct from the confirmed-form next_action.
         next_action = _NEXT_ACTION_UNCONFIRMED_BLOCKED
+    _tree = result.get("tree")
+    if status == "blocked" and isinstance(_tree, dict):
+        _sweep = _tree.get("sweep")
+        if isinstance(_sweep, dict) and isinstance(_sweep.get("hit"), dict):
+            # Sweep-found blocked (10-04 / WAKE-10): the gate is on a member,
+            # not necessarily on the contractual session_id — guide to the
+            # additive field instead of the root-only answer_form hint.
+            # Plugin-authored constant (T-9-02); no id is interpolated. The
+            # top-level `gate` field belongs to 10-06 and is NOT added here.
+            next_action = _NEXT_ACTION_SWEEP_BLOCKED
     if (result.get("loop_through_blocked") and result.get("blocked_reached")
             and status == "timeout"):
         # Mid-arc expiry (D-06): the global budget ran out inside the blocked

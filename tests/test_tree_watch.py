@@ -36,6 +36,17 @@ def _now_ms():
     return int(time.time() * 1000)
 
 
+def _clear_sweep(checked):
+    """The additive 10-04 sweep member for a pass that confirmed every member
+    clear: root + `checked - 1` descendants, no gate, coverage full.
+
+    Pinned as a helper so the three 10-03 tree-dict assertions state the
+    EXTENDED object explicitly — `tree` gains `sweep`, nothing is renamed.
+    """
+    return {"checked": checked, "forms": 0, "permissions": 0,
+            "coverage": "full", "hit": None}
+
+
 def _tree_sessions(root="ses_root", child="ses_child", now_ms=None):
     """Two-session fixture: root + one direct child (fresh time.updated)."""
     now = now_ms if now_ms is not None else int(time.time() * 1000)
@@ -77,7 +88,8 @@ def test_tracer_tree_child_event_wakes_root(monkeypatch, capsys, watches_dir):
     assert payload["status"] == "done"
     assert payload["session_id"] == "ses_root"
     assert payload["tree"] == {"root": "ses_root", "resolved": 1,
-                               "coverage": "full", "fired_session_id": "ses_child"}
+                               "coverage": "full", "fired_session_id": "ses_child",
+                               "sweep": _clear_sweep(2)}
 
 
 def test_tree_off_ignores_child_event(monkeypatch, capsys, watches_dir):
@@ -275,7 +287,8 @@ def test_tree_degraded_when_session_list_fails(monkeypatch, capsys, watches_dir)
     assert code == 0
     assert payload["status"] == "done"
     assert payload["tree"] == {"root": "ses_root", "resolved": 0,
-                               "coverage": "degraded", "fired_session_id": "ses_root"}
+                               "coverage": "degraded", "fired_session_id": "ses_root",
+                               "sweep": _clear_sweep(1)}
 
 
 def test_tree_degraded_on_non_json_session_list(monkeypatch, capsys, watches_dir):
@@ -313,7 +326,8 @@ def test_tree_full_with_zero_descendants(monkeypatch, capsys, watches_dir):
     payload = json.loads(lines[0])
     assert code == 0
     assert payload["tree"] == {"root": "ses_root", "resolved": 0,
-                               "coverage": "full", "fired_session_id": "ses_root"}
+                               "coverage": "full", "fired_session_id": "ses_root",
+                               "sweep": _clear_sweep(1)}
 
 
 def test_tree_payload_after_ten_contractual_keys(monkeypatch, capsys, watches_dir):
