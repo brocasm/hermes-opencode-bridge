@@ -67,6 +67,19 @@ def _path_session_id(path):
     return None
 
 
+def _exploding_lines(lines, exc):
+    """A line iterable that yields ``lines`` then raises ``exc``.
+
+    Used by the fake log route to simulate a mid-iteration stream failure:
+    the reader must discard whatever it parsed before the raise and degrade
+    to state-check/replay-error — a partial read never fabricates a wake.
+    """
+    def _gen():
+        yield from lines
+        raise exc
+    return _gen()
+
+
 class _FakeWatcherClient:
     """Stand-in for the httpx client the watcher uses.
 
@@ -237,13 +250,16 @@ class _FakeWatcherClient:
         if "/log" in path:
             self.log_requests.append({"method": method, "path": path,
                                       "params": params})
-            if self.log_exc is not None:
-                raise self.log_exc
             if self.log_raw is not None:
                 lines = (self.log_raw.splitlines()
                          if isinstance(self.log_raw, str) else list(self.log_raw))
             else:
                 lines = ["data: " + json.dumps(f) for f in self.log_frames]
+            if self.log_exc is not None:
+                # Mid-iteration failure: the configured lines are yielded
+                # FIRST, then the exception — a partial read must never
+                # fabricate a wake (the reader discards on any error).
+                lines = _exploding_lines(lines, self.log_exc)
             return _FakeResp(lines=lines, status=self.log_status,
                              headers={"content-type": self.log_content_type})
         self.stream_opened = True
@@ -2126,3 +2142,347 @@ def test_catchup_payload_keys_follow_permission_tail(watches_dir):
     line = json.dumps(payload)
     assert "\n" not in line
     assert len(line) <= 1000, f"payload line too long: {len(line)} chars"
+
+
+# --- WAKE-09 replay hardening (10-07 Task 2) --------------------------------
+# Validation and degradation edges: a hostile or malformed log body can never
+# produce a wake or a parse crash; sequences are monotonic and cursor-safe;
+# recovered gates run through 10-06's check-before-answer engine; the replay
+# stays bounded and GET-only. Every drop is observable only through the
+# counters/reason — never a fabricated wake.
+
+
+def _replay_msg_frame(session_id="ses_a", seq=52, created=1796666899000):
+    """A non-terminal stored entry (message.updated): accepted by validation,
+    dispatched without a wake, advances the cursor."""
+    return {"id": "evt_m", "created": created, "type": "message.updated",
+            "durable": {"seq": seq}, "data": {"sessionID": session_id}}
+
+
+def test_replay_drops_malformed_and_foreign_events(monkeypatch, capsys,
+                                                   watches_dir):
+    """Malformed JSON, a non-dict payload, a non-string type and another
+    session's done entry are ALL dropped: catchup_reason empty-log, no wake,
+    cursor untouched."""
+    replay_cursor(watches_dir, last_seq=41)
+    foreign = {"id": "evt_x", "created": 1796666899000,
+               "type": "session.execution.succeeded",
+               "durable": {"seq": 55}, "data": {"sessionID": "ses_b"}}
+    raw = ["data: {not json", "data: []", 'data: {"type": 42}',
+           "data: " + json.dumps(foreign),
+           "data: " + json.dumps(_log_synced_frame(seq=60))]
+    fake = _mock_watcher(monkeypatch, frames=[],
+                         session={"time": {"created": 1}}, log_raw=raw)
+    # Unit level: the reader accepts nothing (the marker is never an event).
+    out = watcher.replay_catchup(fake, "ses_a",
+                                 {"last_seq": 41, "last_created": 0})
+    assert out["mode"] == "state-check" and out["reason"] == "empty-log"
+    assert out["events"] == [] and out["entries"] == 0
+    # End to end: no wake, the watch arms and times out.
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "300"])
+    out2 = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["fired_event"] is None
+    assert payload["catchup"] == "state-check"
+    assert payload["catchup_reason"] == "empty-log"
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_seq"] == 41  # nothing accepted -> cursor untouched
+
+
+def test_replay_drops_non_monotonic_and_covered_sequences(monkeypatch, capsys,
+                                                          watches_dir):
+    """Entries at or below the persisted cursor are dropped; within the batch
+    only strictly-increasing seqs survive (high-water mark); a lower seq never
+    moves the cursor backwards; the terminal wake fires at the highest
+    accepted seq."""
+    replay_cursor(watches_dir, last_seq=41)
+    frames = [
+        _log_synced_frame(seq=60),
+        _replay_done_frame(seq=41),   # == cursor last_seq: dropped
+        _replay_msg_frame(seq=55),    # accepted (high-water -> 55)
+        _replay_done_frame(seq=50),   # < high-water: dropped
+        _replay_done_frame(seq=60, created=1796666900000),  # accepted -> wake
+    ]
+    fake = _mock_watcher(monkeypatch, frames=[], log_frames=frames)
+    # Unit level: only the monotonic subset survives, in stream order.
+    out = watcher.replay_catchup(fake, "ses_a",
+                                 {"last_seq": 41, "last_created": 0})
+    assert out["mode"] == "log-replay" and out["reason"] == "replayed"
+    assert [watcher._event_seq(e) for e in out["events"]] == [55, 60]
+    assert out["entries"] == 2 and out["head_seq"] == 60
+    # End to end: exactly ONE terminal wake, at the highest accepted seq.
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "2000"])
+    out2 = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "replayed"
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_seq"] == 60  # never backwards, never the dropped 50
+
+
+def test_replay_created_fallback_when_seq_absent(monkeypatch, capsys,
+                                                 watches_dir):
+    """Without a durable.seq the created fallback governs: created ==
+    last_created is dropped, created > last_created is accepted."""
+    replay_cursor(watches_dir, last_seq=0, last_created=1000)
+    no_seq = lambda created, etype: {
+        "id": "evt_ns", "created": created, "type": etype,
+        "data": {"sessionID": "ses_a"}}
+    frames = [
+        _log_synced_frame(seq=60),
+        no_seq(1000, "message.updated"),          # == last_created: dropped
+        no_seq(1001, "session.execution.succeeded"),  # > last_created: wake
+    ]
+    fake = _mock_watcher(monkeypatch, frames=[], log_frames=frames)
+    # Unit level: only the created-1001 entry survives.
+    out = watcher.replay_catchup(fake, "ses_a",
+                                 {"last_seq": 0, "last_created": 1000})
+    assert out["mode"] == "log-replay" and out["reason"] == "replayed"
+    assert out["entries"] == 1
+    assert watcher._event_created(out["events"][0]) == 1001
+    # End to end: the created-1001 done wakes; last_seq stays 0 (no seq).
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "2000"])
+    out2 = capsys.readouterr().out
+    assert code == 0
+    lines = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "done"
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_created"] == 1001
+    assert cur["last_seq"] == 0
+
+
+def test_replay_error_degrades_and_arms(monkeypatch, capsys, watches_dir):
+    """A log stream that raises MID-ITERATION (after yielding a valid done
+    entry) and an HTTP-error answer both degrade to state-check/replay-error:
+    the partial read is discarded (no fabricated wake), the watch arms
+    normally and exits through its timeout path."""
+    replay_cursor(watches_dir, last_seq=41)
+    # (a) mid-iteration raise after one valid accepted entry.
+    fake = _mock_watcher(
+        monkeypatch, frames=[], session={"time": {"created": 1}},
+        log_frames=[_replay_done_frame(seq=55)],
+        log_exc=RuntimeError("log stream died mid-read"))
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2  # arms normally -> timeout, never exit 3, no wake
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["fired_event"] is None  # the partial read woke nothing
+    assert payload["catchup"] == "state-check"
+    assert payload["catchup_reason"] == "replay-error"
+    cur = json.loads((watches_dir / "watch-a.cursor.json").read_text())
+    assert cur["last_seq"] == 41  # discarded events never advance the cursor
+    # (b) HTTP error answer: same degradation, no request beyond the one GET.
+    replay_cursor(watches_dir, watch_id="watch-b", last_seq=41)
+    fake2 = _mock_watcher(
+        monkeypatch, frames=[], session={"time": {"created": 1}},
+        log_frames=[_replay_done_frame(seq=55)], log_status=500)
+    code2 = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-b",
+                          "--until", "done", "--timeout-ms", "300"])
+    out2 = capsys.readouterr().out
+    assert code2 == 2
+    lines2 = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines2) == 1
+    p2 = json.loads(lines2[0])
+    assert p2["status"] == "timeout" and p2["fired_event"] is None
+    assert p2["catchup"] == "state-check"
+    assert p2["catchup_reason"] == "replay-error"
+
+
+def test_replay_cap_bounds_events(monkeypatch, capsys, watches_dir):
+    """More than REPLAY_MAX_EVENTS entries: the reader stops at the cap and
+    reports catchup_reason capped with mode log-replay (at least one was
+    accepted); the cursor ends at the cap, no wake fires from the batch."""
+    replay_cursor(watches_dir, watch_id="watch-cap", last_seq=0, last_created=1)
+    frames = [_log_synced_frame(seq=300)]
+    frames += [_replay_msg_frame(seq=i) for i in range(1, 251)]
+    fake = _mock_watcher(monkeypatch, frames=[], session={"time": {"created": 1}},
+                         log_frames=frames)
+    # Unit level: the reader stops exactly at the cap.
+    out = watcher.replay_catchup(fake, "ses_a",
+                                 {"last_seq": 0, "last_created": 1})
+    assert out["mode"] == "log-replay" and out["reason"] == "capped"
+    assert out["entries"] == watcher.REPLAY_MAX_EVENTS
+    assert [watcher._event_seq(e) for e in out["events"]] == \
+        list(range(1, watcher.REPLAY_MAX_EVENTS + 1))
+    # End to end: 200 dispatches advance the cursor to the cap; no wake.
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-cap",
+                         "--until", "done", "--timeout-ms", "300"])
+    out2 = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "capped"
+    cur = json.loads((watches_dir / "watch-cap.cursor.json").read_text())
+    assert cur["last_seq"] == watcher.REPLAY_MAX_EVENTS
+
+
+def _pg_watcher_safe_patch(monkeypatch):
+    """Pin the safe class for one test (the production default is fail-closed
+    unpinned: SAFE_CLASS_PINNED False / SAFE_ACTIONS empty deny everything)."""
+    monkeypatch.setattr(watcher, "SAFE_CLASS_PINNED", True)
+    monkeypatch.setattr(watcher, "SAFE_ACTIONS",
+                        {"read": ("/root/project/README.md",)})
+
+
+def test_replay_permission_asked_uses_permission_engine(monkeypatch, capsys,
+                                                        watches_dir):
+    """A recovered permission.asked goes through 10-06's check-before-answer
+    engine, never a second copy of the rules: pending safe -> exactly one
+    `once` POST and NO wake; already resolved -> zero POSTs and no wake;
+    unreadable state -> escalate: one blocked wake with gate == "permission"
+    and zero POSTs. The catchup keys still reflect the replay in every case."""
+    _pg_watcher_safe_patch(monkeypatch)
+    per_frame = lambda seq: {
+        "id": "evt_p", "created": 1796666899000, "type": "permission.asked",
+        "durable": {"seq": seq},
+        "data": {"id": "per_1", "sessionID": "ses_a", "action": "read",
+                 "resources": ["/root/project/README.md"]}}
+    argv = ["--session-id", "ses_a", "--watch-id", "watch-g",
+            "--until", "done", "--timeout-ms", "300"]
+
+    # (a) pending + pinned-safe: verified, answered `once`, no wake.
+    replay_cursor(watches_dir, watch_id="watch-g", last_seq=41)
+    fake = _mock_watcher(
+        monkeypatch, frames=[], session={"time": {"created": 1}},
+        log_frames=[per_frame(55)],
+        permission_single={"id": "per_1", "sessionID": "ses_a",
+                           "action": "read",
+                           "resources": ["/root/project/README.md"]})
+    code = watcher.main(argv)
+    out = capsys.readouterr().out
+    assert code == 2  # no wake from the gate -> timeout
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload  # the handled gate never wakes
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "replayed"
+    assert len(fake.permission_posts) == 1
+    assert fake.permission_posts[0]["json"] == {"decision": "once"}
+    assert fake.permission_posts[0]["path"].endswith("/permission/per_1/reply")
+
+    # (b) already resolved (404 on the state check): skip, zero POSTs, no wake.
+    replay_cursor(watches_dir, watch_id="watch-h", last_seq=41)
+    fake2 = _mock_watcher(
+        monkeypatch, frames=[], session={"time": {"created": 1}},
+        log_frames=[per_frame(55)], permission_single_status=404)
+    code2 = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-h",
+                          "--until", "done", "--timeout-ms", "300"])
+    out2 = capsys.readouterr().out
+    assert code2 == 2
+    lines2 = [ln for ln in out2.splitlines() if ln.strip()]
+    assert len(lines2) == 1
+    p2 = json.loads(lines2[0])
+    assert p2["status"] == "timeout" and "gate" not in p2
+    assert fake2.permission_posts == []  # resolved elsewhere: never POST
+    assert p2["catchup_reason"] == "replayed"
+
+    # (c) unreadable state: fail closed — escalate, one blocked wake, zero POSTs.
+    replay_cursor(watches_dir, watch_id="watch-i", last_seq=41)
+    fake3 = _mock_watcher(
+        monkeypatch, frames=[], session={"time": {"created": 1}},
+        log_frames=[per_frame(55)],
+        permission_single_exc=httpx.ReadTimeout("permission state unreadable"))
+    code3 = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-i",
+                          "--until", "done", "--timeout-ms", "300"])
+    out3 = capsys.readouterr().out
+    assert code3 == 0
+    lines3 = [ln for ln in out3.splitlines() if ln.strip()]
+    assert len(lines3) == 1
+    p3 = json.loads(lines3[0])
+    assert p3["status"] == "blocked"
+    assert p3["gate"] == "permission"
+    assert p3["auto_answered"] is False
+    assert p3["permission_id"] == "per_1"
+    assert p3["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+    assert fake3.permission_posts == []  # escalation never POSTs
+    assert p3["catchup"] == "log-replay"
+    assert p3["catchup_reason"] == "replayed"
+
+
+def test_replay_event_outside_until_is_not_a_wake(monkeypatch, capsys,
+                                                  watches_dir):
+    """A recovered done with --until blocked is not a wake: it advances the
+    cursor and the watch runs to its timeout."""
+    replay_cursor(watches_dir, watch_id="watch-u", last_seq=41)
+    fake = _mock_watcher(monkeypatch, frames=[], session={"time": {"created": 1}},
+                         log_frames=[_replay_done_frame(seq=55)])
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-u",
+                         "--until", "blocked", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"
+    assert payload["fired_event"] is None  # the done was NOT delivered
+    assert payload["catchup"] == "log-replay"
+    assert payload["catchup_reason"] == "replayed"
+    cur = json.loads((watches_dir / "watch-u.cursor.json").read_text())
+    assert cur["last_seq"] == 55  # accepted and dispatched, just not a wake
+
+
+def test_replay_request_is_get_with_after_and_follow_false(monkeypatch,
+                                                           watches_dir):
+    """The log request is GET-only with `after` a decimal string and `follow`
+    "false" — asserted from the fake's recorded requests (prohibition: never
+    a non-GET to the log route)."""
+    replay_cursor(watches_dir, watch_id="watch-q", last_seq=41)
+    fake = _mock_watcher(monkeypatch, frames=[],
+                         log_frames=[_log_synced_frame(seq=60)])
+    assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-q",
+                         "--until", "done", "--timeout-ms", "300"]) == 2
+    assert fake.log_requests == [
+        {"method": "GET", "path": "/experimental/session/ses_a/log",
+         "params": {"after": "41", "follow": "false"}}]
+    params = fake.log_requests[0]["params"]
+    assert isinstance(params["after"], str) and params["after"] == "41"
+    assert params["follow"] == "false"
+    # The param builder itself: decimal string, never a bare int, never true.
+    assert watcher._log_route_params(41) == {"after": "41", "follow": "false"}
+    assert watcher._log_route_params(None) == {"after": "0", "follow": "false"}
+    assert watcher._log_route_params(0) == {"after": "0", "follow": "false"}
+
+
+def test_replay_catchup_values_are_clamped_to_enums(watches_dir):
+    """catchup/catchup_reason are clamped to the plugin-authored enum sets in
+    _build_payload: an injected junk value renders state-check/replay-error,
+    an absent pair renders the cold-start default none/no-cursor, valid
+    members pass through untouched."""
+    assert watcher._CATCHUP_MODES == {"log-replay", "state-check", "none"}
+    assert watcher._CATCHUP_REASONS == {"no-cursor", "replayed", "empty-log",
+                                        "non-sse", "replay-error", "capped"}
+    base = {"status": "done", "matched": "done", "detail": "d",
+            "fired_event": None, "outcome": None, "form_confirmed": None}
+    # junk -> conservative clamp
+    p = watcher._build_payload(dict(base, catchup="junk",
+                                    catchup_reason="garbage"), "ses_a", ["done"])
+    assert p["catchup"] == "state-check" and p["catchup_reason"] == "replay-error"
+    # absent -> cold-start default
+    p = watcher._build_payload(dict(base), "ses_a", ["done"])
+    assert p["catchup"] == "none" and p["catchup_reason"] == "no-cursor"
+    # valid members pass through
+    p = watcher._build_payload(dict(base, catchup="log-replay",
+                                    catchup_reason="replayed"), "ses_a", ["done"])
+    assert p["catchup"] == "log-replay" and p["catchup_reason"] == "replayed"
