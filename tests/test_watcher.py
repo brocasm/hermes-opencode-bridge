@@ -1361,3 +1361,114 @@ def test_exit_record_generation_guard(watches_dir):
     entry = watcher.read_registry()["watch-a"]
     assert entry["status"] == "cancelled"
     assert entry["exit_code"] == 0  # unchanged by the skipped record
+
+
+# --- WAKE-11 stale poller (10-05) ---------------------------------------
+# Injected fake clock: stale tests must NEVER sleep or wait on a wall-clock
+# threshold (RESEARCH §Wave 0 gap — the pre-10-05 suite used real time with a
+# small timeout_ms). `_now_ms` is the single injectable wall-clock source; the
+# poll intervals collapse so the stale poller evaluates on every tick.
+
+
+@pytest.fixture
+def fake_stale_clock(monkeypatch):
+    """Freeze the watcher's wall clock for stale tests (no sleeps).
+
+    Returns a mutable ``{"now": <epoch ms>}`` dict; tests mutate ``now``.
+    ``_now_ms`` / ``STALE_POLL_INTERVAL_S`` / ``POLL_INTERVAL_S`` are patched
+    with ``raising=False`` so the fixture stays loadable before 10-05 defines
+    them (RED phase) — exactly like the ``watches_dir`` fixture.
+    """
+    clock = {"now": 1_800_000_000_000}
+    monkeypatch.setattr(watcher, "_now_ms", lambda: clock["now"], raising=False)
+    monkeypatch.setattr(watcher, "STALE_POLL_INTERVAL_S", 0.0, raising=False)
+    monkeypatch.setattr(watcher, "POLL_INTERVAL_S", 0.01, raising=False)
+    return clock
+
+
+def test_tracer_stale_frozen_session_wakes_once(monkeypatch, capsys, watches_dir,
+                                                fake_stale_clock):
+    """Tracer (WAKE-11): a session frozen past the threshold wakes exactly once
+    as additive status `stale` on exit 2, with the plugin-authored guidance and
+    the additive `stale` object — never from event arrival or heartbeats."""
+    now = fake_stale_clock["now"]
+    frozen = {"id": "ses_a",
+              "time": {"updated": now - 1800001, "created": now - 9_000_000}}
+    _mock_watcher(monkeypatch, session=frozen, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "stale"
+    assert payload["matched"] is None
+    assert payload["rearm"] == "drop"
+    assert payload["next_action"] == watcher._NEXT_ACTION_BY_STATUS["stale"]
+    assert payload["stale"] == {"age_ms": 1800001, "threshold_ms": 1800000,
+                                "last_updated": now - 1800001, "source": "updated"}
+    assert "stale" in payload["until"]
+    # stale adds NO SSE subscription: the 5-member baseline is unchanged.
+    types = watcher._subscription_types()
+    assert len(types) == 5 and "stale" not in types
+
+
+def test_stale_boundary_exact_threshold_no_wake(monkeypatch, capsys, watches_dir,
+                                                fake_stale_clock):
+    """age exactly at the threshold is FRESH — strictly-greater comparison."""
+    now = fake_stale_clock["now"]
+    _mock_watcher(monkeypatch,
+                  session={"id": "ses_a", "time": {"updated": now - 1800000}},
+                  frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"  # never "stale"
+    assert "stale" not in payload
+
+
+def test_stale_boundary_one_step_under_no_wake(monkeypatch, capsys, watches_dir,
+                                               fake_stale_clock):
+    """age one ms under the threshold is FRESH — never stale."""
+    now = fake_stale_clock["now"]
+    _mock_watcher(monkeypatch,
+                  session={"id": "ses_a", "time": {"updated": now - 1799999}},
+                  frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "300"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "timeout"  # never "stale"
+    assert "stale" not in payload
+
+
+def test_stale_boundary_one_step_over_wakes(monkeypatch, capsys, watches_dir,
+                                            fake_stale_clock):
+    """threshold+1 ms IS stale: pure age/state assertions plus one CLI arm."""
+    now = fake_stale_clock["now"]
+    assert watcher.stale_age_ms({"time": {"updated": now - 1800001}}, now) == 1800001
+    assert watcher.stale_age_ms({"time": {"updated": now - 1800000}}, now) == 1800000
+    assert watcher.stale_age_ms({"time": {"updated": now - 1799999}}, now) == 1799999
+    sess = {"id": "ses_a", "time": {"updated": now - 1800001}}
+    is_stale, age, last_updated, source = watcher._stale_state(
+        None, "ses_a", 1800000, session=sess)
+    assert is_stale is True and age == 1800001
+    assert last_updated == now - 1800001 and source == "updated"
+    # through the CLI: a frozen-by-one arm wakes stale on exit 2.
+    _mock_watcher(monkeypatch, session=sess, frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--until", "stale",
+                         "--stale-after-ms", "1800000", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["status"] == "stale"
