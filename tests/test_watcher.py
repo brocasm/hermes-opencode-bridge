@@ -106,6 +106,10 @@ class _FakeWatcherClient:
                  permission_by_session=None, permission_single=None,
                  permission_single_status=200, permission_single_exc=None,
                  permission_post_status=204, permission_posts=None,
+                 # WAKE-07 (10-09): global pending-permission list for corroboration
+                 # (/permission/request route). Defaults to [] so pre-10-09 tests
+                 # are unaffected (corroboration falls through to the session route).
+                 permissions_global=None,
                  # WAKE-09 (10-07): durable-log replay route state. ``stream``
                  # routes "/log" paths here instead of the /event SSE;
                  # ``log_requests`` records every attempt (method/path/params)
@@ -160,6 +164,8 @@ class _FakeWatcherClient:
         self.permission_single_exc = permission_single_exc
         self.permission_post_status = permission_post_status
         self.permission_posts = permission_posts if permission_posts is not None else []
+        # WAKE-07 (10-09): global pending-permission list for corroboration.
+        self.permissions_global = permissions_global if permissions_global is not None else []
         # WAKE-09 (10-07): durable-log replay route state + request record.
         self.log_status = log_status
         self.log_content_type = log_content_type
@@ -200,6 +206,10 @@ class _FakeWatcherClient:
                       else self.permission_single)
             return _FakeResp(payload=_pbody if isinstance(_pbody, dict) else {},
                              status=self.permission_single_status)
+        # WAKE-07 (10-09): global pending-permission list route for corroboration.
+        # Checked before the per-session /permission route so it is not swallowed.
+        if path == "/permission/request":
+            return _FakeResp(payload={"data": self.permissions_global})
         # /permission BEFORE /form: the arm-time tree sweep (10-04) reads both
         # per member, and the permission tail must never fall through to the
         # /session/<id> branch below.
@@ -284,6 +294,8 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   permission_by_session=None, permission_single=None,
                   permission_single_status=200, permission_single_exc=None,
                   permission_post_status=204, permission_posts=None,
+                  # WAKE-07 (10-09) pass-throughs.
+                  permissions_global=None,
                   # WAKE-09 (10-07) replay-route pass-throughs.
                   log_status=200, log_content_type="text/event-stream",
                   log_frames=None, log_exc=None, log_requests=None,
@@ -305,6 +317,7 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                               permission_single_exc=permission_single_exc,
                               permission_post_status=permission_post_status,
                               permission_posts=permission_posts,
+                              permissions_global=permissions_global,
                               log_status=log_status,
                               log_content_type=log_content_type,
                               log_frames=log_frames, log_exc=log_exc,

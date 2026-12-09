@@ -29,7 +29,7 @@ import tools  # noqa: E402
 import watcher  # noqa: E402
 
 from test_watcher import (_FakeWatcherClient, _done_frame,  # noqa: E402
-                          _mock_watcher)
+                          _mock_watcher, _permission_asked_frame)
 
 
 def _now_ms():
@@ -65,12 +65,19 @@ def test_tracer_tree_child_event_wakes_root(monkeypatch, capsys, watches_dir):
     GET /session lists root+child and whose SSE stream carries a child done
     frame exits 0 with exactly one stdout line: status done, session_id the
     ROOT, and the additive tree dict naming the child that fired.
+
+    WAKE-07/E-27 (10-10) fixture correction: the arm-time boundary is the
+    newest `time.updated` observed on the watched set. A member event older
+    than that boundary is a stale replay and is suppressed. To prove the
+    post-boundary wake path, the sessions are stamped 60s in the past and
+    the done frame is created NOW (strictly after the boundary).
     """
+    now = _now_ms()
     monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
     _mock_watcher(monkeypatch,
-                  frames=[_done_frame("ses_child")],
+                  frames=[_done_frame("ses_child", created=now)],
                   session={"id": "ses_root", "time": {"created": 1}},
-                  sessions=_tree_sessions())
+                  sessions=_tree_sessions(now_ms=now - 60_000))
 
     armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
                                             "until": ["done"], "timeout_ms": 2000}))
@@ -241,22 +248,31 @@ def test_tree_reresolves_on_session_created(monkeypatch, capsys, watches_dir):
     Arm scan sees no descendants; a session.created frame for ses_newchild
     triggers a second scan that adds it; the child's done frame then wakes the
     ROOT watch. The session-list call count grows by exactly one (arm +
-    refresh) — the refresh is throttle-free and deterministic (T-10-14)."""
+    refresh) — the refresh is throttle-free and deterministic (T-10-14).
+
+    WAKE-07/E-27 (10-10) fixture correction: the arm-time boundary is the
+    newest `time.updated` observed on the watched set. A member event older
+    than that boundary is a stale replay and is suppressed. To prove the
+    post-boundary wake path after a refresh, the arm-time sessions are stamped
+    60s in the past and the refresh-time sessions (plus both frames) are
+    stamped NOW (strictly after the boundary).
+    """
+    now = _now_ms()
     monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
     armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
                                             "timeout_ms": 2000}))
     fake = _mock_watcher(
         monkeypatch,
-        frames=[_frame("ses_newchild", "session.created", 1796666807100),
-                _frame("ses_newchild", "session.execution.succeeded", 1796666807200)],
+        frames=[_frame("ses_newchild", "session.created", now),
+                _frame("ses_newchild", "session.execution.succeeded", now)],
         session=_root_session(),
         sessions_fn=lambda attempt: ([{"id": "ses_root", "parentID": None,
-                                       "time": {"updated": _now_ms()}}]
+                                       "time": {"updated": now - 60_000}}]
                                      if attempt == 1 else
                                      [{"id": "ses_root", "parentID": None,
-                                       "time": {"updated": _now_ms()}},
+                                       "time": {"updated": now}},
                                       {"id": "ses_newchild", "parentID": "ses_root",
-                                       "time": {"updated": _now_ms()}}]))
+                                       "time": {"updated": now}}]))
     code = watcher.main(armed["command"][3:])
     out = capsys.readouterr().out
     lines = [ln for ln in out.splitlines() if ln.strip()]
@@ -741,3 +757,183 @@ def test_sweep_payload_extended_not_renamed(monkeypatch, capsys, watches_dir):
                                 if ln.strip()][0])
     assert "tree" not in plain_payload
     assert list(plain_payload)[:10] == contractual
+
+
+# --- Task 1 (10-10 / WAKE-07/E-27): tree-mode arm-boundary suppression ------
+# E-27 field evidence: a live tree-watch woke spuriously on a replayed
+# permission.asked from an already-terminal child while the arm-time sweep
+# correctly reported permissions: 0. The cursor only defends a re-arm; on a
+# cold cursor the live stream re-dispatches pre-arm history undeduped. 10-09
+# corroborates pending routes before an escalation wake (event vs state); this
+# task adds the structural half: an arm-time boundary recorded in cursor state
+# so pre-arm member events are dropped before the gate/terminal dispatch.
+
+def test_tracer_tree_arm_with_pre_arm_child_permission_no_wake(monkeypatch, capsys, watches_dir):
+    """Tracer (WAKE-07/E-27 gap closure): tree arm with a pre-arm child
+    permission produces NO wake, and the sweep reports the child gate-free.
+
+    Binding acceptance — BOTH clauses asserted on the one timeout payload:
+    Clause A — NO wake: exit 2, status == "timeout", no gate, no permission_id,
+    no auto_answered, fake.posts == [], fake.permission_posts == [].
+    Clause B — the sweep reports the child gate-free: payload["tree"]["sweep"]
+    == _clear_sweep(2) (permissions == 0, forms == 0, coverage == "full",
+    hit is None) and payload["tree"]["coverage"] == "full".
+
+    Structural proof (no gate engine): for that frame fake.get_paths contains
+    no path ending /permission/per_1 — the pre-arm frame never triggers the
+    single-request state GET; the arm-time sweep's /permission LIST GETs are
+    expected and allowed.
+    """
+    now = _now_ms()
+    # Sessions stamped 60s in the past (arm boundary = now - 60_000).
+    # The permission frame is created BEFORE the boundary (at now - 90_000),
+    # so it is a stale replay and should be suppressed.
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-e27-tracer",
+                                            "timeout_ms": 1000,
+                                            "until": ["done"]}))
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_permission_asked_frame("ses_child", request_id="per_1",
+                                        action="shell",
+                                        resources=["rm -rf /x"],
+                                        created=now - 90_000)],
+        session={"id": "ses_root", "time": {"created": 1}},
+        sessions=[{"id": "ses_root", "parentID": None,
+                   "time": {"updated": now - 60_000}},
+                  {"id": "ses_child", "parentID": "ses_root",
+                   "time": {"updated": now - 60_000}}],
+        permissions_by_session={"ses_child": [], "ses_root": []},
+        permissions=[],
+        permissions_global=[])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    # Clause A — NO wake: exit 2 timeout, no gate keys, zero POSTs.
+    assert code == 2, f"expected exit 2 (timeout), got {code}"
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload, "no gate key on a suppressed pre-arm frame"
+    assert "permission_id" not in payload, "no permission_id on a suppressed frame"
+    assert "auto_answered" not in payload, "no auto_answered on a suppressed frame"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    assert fake.permission_posts == [], f"zero permission POSTs expected, got {fake.permission_posts!r}"
+    # Clause B — the sweep reports the child gate-free.
+    assert payload["tree"]["sweep"] == _clear_sweep(2), \
+        f"sweep should report 2 checked, 0 forms, 0 permissions, full, hit=None; got {payload['tree']['sweep']!r}"
+    assert payload["tree"]["coverage"] == "full"
+    # Structural proof: no single-request state GET for per_1.
+    assert not any(p.endswith("/permission/per_1") for p in fake.form_get_paths), \
+        "pre-arm frame must not trigger a single-request state GET"
+
+
+def test_tree_post_arm_child_permission_pending_still_wakes(monkeypatch, capsys, watches_dir):
+    """A post-boundary child permission whose lists carry the request still
+    escalates exactly once with the unchanged escalation payload and zero POSTs.
+
+    The same destructive child frame as the tracer test, but with created AFTER
+    the boundary, and both pending-list routes seeded to carry per_1.
+    """
+    now = _now_ms()
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root", "tree": True,
+                                            "watch_id": "watch-post-arm-wake",
+                                            "timeout_ms": 2000,
+                                            "until": ["done"]}))
+    request = {"id": "per_1", "sessionID": "ses_child", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_permission_asked_frame("ses_child", request_id="per_1",
+                                        action="shell",
+                                        resources=["rm -rf /x"],
+                                        created=now)],
+        session={"id": "ses_root", "time": {"created": 1}},
+        sessions=[{"id": "ses_root", "parentID": None,
+                   "time": {"updated": now - 60_000}},
+                  {"id": "ses_child", "parentID": "ses_root",
+                   "time": {"updated": now - 60_000}}],
+        permissions_by_session={"ses_child": [request], "ses_root": []},
+        permissions=[request])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0, f"expected exit 0 (blocked wake), got {code}"
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    assert payload["next_action"] == watcher._NEXT_ACTION_PERMISSION_ESCALATION
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+
+
+def test_tree_suppression_never_applies_to_root_only(monkeypatch, capsys, watches_dir):
+    """Root-only behaviour is byte-identical: no suppression branch runs with
+    --tree off, and the cursor gains no tree_arm_high_water key.
+
+    The same permission frame (old created) coming from the ROOT session with
+    --tree absent, lists seeded present, still escalates as today (exit 0,
+    blocked, gate permission, zero POSTs) and the cursor JSON carries NO
+    tree_arm_high_water key.
+    """
+    now = _now_ms()
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root",
+                                            "watch_id": "watch-root-only-suppress",
+                                            "timeout_ms": 2000,
+                                            "until": ["done"]}))
+    request = {"id": "per_1", "sessionID": "ses_root", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _mock_watcher(
+        monkeypatch,
+        frames=[_permission_asked_frame("ses_root", request_id="per_1",
+                                        action="shell",
+                                        resources=["rm -rf /x"],
+                                        created=now - 30_000)],
+        session={"id": "ses_root", "time": {"created": 1}},
+        permissions_by_session={"ses_root": [request]},
+        permissions=[request])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0, f"expected exit 0 (blocked wake), got {code}"
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    # The cursor JSON carries NO tree_arm_high_water key.
+    cursor = watcher.read_cursor("watch-root-only-suppress")
+    assert "tree_arm_high_water" not in cursor, \
+        "root-only watch must never write tree_arm_high_water"
+
+
+def test_tree_high_water_helper_ignores_missing_and_bool_timestamps():
+    """Direct helper test: missing time.updated, a bool value, a non-list
+    payload, and ids outside the set all yield 0; the max over the set wins.
+    """
+    # Non-list payload yields 0.
+    assert watcher._tree_high_water("not-a-list", {"ses_a"}) == 0
+    assert watcher._tree_high_water({"data": "not-a-list"}, {"ses_a"}) == 0
+    # Non-dict entries are skipped.
+    assert watcher._tree_high_water(["not-a-dict", 42, None], {"ses_a"}) == 0
+    # Missing time.updated yields 0 for that entry.
+    sessions = [{"id": "ses_a", "time": {}},
+                {"id": "ses_b", "time": {"updated": 1000}}]
+    assert watcher._tree_high_water(sessions, {"ses_a"}) == 0
+    assert watcher._tree_high_water(sessions, {"ses_a", "ses_b"}) == 1000
+    # Bool value is rejected (bool is a subclass of int in Python).
+    sessions_bool = [{"id": "ses_a", "time": {"updated": True}}]
+    assert watcher._tree_high_water(sessions_bool, {"ses_a"}) == 0
+    # Ids outside the set are ignored.
+    sessions_mixed = [{"id": "ses_a", "time": {"updated": 1000}},
+                      {"id": "ses_b", "time": {"updated": 2000}}]
+    assert watcher._tree_high_water(sessions_mixed, {"ses_c"}) == 0
+    assert watcher._tree_high_water(sessions_mixed, {"ses_a"}) == 1000
+    assert watcher._tree_high_water(sessions_mixed, {"ses_b"}) == 2000
+    # The max over the set wins.
+    assert watcher._tree_high_water(sessions_mixed, {"ses_a", "ses_b"}) == 2000

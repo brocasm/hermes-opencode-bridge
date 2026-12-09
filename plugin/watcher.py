@@ -668,6 +668,71 @@ def resolve_tree(sessions, root, now_ms=None, max_age_ms=TREE_MAX_AGE_MS):
     return members
 
 
+def _tree_high_water(sessions, ids):
+    """Maximum ``time.updated`` over watched members at arm time (WAKE-07/E-27).
+
+    Pure helper: no client, no filesystem, no clock read. Accepts the parsed
+    ``GET /session`` payload (dict with ``data`` or a bare list) and an id set,
+    and returns the maximum ``time.updated`` over entries whose ``id`` is a
+    member of the set — integer-valued and non-bool only. A non-list payload,
+    non-dict entries, a missing/invalid ``time.updated``, or no matching entry
+    yields 0 (0 means "no boundary", never a suppress).
+
+    The boundary is the newest activity already observed on a watched member
+    at arm time: any event created before it is, by construction, already
+    reflected in that member's state. Task 2 adds the degraded-coverage gates
+    and the clock clamp.
+    """
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data")
+    if not isinstance(sessions, list):
+        return 0
+    max_updated = 0
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("id")
+        if sid not in ids:
+            continue
+        t = entry.get("time")
+        upd = t.get("updated") if isinstance(t, dict) else None
+        # Integer-valued and non-bool only (bool is a subclass of int in Python).
+        if isinstance(upd, int) and not isinstance(upd, bool):
+            max_updated = max(max_updated, upd)
+    return max_updated
+
+
+def _tree_member_pre_arm(event, tree_state, root):
+    """True when `event` is a member event created BEFORE the arm boundary.
+
+    WAKE-07/E-27 (10-10): the structural half of the stale-re-delivery fix.
+    A member event (not the root) with a positive `created` strictly below a
+    positive arm boundary is, by construction, already reflected in that
+    member's state — the boundary is the newest activity observed on the
+    watched set at arm time. Returning True lets the caller drop the event
+    before the gate/terminal dispatch (no wake, no cursor advance).
+
+    Task 1 keeps this minimal: it checks tree_state, membership, boundary, and
+    event timestamp. Task 2 adds the degraded-coverage gates (session scan and
+    sweep must both be "full") and the clock clamp.
+
+    Never raises. Missing/zero `created` returns False (fail-open to the
+    existing path — a malformed frame must never be silently suppressed).
+    """
+    if tree_state is None:
+        return False
+    ev_sid = _event_session_id(event)
+    if not isinstance(ev_sid, str) or ev_sid == root:
+        return False
+    boundary = int(tree_state.get("arm_high_water", 0) or 0)
+    if boundary <= 0:
+        return False
+    created = _event_created(event)
+    if created <= 0:
+        return False
+    return created < boundary
+
+
 def _fetch_session_index(client):
     """One GET /session scan → the parsed session list, or None.
 
@@ -686,17 +751,19 @@ def _fetch_session_index(client):
 
 
 def _resolve_tree_members(client, root):
-    """``(members, coverage)`` — coverage is stated, never silent (D-12).
+    """``(members, coverage, sessions)`` — coverage is stated, never silent (D-12).
 
     "full" means the last resolution parsed — 0 descendants is legitimate
     and still "full"; "degraded" means the last attempt failed and the
-    member set is stale or empty. No third value; the root is always
-    watched regardless of coverage.
+    member set is stale or empty. The third value is the parsed session list
+    (or None when the scan failed); its only consumer is `_refresh_tree_members`
+    for the arm-time boundary stamp. The root is always watched regardless of
+    coverage.
     """
     index = _fetch_session_index(client)
     if index is None:
-        return set(), "degraded"
-    return resolve_tree(index, root), "full"
+        return set(), "degraded", None
+    return resolve_tree(index, root), "full", index
 
 
 def _refresh_tree_members(watched, tree_state, client):
@@ -708,9 +775,17 @@ def _refresh_tree_members(watched, tree_state, client):
     (T-10-14). A failed scan never silently shrinks the tree: the previous
     member set is kept and coverage is marked "degraded" (T-10-15/D-12);
     on an arm-time failure there is no previous set, so resolved stays 0.
+
+    WAKE-07/E-27 (10-10): stamps the arm-time boundary exactly ONCE per watch
+    (the key is absent on the first call, present on every refresh after).
+    The boundary is the maximum ``time.updated`` across the watched set at
+    arm time; a reconnect refresh or a ``session.created`` refresh must never
+    re-stamp it (a later refresh must not start suppressing events that
+    occurred during the outage). Task 2 adds the degraded-coverage gates and
+    the clock clamp.
     """
     root = tree_state["root"]
-    members, coverage = _resolve_tree_members(client, root)
+    members, coverage, sessions = _resolve_tree_members(client, root)
     if coverage == "degraded":
         previous = tree_state.get("members")
         if previous:
@@ -724,6 +799,11 @@ def _refresh_tree_members(watched, tree_state, client):
     watched.clear()
     watched.add(root)
     watched.update(members)
+    # Arm-time boundary stamp (WAKE-07/E-27): once per watch, never on refresh.
+    # A reconnect or session.created refresh must not re-stamp — a later scan
+    # would start suppressing events that occurred during the outage window.
+    if "arm_high_water" not in tree_state:
+        tree_state["arm_high_water"] = _tree_high_water(sessions, watched)
 
 
 def _attach_tree(result, tree_state):
@@ -1798,6 +1878,17 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
             # root + resolved descendants when tree is on.
             if ev_sid not in watched:
                 return None
+            # WAKE-07/E-27 (10-10): tree-mode arm-boundary suppression.
+            # A member event created strictly BEFORE the arm boundary is,
+            # by construction, already reflected in that member's state —
+            # drop it before the cursor guard and the gate/terminal dispatch.
+            # Task 1 keeps this minimal (no coverage gates yet); Task 2 adds
+            # the degraded-scan/sweep conditions and the clock clamp.
+            pre_arm = _tree_member_pre_arm(ev, tree_state, session_id)
+            if pre_arm and etype != "permission.asked":
+                # Non-permission member event: no wake, no cursor advance
+                # (deterministic — the same re-delivery is still pre-boundary).
+                return None
             # Cursor skip guard (WAKE-07): an event already covered
             # by the persisted cursor is skipped, never re-fired.
             # Events filtered out by membership above are not advanced
@@ -1814,8 +1905,32 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
             # form.created keeps its untouched blocked dispatch (AF-7).
             if etype == "permission.asked":
                 request = _permission_event_request(ev)
+                # WAKE-07/E-27 (10-10): pre-arm member permission branch.
+                # A pre-arm permission is corroborated (10-09) but NEVER
+                # auto-answered — the pre-arm path is GET-only (no single-request
+                # state GET, no reply POST). On "empty" the gate is gone (stale
+                # replay): no wake, no cursor move. On "present"/"unconfirmed"
+                # the gate is still pending: skip the gate engine entirely and
+                # fall through to the existing blocked-escalation return.
+                # An invalid/missing id leaves the pre-arm branch and behaves
+                # exactly as today (corroboration returns "unconfirmed" on an
+                # invalid id, so it escalates). Task 2 adds the coverage gates.
+                if pre_arm and request is not None:
+                    rid = request.get("id")
+                    if _validate_permission_id(rid) is None:
+                        corroboration = _corroborate_permission_pending(client, ev_sid, rid)
+                        if corroboration == "empty":
+                            # Stale: no wake, no cursor move, keep listening.
+                            return None
+                        # present/unconfirmed: escalate without the gate engine.
+                        perm_state["permission_id"] = rid
+                        # Fall through to the escalation below (skip _handle_permission_gate).
+                    else:
+                        # Invalid id: leave the pre-arm branch, behave as today.
+                        pass
                 outcome = None
-                if request is not None:
+                if request is not None and not (pre_arm and request is not None
+                                               and _validate_permission_id(request.get("id")) is None):
                     outcome = _handle_permission_gate(client, ev_sid, request,
                                                       perm_state["answered"],
                                                       perm_state)
@@ -1925,6 +2040,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
         # a silent empty tree (T-10-15/D-12).
         if tree_state is not None:
             _refresh_tree_members(watched, tree_state, client)
+            # WAKE-07/E-27 (10-10): persist the arm-time boundary additively
+            # BEFORE the sweep, so the boundary survives even if the sweep
+            # escalates and the process exits. Root-only mode never writes
+            # this key (tree_state is None). Task 2 adds the clamp.
+            cursor["tree_arm_high_water"] = int(tree_state.get("arm_high_water", 0) or 0)
+            write_cursor(watch_id, cursor)
             # Arm-time tree sweep (10-04 / WAKE-10): forms AND permissions
             # across the root and EVERY resolved descendant, BEFORE the root's
             # own API check — E-14's gate lives on a child the root's lists
