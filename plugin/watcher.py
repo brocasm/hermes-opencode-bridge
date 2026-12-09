@@ -1992,7 +1992,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     form_confirmed=False)
                 _res["gate"] = "permission"
                 _res["auto_answered"] = False
-                _pid = perm_state.get("permission_id")
+                # WR-01 (phase-10 review): publish the CURRENT frame's own id,
+                # or omit the key when the frame carries none — never the
+                # sticky id of an earlier handled gate.
+                _pid = request.get("id") if isinstance(request, dict) else None
                 if _pid is not None:
                     _res["permission_id"] = _pid
                 return 0, _arc_result(_res, arc)
@@ -2111,7 +2114,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                                       form_confirmed=False)
                     _res["gate"] = "permission"
                     _res["auto_answered"] = False
-                    _pid = perm_state.get("permission_id")
+                    # WR-01 (phase-10 review): publish the member's own
+                    # handoff request id, or omit the key for a malformed
+                    # handoff — never a stale id from an earlier gate.
+                    _pid = request.get("id") if isinstance(request, dict) else None
                     if _pid is not None:
                         _res["permission_id"] = _pid
                     return 0, _arc_result(_res, arc)
