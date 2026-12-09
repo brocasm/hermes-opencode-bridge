@@ -30,9 +30,9 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 1 of 8
-Status: Executing Phase 10
-Last activity: 2026-12-08 — Phase 10 execution started
+Plan: 2 of 8 — 10-01 COMPLETE (watch registry + event cursor, WAKE-07); next plan 10-02
+Status: Phase 10 execution — 10-01 shipped: per-watch registry + cursor persistence, watch_id threading, exit-status recording (6 task commits; offline suite 140 passed / 14 skipped)
+Last activity: 2026-12-09 — 10-01 executed and verified
 
 ## Performance Metrics
 
@@ -91,6 +91,10 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 09]: subscribe_events event_types sent as repeated ('types', t) two-tuple params; comma-joined value is HTTP 400 on OpenCode v2.4.5
 - [Phase 09]: 09-05: install root is deployment-only (repo→sync→reload→verify); gateway reload (hermes gateway restart + status) remains the outstanding human step before live orchestration
 - [Phase 09]: 09-05 acceptance gate green on 2026-12-08 — offline 121 passed/14 skipped; live watcher 20 passed (0 skipped); watch round-trip 1 passed (1.56 s); real e2e smoke 1 passed (113.35 s); skip = failure enforced
+- [Phase 10]: 10-01: per-watch registry + event cursor under ~/.local/state/hermes-opencode-bridge/watches/ — re-arm resumes AFTER the last delivered event (wake-once, WAKE-07/ROADMAP SC1); registry entry REPLACED per arm (generation+1, D-01); exit-status recording (status/exit_code/finished_at) never bumps generation
+- [Phase 10]: 10-01: cursor is seq-primary (durable.seq) with created fallback — once any seq seen only last_seq governs (seq/created never mix); max-only advance; the SSE consumer never sorts (arrival order == resume order); missing/corrupt state reads COLD, never "all delivered" (T-10-03)
+- [Phase 10]: 10-01: watch_id charset ^[A-Za-z0-9_-]+$ validated module-local in tools.py (no watcher import); herdr mode rejects watch_id; --watch-id threaded into the armed argv between --session-id and --until; registered tool count stays 10 (cancel/list tools land in 10-02)
+- [Phase 10]: 10-01: state-dir persistence failures are swallowed — the exit code and the single-line payload never change (T-10-04); exit codes remain 0/2/3 only
 
 ### Pending Todos
 

@@ -41,7 +41,7 @@
 
 ### Watch lifecycle ops (P2 items promoted into v1.1 by user decision 2026-12-07, overriding the research trigger-gate recommendation)
 
-- [ ] **WAKE-07** (D-3): A watch persists a **cursor** (`(session_id, event-type-set)` → last seen sequence) and a registry that dedupes and takes over — re-arming a session resumes after the cursor (a delivered event never re-fires) and REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers, re-arm storms and stale-event re-fires structurally prevented
+- [x] **WAKE-07** (D-3): A watch persists a **cursor** (`(session_id, event-type-set)` → last seen sequence) and a registry that dedupes and takes over — re-arming a session resumes after the cursor (a delivered event never re-fires) and REPLACES its existing watch, never adds (stdlib pidfile under `~/.local/state/hermes-opencode-bridge/watches/`, keyed by `--watch-id`) — orphan watchers, re-arm storms and stale-event re-fires structurally prevented
 - [ ] **WAKE-08** (D-4): User can cancel a watch (`cancel_watch` tool, 11 → 12 tools); a killed run does not produce a spurious wake — ships together with WAKE-07, never half-built
 - [ ] **WAKE-09** (D-6): User can recover missed events by replaying the durable session log from the persisted cursor for catch-up after arming — **the real route and `after`/`follow` shape must be verified against the running service before planning** (the documented `/api/experimental/session/:id/log` returned `400 InvalidRequestError ["sessionID"]` on four probe variants); experimental-endpoint stability caveat documented; graceful degradation to an API status+form poll when the endpoint is unavailable
 - [ ] **WAKE-10** (new, 2026-12-08, PO decision): Watch covers the **session tree** — resolve parentID descendants at arm time (children-resolution route live-verified before planning, same no-unverified-route rule as WAKE-09), listen to their events (real enum, WAKE-01), and sweep their forms + permissions: forms/permissions live on sub-agent sessions, not the orchestrator (field evidence 2026-12-08: `frm_2548b08ee0016MlQZkMpkbi0aj` on child `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the orchestrator `/form`+`/permission` returned `[]`)
@@ -107,7 +107,7 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-04 | Phase 9 | Complete |
 | WAKE-05 | Phase 9 | Complete |
 | WAKE-06 | Phase 9 | Complete |
-| WAKE-07 | Phase 10 | Pending |
+| WAKE-07 | Phase 10 | Complete |
 | WAKE-08 | Phase 10 | Pending |
 | WAKE-09 | Phase 10 | Pending |
 | WAKE-10 | Phase 10 | Pending |
