@@ -15,7 +15,7 @@
 - [x] 10-04 (wave 4) — arm-time tree sweep (descendant forms/permissions wake the root) + stopgap retired (`scripts/form_sweep.sh`, `session_tree.jq` deleted) ; `9032f92`, `10-04-SUMMARY.md`
 
 ## In progress
-- [ ] 10-05 (wave 5, dep 10-02) — next dispatch
+- [ ] 10-05 (wave 5, dep 10-02) — executor `ses_da570c7afffeHiy10cUmFwmIhp`, busy 12:27
 - [ ] 10-06 (wave 6, dep 10-04 + 10-05)
 - [ ] 10-07 (wave 7, dep 10-01)
 - [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
