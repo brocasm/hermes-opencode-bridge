@@ -11,10 +11,10 @@
 - [x] Server reboot 13:56 — gateway/herdr/opencode back, sessions intact, 4 watches re-armed
 - [x] 10-01 (wave 1) — watch registry + event cursor (WAKE-07) ; `4259695` + `10-01-SUMMARY.md`
 - [x] 10-02 (wave 2) — registry takeover + cancel_watch/list_watches, 12-tool contract (WAKE-08) ; `f4c88b6` + `10-02-SUMMARY.md`
+- [x] 10-03 (wave 3) — tree watch coverage (`tree: true`, closure from one session scan, full/degraded coverage, 12 levels) (WAKE-10) ; `26abebd` + `10-03-SUMMARY.md`, suite 170/14
 
 ## In progress
-- [ ] 10-03 (wave 3, dep 10-02) — executor `ses_da5c198f8ffeqghGN54zxHPomZ`, busy 11:06
-- [ ] 10-04 (wave 4, dep 10-03)
+- [ ] 10-04 (wave 4, dep 10-03) — next dispatch
 - [ ] 10-05 (wave 5, dep 10-02)
 - [ ] 10-06 (wave 6, dep 10-04 + 10-05)
 - [ ] 10-07 (wave 7, dep 10-01)
