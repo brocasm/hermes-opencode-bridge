@@ -185,7 +185,7 @@ Plans:
 - [x] 10-01-PLAN.md
 - [x] 10-02-PLAN.md
 - [x] 10-03-PLAN.md
-- [ ] 10-04-PLAN.md
+- [x] 10-04-PLAN.md
 - [ ] 10-05-PLAN.md
 - [ ] 10-06-PLAN.md
 - [ ] 10-07-PLAN.md
@@ -217,6 +217,6 @@ Plans:
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
-| 10. Watch Lifecycle Ops | 3/8 | In Progress | — |
+| 10. Watch Lifecycle Ops | 4/8 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |

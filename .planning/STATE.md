@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: executing
-stopped_at: Phase 10 context gathered
-last_updated: "2026-12-08T12:15:22.281Z"
-last_activity: 2026-12-08
-last_activity_desc: Phase 10 execution started
+stopped_at: Completed 10-04-PLAN.md (arm-time tree sweep + stopgap retirement, WAKE-10)
+last_updated: "2026-12-09T12:20:00+01:00"
+last_activity: 2026-12-09
+last_activity_desc: 10-04 executed and verified — WAKE-10 complete across both halves
 state_head: 8f6c963eb98ee923d096bafa4c792629c948272e
 progress:
   total_phases: 4
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 3 of 8 — 10-03 COMPLETE (tree watch coverage: descendant closure from one GET /session scan, WAKE-10/ROADMAP SC6); next plan 10-04
-Status: Phase 10 execution — 10-03 shipped: `tree: true` widens the membership set to `{root} ∪ resolve_tree(root)` (pure port of scripts/session_tree.jq: 12-level BFS, root excluded, 24h freshness, cycle-safe, id-validated), one arm-time scan + per-reconnect + per-`session.created` re-resolution (replacement not append), stated `full`/`degraded` coverage on EVERY exit, additive `tree` payload key after the ten contractual keys, `--tree` threaded between `--watch-id` and `--until`, herdr-rejected; tool count stays 12, exit codes stay 0/2/3; 4 task commits + docs; offline suite 170 passed / 14 skipped
-Last activity: 2026-12-09 — 10-03 executed and verified
-Note: WAKE-10 spans two plans — 10-03 ships the tree-coverage half (descendant closure + wake fan-out + stated coverage); 10-04 owns the forms/permissions sweep half. REQUIREMENTS.md therefore leaves WAKE-10 Pending until 10-04 lands; it was NOT marked complete by this plan.
+Plan: 4 of 8 — 10-04 COMPLETE (arm-time forms/permissions tree sweep + stopgap retirement, WAKE-10/ROADMAP SC6 sweep half); next plan 10-05
+Status: Phase 10 execution — 10-04 shipped: `_sweep_tree_gates` walks `[root] + sorted(members != root)` at arm time (between `_refresh_tree_members` and the root `_check_api`, so a confirmed hit outranks an idle root), GET-only (no POST — answering stays with 10-06), each id re-validated before path interpolation, form outranks permission on one member, `_SWEEP_MAX_UNCONFIRMED` (3) stops a failing sweep and states `degraded` while still arming; additive `tree.sweep` member `{checked, forms, permissions, coverage, hit}` — `tree` EXTENDED not renamed, ten contractual keys untouched; `_NEXT_ACTION_SWEEP_BLOCKED` names the field, never an id; the three stopgap assets (`scripts/session_tree.jq`, `scripts/form_sweep.sh`, `tests/test_session_tree_jq.py`) deleted via `git rm` and the root README's `## Scripts` row replaced by prose; tool count stays 12, exit codes stay 0/2/3, no new CLI flag; 4 task commits + docs; offline suite 173 passed / 14 skipped
+Last activity: 2026-12-09 — 10-04 executed and verified
+Note: WAKE-10 is now COMPLETE across both halves — 10-03 shipped tree coverage (descendant closure + wake fan-out + stated coverage) and 10-04 shipped the forms/permissions sweep, so REQUIREMENTS.md marks WAKE-10 Complete. Still Pending in phase 10: WAKE-09 (10-07), WAKE-11 (10-05), GATE-01 (10-06).
 
 ## Performance Metrics
 
@@ -105,6 +105,13 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-03: coverage is STATED, never silent (D-12) — `tree.coverage` is exactly two values: `"full"` means the last scan parsed (0 descendants is legitimate) and `"degraded"` means the last attempt failed and the member set is stale or empty; a failed refresh keeps the previous members instead of shrinking the tree (T-10-15); the additive `tree` key rides on EVERY exit including cancelled/displaced (attached once by the `_run_core` wrapper, so none of the 22 dispatch return paths can forget it)
 - [Phase 10]: 10-03: re-resolution cadence is arm-time scan + one scan per SSE reconnect before `_iter_sse` is re-entered + one per `session.created` (consumed with `continue` — a creation event is never terminal and never advances the cursor); replacement never append (T-10-14), throttle-free with a deterministic `session_list_attempts` count
 - [Phase 10]: 10-03: `tree` is strictly additive — with the flag off the membership set is exactly `{session_id}` (byte-identical to the pre-10-03 equality check), no `tree` key is emitted, and the ten contractual payload keys keep their order with `tree` appended last; `watch_session(tree=...)` is a per-call opt-in (D-02) threading `--tree` between `--watch-id` and `--until`, herdr-rejected; tool count stays 12 and exit codes stay 0/2/3
+- [Phase 10]: 10-04: arm-time sweep (WAKE-10/ROADMAP SC6, sweep half) slots between `_refresh_tree_members` and the initial root `_check_api` inside the same `if tree:` arm block — that ordering is what makes a confirmed sweep hit outrank a root that merely looks idle (blocked-before-done, Phase 9 precedence) and keeps E-14's child-session gate from being missed while the root's own `/form` returns `[]`
+- [Phase 10]: 10-04: the sweep is STRICTLY READ-ONLY at arm time — only `GET /session/{id}/form` and `GET /session/{id}/permission`, never `POST .../reply`; answering a form (AF-7) and deciding a permission (GATE-01/10-06) stay out of it, asserted by `fake.posts == []` in every sweep test
+- [Phase 10]: 10-04: form outranks permission on the SAME member (AF-7: the interactive gate is answered by a human today) but both counters increment, so the payload never under-reports what is pending; the owning id surfaces ONLY in `tree.sweep.hit` — the contractual `session_id` stays the root and `detail`/`next_action` never interpolate an id (T-9-02/T-10-21)
+- [Phase 10]: 10-04: failure is bounded and stated, never a fabricated wake — a member whose query fails on both attempts keeps the confirmed members, marks `tree.sweep.coverage == "degraded"` and STILL ARMS; after `_SWEEP_MAX_UNCONFIRMED` (3) consecutive unconfirmed members (counter resets only on a fully confirmed member) the scan stops, so a dead service costs three members' retries rather than one client timeout each (T-10-19/D-12)
+- [Phase 10]: 10-04: remote-derived ids are never trusted — every member passes `_validate_session_id_generic` (`^[A-Za-z0-9_-]+$`) BEFORE interpolation into a REST path (T-10-17), and a skipped member is stated as degraded rather than silently dropped; the root is queried exactly once per pass even under a parentID cycle that re-reaches it (`resolve_tree`'s `seen` guard absorbs the duplicate row)
+- [Phase 10]: 10-04: `tree` is EXTENDED, never renamed — 10-03's `root`/`resolved`/`coverage`/`fired_session_id` keep their names, `tree.coverage` stays exactly `full` | `degraded`, the sweep rides as a nested `sweep` member after the ten contractual keys, and a non-tree payload carries no `tree` key at all; tool count stays 12, exit codes stay 0/2/3, no new CLI flag
+- [Phase 10]: 10-04: stopgap retirement is this plan's exclusive ownership (E-19/E-20) — `scripts/session_tree.jq`, `scripts/form_sweep.sh` and `tests/test_session_tree_jq.py` deleted via `git rm` in the SAME plan that ships their productized replacement, so no second watcher can cover the tree and double-wake on one gate; their seven resolver cases survive as pure-Python tests in `tests/test_tree_watch.py` (ported by 10-03) and were deliberately NOT re-added, which is why the offline suite reads 180 → 173 after the deletion
 
 ### Pending Todos
 
@@ -128,6 +135,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-09T11:57:03+01:00
-Stopped at: Completed 10-03-PLAN.md (tree watch coverage, WAKE-10) — next plan 10-04
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-04-PLAN.md
+Last session: 2026-12-09T12:20:00+01:00
+Stopped at: Completed 10-04-PLAN.md (arm-time forms/permissions tree sweep + stopgap retirement, WAKE-10 complete across both halves) — next plan 10-05
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-05-PLAN.md
