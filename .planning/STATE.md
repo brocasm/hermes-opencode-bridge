@@ -30,9 +30,10 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 2 of 8 — 10-02 COMPLETE (generation-guarded registry takeover + cancel_watch/list_watches, WAKE-07/WAKE-08); next plan 10-03
-Status: Phase 10 execution — 10-02 shipped: displaced waiters exit 2 as additive `cancelled` (no done wake), `_record_exit` generation-guarded in the run() wrapper, cancel_watch (mark-before-signal, probe-gated SIGTERM, idempotent), list_watches (alive probe, corrupt/empty tolerant), exactly 12 registered tools (D-02); 6 task commits; offline suite 152 passed / 14 skipped
-Last activity: 2026-12-09 — 10-02 executed and verified
+Plan: 3 of 8 — 10-03 COMPLETE (tree watch coverage: descendant closure from one GET /session scan, WAKE-10/ROADMAP SC6); next plan 10-04
+Status: Phase 10 execution — 10-03 shipped: `tree: true` widens the membership set to `{root} ∪ resolve_tree(root)` (pure port of scripts/session_tree.jq: 12-level BFS, root excluded, 24h freshness, cycle-safe, id-validated), one arm-time scan + per-reconnect + per-`session.created` re-resolution (replacement not append), stated `full`/`degraded` coverage on EVERY exit, additive `tree` payload key after the ten contractual keys, `--tree` threaded between `--watch-id` and `--until`, herdr-rejected; tool count stays 12, exit codes stay 0/2/3; 4 task commits + docs; offline suite 170 passed / 14 skipped
+Last activity: 2026-12-09 — 10-03 executed and verified
+Note: WAKE-10 spans two plans — 10-03 ships the tree-coverage half (descendant closure + wake fan-out + stated coverage); 10-04 owns the forms/permissions sweep half. REQUIREMENTS.md therefore leaves WAKE-10 Pending until 10-04 lands; it was NOT marked complete by this plan.
 
 ## Performance Metrics
 
@@ -99,6 +100,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-02: `_record_exit` generation-guarded terminal record lives in the run() wrapper (moved out of main()) — a retiring process never clobbers a newer arm's entry; missing entry/generation or stored-cancelled-with-non-cancelled-status skips the write; every state-dir error swallowed (T-10-09)
 - [Phase 10]: 10-02: cancel_watch marks the registry `cancelled` SYNCHRONOUSLY before any signal and SIGTERMs only a pid_alive(os.kill(pid,0))-confirmed live pid that is not already cancelled; idempotent (already_cancelled, no second signal); list_watches reports every entry with `alive` — dead pids reported never hidden, corrupt/empty registry reads as count 0 (WAKE-08)
 - [Phase 10]: 10-02: plugin registers exactly 12 tools (D-02 one-way lock): cancel_watch + list_watches added; list_pending_permissions/answer_permission stay CLI-only (A5); README/COVERAGE doc contract updates (10→12, cancelled status) land in 10-08
+- [Phase 10]: 10-03: tree watch (WAKE-10/ROADMAP SC6) covers the root's FULL parentID descendant closure resolved from ONE `GET /session` scan at arm time — no children route exists (D-05 live verification), so the session-list scan IS the mechanism; a child's real-enum done event wakes the ROOT watch exactly once while the contractual `session_id` stays the root and `tree.fired_session_id` names the child (E-14 field evidence: a form lived on a child while the root's /form and /permission returned [])
+- [Phase 10]: 10-03: `resolve_tree` is a PURE port of scripts/session_tree.jq (12-level BFS cap, root excluded per E-19 role-split, 24h `time.updated` freshness with a missing value treated as fresh, missing parentID tolerated, cycle-terminating `seen` guard consulted BEFORE the frontier extends, every id shape-validated per T-10-12); no client, no filesystem, no clock read when `now_ms` is passed — which is what makes the seven legacy jq cases portable as offline unit tests sharing the legacy fixture values verbatim
+- [Phase 10]: 10-03: coverage is STATED, never silent (D-12) — `tree.coverage` is exactly two values: `"full"` means the last scan parsed (0 descendants is legitimate) and `"degraded"` means the last attempt failed and the member set is stale or empty; a failed refresh keeps the previous members instead of shrinking the tree (T-10-15); the additive `tree` key rides on EVERY exit including cancelled/displaced (attached once by the `_run_core` wrapper, so none of the 22 dispatch return paths can forget it)
+- [Phase 10]: 10-03: re-resolution cadence is arm-time scan + one scan per SSE reconnect before `_iter_sse` is re-entered + one per `session.created` (consumed with `continue` — a creation event is never terminal and never advances the cursor); replacement never append (T-10-14), throttle-free with a deterministic `session_list_attempts` count
+- [Phase 10]: 10-03: `tree` is strictly additive — with the flag off the membership set is exactly `{session_id}` (byte-identical to the pre-10-03 equality check), no `tree` key is emitted, and the ten contractual payload keys keep their order with `tree` appended last; `watch_session(tree=...)` is a per-call opt-in (D-02) threading `--tree` between `--watch-id` and `--until`, herdr-rejected; tool count stays 12 and exit codes stay 0/2/3
 
 ### Pending Todos
 
@@ -122,6 +128,6 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-08T08:41:23.399Z
-Stopped at: Phase 10 context gathered
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-CONTEXT.md
+Last session: 2026-12-09T11:57:03+01:00
+Stopped at: Completed 10-03-PLAN.md (tree watch coverage, WAKE-10) — next plan 10-04
+Resume file: .planning/phases/10-watch-lifecycle-ops/10-04-PLAN.md
