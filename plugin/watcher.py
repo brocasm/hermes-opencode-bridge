@@ -712,9 +712,13 @@ def _tree_member_pre_arm(event, tree_state, root):
     watched set at arm time. Returning True lets the caller drop the event
     before the gate/terminal dispatch (no wake, no cursor advance).
 
-    Task 1 keeps this minimal: it checks tree_state, membership, boundary, and
-    event timestamp. Task 2 adds the degraded-coverage gates (session scan and
-    sweep must both be "full") and the clock clamp.
+    Task 2 hardens the predicate with two coverage gates (D-12):
+    - `tree_state["coverage"] == "full"`: a degraded session scan never proves
+      a member gate-free, so the event must reach the existing path.
+    - `tree_state["sweep"]["coverage"] == "full"`: a degraded arm-time sweep
+      never proves a member gate-free, so the event must reach the existing path.
+    A missing sweep (the replay batch runs before the sweep; replay is root-only,
+    so no member event is affected) keeps the False behaviour.
 
     Never raises. Missing/zero `created` returns False (fail-open to the
     existing path — a malformed frame must never be silently suppressed).
@@ -726,6 +730,14 @@ def _tree_member_pre_arm(event, tree_state, root):
         return False
     boundary = int(tree_state.get("arm_high_water", 0) or 0)
     if boundary <= 0:
+        return False
+    # Task 2: coverage gates (D-12). A degraded session scan or a degraded
+    # sweep never proves a member gate-free, so the event must reach the
+    # existing (corroborating) path rather than be dropped.
+    if tree_state.get("coverage") != "full":
+        return False
+    sweep = tree_state.get("sweep")
+    if not isinstance(sweep, dict) or sweep.get("coverage") != "full":
         return False
     created = _event_created(event)
     if created <= 0:
@@ -802,8 +814,11 @@ def _refresh_tree_members(watched, tree_state, client):
     # Arm-time boundary stamp (WAKE-07/E-27): once per watch, never on refresh.
     # A reconnect or session.created refresh must not re-stamp — a later scan
     # would start suppressing events that occurred during the outage window.
+    # Task 2: clamp to the local clock. A server time.updated ahead of the
+    # local clock must never widen the suppression window (it would swallow
+    # fresh events); the clamp is an upper bound only.
     if "arm_high_water" not in tree_state:
-        tree_state["arm_high_water"] = _tree_high_water(sessions, watched)
+        tree_state["arm_high_water"] = min(_tree_high_water(sessions, watched), _now_ms())
 
 
 def _attach_tree(result, tree_state):
@@ -1915,6 +1930,7 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # An invalid/missing id leaves the pre-arm branch and behaves
                 # exactly as today (corroboration returns "unconfirmed" on an
                 # invalid id, so it escalates). Task 2 adds the coverage gates.
+                skip_gate_engine = False
                 if pre_arm and request is not None:
                     rid = request.get("id")
                     if _validate_permission_id(rid) is None:
@@ -1924,13 +1940,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                             return None
                         # present/unconfirmed: escalate without the gate engine.
                         perm_state["permission_id"] = rid
-                        # Fall through to the escalation below (skip _handle_permission_gate).
+                        skip_gate_engine = True
                     else:
                         # Invalid id: leave the pre-arm branch, behave as today.
                         pass
                 outcome = None
-                if request is not None and not (pre_arm and request is not None
-                                               and _validate_permission_id(request.get("id")) is None):
+                if request is not None and not skip_gate_engine:
                     outcome = _handle_permission_gate(client, ev_sid, request,
                                                       perm_state["answered"],
                                                       perm_state)

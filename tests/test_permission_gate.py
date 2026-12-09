@@ -1184,3 +1184,79 @@ def test_auto_answer_duplicate_frame_posts_once(
     payload = _one_line(capsys)
     assert payload["status"] == "done"
     assert payload["auto_answered"] == "once"
+
+
+# --- Task 2 (10-10 / WAKE-07/E-27): tree-mode pre-arm permission composition --
+
+def test_tree_pre_arm_permission_corroborated_present_escalates_no_post(
+        monkeypatch, capsys, watches_dir):
+    """A pre-boundary child permission with BOTH pending-list routes carrying it
+    escalates with zero POSTs and no single-request GET.
+
+    The frame is created before the arm boundary, but both pending-list routes
+    (per-session and global) carry the request, so corroboration returns
+    "present" and the frame escalates with zero POSTs (no auto-answer, no
+    single-request state GET).
+    """
+    import time
+    now = int(time.time() * 1000)
+    request = {"id": "per_1", "sessionID": "ses_child", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_child", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"],
+                                                 created=now - 30_000)],
+                    session={"id": "ses_root", "time": {"created": 1}},
+                    sessions=[{"id": "ses_root", "parentID": None,
+                               "time": {"updated": now - 60_000}},
+                              {"id": "ses_child", "parentID": "ses_root",
+                               "time": {"updated": now - 60_000}}],
+                    permissions_by_session={"ses_child": [request], "ses_root": []},
+                    permissions_global=[request])
+    
+    code = watcher.main(["--session-id", "ses_root", "--tree",
+                         "--until", "done", "--timeout-ms", "1000"])
+    assert code == 0, f"expected exit 0 (blocked wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    # Critical contract: zero POSTs (no auto-answer, no reply).
+    assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
+
+
+def test_tree_pre_arm_permission_both_lists_empty_no_wake(
+        monkeypatch, capsys, watches_dir):
+    """A pre-boundary child permission with BOTH pending-list routes empty
+    produces no wake.
+
+    The frame is created before the arm boundary, and both pending-list routes
+    (per-session and global) are empty, so corroboration returns "empty" and
+    the frame is suppressed (no wake, exit 2 timeout).
+    """
+    import time
+    now = int(time.time() * 1000)
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_child", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"],
+                                                 created=now - 30_000)],
+                    session={"id": "ses_root", "time": {"created": 1}},
+                    sessions=[{"id": "ses_root", "parentID": None,
+                               "time": {"updated": now - 60_000}},
+                              {"id": "ses_child", "parentID": "ses_root",
+                               "time": {"updated": now - 60_000}}],
+                    permissions_by_session={"ses_child": [], "ses_root": []},
+                    permissions_global=[])
+    
+    code = watcher.main(["--session-id", "ses_root", "--tree",
+                         "--until", "done", "--timeout-ms", "1000"])
+    assert code == 2, f"expected exit 2 (timeout), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload, "no gate key on suppressed pre-arm frame"
+    assert "permission_id" not in payload, "no permission_id on suppressed frame"
+    # Critical contract: zero POSTs.
+    assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
