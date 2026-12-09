@@ -24,6 +24,8 @@
 - [x] Vérification de phase — `10-VERIFICATION.md` : `status: gaps_found`, score **5/7 must-haves**
 - [ ] **Gap 1 (SC1/WAKE-07)** — rejeu d'événement non empêché structurellement (E-27 cité verbatim) + corroboration au wake (E-29) : relire la liste pending avant d'émettre un wake d'escalade ; test d'acceptation « tree watch sur racine avec enfant à permission récente ⇒ aucun wake »
 - [ ] **Gap 2 (SC5/GATE-01)** — CLI cassés reproduits à HEAD (CR-01) : `sys.argv[2:]` dans le dispatch + tests **en sous-processus** (exit 0 + une ligne JSON)
+- [x] **Plans de fermeture créés** — `10-09`, `10-10` (curseur `tree_arm_high_water` + corroboration au wake, E-27/E-29), `10-11` (réparation de l'entrée CLI, E-28) ; révisés 2 fois ; **checker itération 3 en cours** (`ses_da40f31e`)
+- [ ] **Exécution 10-09 → 10-11**, puis re-vérification de phase (itérer jusqu'au vert)
 - [ ] **Étape humaine** — `hermes gateway restart` dans `w17:p1` (garde-fou bloque tout déclenchement depuis le gateway, E-30) puis `hermes gateway status` : le registre 12 outils ne devient live qu'après ce rechargement
 - [ ] Clôture + phase 11 (Session Resume)
 
