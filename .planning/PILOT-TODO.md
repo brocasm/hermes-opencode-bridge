@@ -18,7 +18,7 @@
 
 ## In progress
 - [x] 10-07 (wave 7) — WAKE-09 replay catch-up: log-route live probe (A2), replay hardening regression pins, SUMMARY `8843452` (289 l.)
-- [ ] 10-08 (wave 8, dep 10-01..10-07) — COVERAGE.md phase 10 + phase 9
+- [ ] 10-08 (wave 8, dep 10-01..10-07) — executor `ses_da4c14163ffeojq7g7n1t3mgad`, dispatched 15:39
 
 ## Pending — phase 10 gates
 - [ ] Verify the 7 criteria: cursor WAKE-07, registry-replaces, cancel/list_watches 12 tools WAKE-08, verified replay WAKE-09, answerable permissions GATE-01, tree WAKE-10, liveness WAKE-11
