@@ -101,3 +101,105 @@ def test_tree_off_ignores_child_event(monkeypatch, capsys, watches_dir):
     assert code == 2
     assert payload["status"] == "timeout"
     assert "tree" not in payload
+
+
+# --- Task 2: the seven scripts/session_tree.jq cases, ported verbatim ------
+# Same test names and the same fixture values as tests/test_session_tree_jq.py
+# (NOW / DAY_MS / the two-project ``sessions()`` shape); only the resolver call
+# changes — a direct ``resolve_tree`` with a fixed clock instead of a jq
+# subprocess. No skipif on jq: these must run on every offline run.
+
+NOW = 1_800_000_000_000
+DAY_MS = 24 * 3600 * 1000
+
+
+def sessions() -> dict:
+    """Two independent projects: A (3 levels deep) and B (one child), plus an orphan."""
+    def s(sid, parent, age_ms=60_000):
+        return {"id": sid, "parentID": parent, "time": {"updated": NOW - age_ms}}
+
+    return {
+        "data": [
+            s("ses_rootA", None, 0),
+            s("ses_childA", "ses_rootA", 120_000),
+            s("ses_grandA", "ses_childA", 180_000),
+            s("ses_rootB", None, 0),
+            s("ses_childB", "ses_rootB", 60_000),
+            s("ses_orphan", None, 60_000),
+        ]
+    }
+
+
+def run_resolver(payload: dict, root: str, max_age_ms: int = DAY_MS) -> set:
+    """The ported resolver call: pure ``resolve_tree``, fixed clock, no jq."""
+    return watcher.resolve_tree(payload, root, now_ms=NOW, max_age_ms=max_age_ms)
+
+
+def test_returns_descendants_recursively():
+    ids = run_resolver(sessions(), "ses_rootA")
+    assert ids == {"ses_childA", "ses_grandA"}, "must follow the parentID chain past the first level"
+
+
+def test_excludes_the_root_itself():
+    # The root is covered by the SSE watch; sweeping it here would double-wake the pilot.
+    assert "ses_rootA" not in run_resolver(sessions(), "ses_rootA")
+
+
+def test_excludes_another_project_entirely():
+    ids = run_resolver(sessions(), "ses_rootA")
+    assert ids.isdisjoint({"ses_rootB", "ses_childB", "ses_orphan"})
+
+
+def test_other_project_sees_only_its_own_child():
+    assert run_resolver(sessions(), "ses_rootB") == {"ses_childB"}
+
+
+def test_age_filter_drops_stale_sessions():
+    ids = run_resolver(sessions(), "ses_rootA", max_age_ms=150_000)
+    assert ids == {"ses_childA"}, "grandchild is 180s old, older than the 150s window"
+
+
+def test_unknown_root_yields_nothing():
+    assert run_resolver(sessions(), "ses_does_not_exist") == set()
+
+
+def test_tolerates_missing_parent_id_and_updated():
+    payload = {"data": [{"id": "ses_rootC"}, {"id": "ses_childC", "parentID": "ses_rootC"}]}
+    assert run_resolver(payload, "ses_rootC") == {"ses_childC"}
+
+
+def test_level_cap_bounds_deep_chain():
+    """TREE_MAX_LEVELS bounds the BFS: the 12th generation is in, the 13th is out."""
+    chain = [{"id": "ses_root", "parentID": None, "time": {"updated": NOW}}]
+    for i in range(1, 14):
+        chain.append({"id": f"ses_l{i}",
+                      "parentID": "ses_root" if i == 1 else f"ses_l{i - 1}",
+                      "time": {"updated": NOW}})
+    ids = run_resolver({"data": chain}, "ses_root")
+    assert "ses_l12" in ids, "the 12th generation is inside the cap"
+    assert "ses_l13" not in ids, "the 13th generation is beyond the 12-level cap"
+    assert ids == {f"ses_l{i}" for i in range(1, 13)}
+
+
+def test_parentid_cycle_terminates():
+    """A parentID loop reachable from the root terminates — each id added once.
+
+    A single-valued ``parentID`` cannot form a pure n-cycle that an outside
+    root can reach (every cycle node already points inside the cycle), so the
+    reachable-loop shape is a DUPLICATED id whose two rows name different
+    parents — malformed server data: children[root] = [mid], children[mid] =
+    [c1], children[c1] = [c2], children[c2] = [c1] closes the loop while c1
+    stays reachable from the root. ``seen`` is consulted BEFORE the frontier
+    extends, so c1 is added once and the BFS stops instead of looping forever.
+    """
+    payload = {"data": [
+        {"id": "ses_root", "parentID": None, "time": {"updated": NOW}},
+        {"id": "ses_mid", "parentID": "ses_root", "time": {"updated": NOW}},
+        {"id": "ses_c1", "parentID": "ses_mid", "time": {"updated": NOW}},
+        {"id": "ses_c2", "parentID": "ses_c1", "time": {"updated": NOW}},
+        # Malformed duplicate row: a second c1 whose parent is c2 — closes the
+        # loop c1 -> c2 -> c1 without making c1 unreachable from the root.
+        {"id": "ses_c1", "parentID": "ses_c2", "time": {"updated": NOW}},
+    ]}
+    ids = run_resolver(payload, "ses_root")
+    assert ids == {"ses_mid", "ses_c1", "ses_c2"}
