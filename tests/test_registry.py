@@ -84,3 +84,25 @@ def test_cursor_corrupt_file_starts_cold(watches_dir, monkeypatch):
     _mock_watcher(monkeypatch, frames=[_done_frame("ses_a")])
     assert watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
                          "--until", "done", "--timeout-ms", "2000"]) == 0
+
+
+def test_takeover_second_arm_displaces_first(watches_dir):
+    """10-02 (WAKE-07/ROADMAP SC2, D-01): a second arm of the same watch_id
+    REPLACES the entry — exactly one key, generation 2, the second call's
+    pid. The displaced waiter observes the newer generation on its next
+    event/fallback cycle and exits as a labeled `cancelled` non-event
+    (end-to-end proof: test_tracer_takeover_displaced_exits_cancelled)."""
+    entry1 = watcher.write_registry_entry(
+        "watch-a", {"pid": 4242, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done", "blocked"]})
+    entry2 = watcher.write_registry_entry(
+        "watch-a", {"pid": 999999, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done", "blocked"]})
+    assert entry1["generation"] == 1
+    assert entry2["generation"] == 2
+
+    reg = json.loads((watches_dir / "registry.json").read_text())
+    assert list(reg.keys()) == ["watch-a"]
+    assert reg["watch-a"]["generation"] == 2
+    assert reg["watch-a"]["pid"] == 999999
+    assert reg["watch-a"]["session_id"] == "ses_a"

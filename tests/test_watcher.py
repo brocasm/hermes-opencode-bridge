@@ -1104,3 +1104,47 @@ def test_registry_status_updated_on_exit_without_generation_bump(
     assert isinstance(entry["finished_at"], int)
     # The exit record never bumps the arm generation.
     assert entry["generation"] == 1
+
+
+def test_tracer_takeover_displaced_exits_cancelled(monkeypatch, capsys, watches_dir):
+    """Tracer (WAKE-07/ROADMAP SC2): a second arm of the same watch_id
+    displaces the first. The displaced waiter observes the newer generation
+    before dispatching its first in-scope event and exits 2 as a labeled
+    `cancelled` non-event — no done wake even though a done frame follows —
+    and its exit record never clobbers the newer arm's entry."""
+    frames = [
+        {"id": "evt_inert", "type": "message.updated", "created": 1796666806000,
+         "data": {"sessionID": "ses_a"}},
+        _done_frame("ses_a", created=1796666807000),
+    ]
+    fake = _mock_watcher(monkeypatch, frames=frames)
+
+    # Arm B takes over the registry while arm A (this process) is doing its
+    # initial API check: the fake's session GET triggers a real second
+    # write exactly once — generation 2, a different pid.
+    real_get = fake.get
+    taken = {"n": 0}
+
+    def _get_with_takeover(path, **kw):
+        if path == "/session/ses_a" and taken["n"] == 0:
+            taken["n"] += 1
+            watcher.write_registry_entry(
+                "watch-a", {"pid": 999999, "session_id": "ses_a"})
+        return real_get(path, **kw)
+
+    fake.get = _get_with_takeover
+
+    code = watcher.main(["--session-id", "ses_a", "--watch-id", "watch-a",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 2
+    assert list(payload.keys())[0] == "status"
+    assert payload["status"] == "cancelled"
+    assert payload["rearm"] == "drop"
+    assert payload["fired_event"] is None  # no done wake despite the done frame
+    reg = json.loads((watches_dir / "registry.json").read_text())
+    assert reg["watch-a"]["generation"] == 2  # displaced exit did not clobber
+    assert reg["watch-a"]["pid"] == 999999
