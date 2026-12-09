@@ -4,7 +4,7 @@ Python plugin for Hermes Agent that orchestrates OpenCode via HTTP API (no tmux)
 
 ## Overview
 
-Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, one-shot task execution, and GSD workflow piloting. Built as a Hermes plugin with 10 tools exposed via the `hermes_opencode_bridge` toolset.
+Launches and pilots OpenCode sessions from Hermes: session listing, ask-user form detection/answering, event subscription, herdr-based agent launch, wake-on-completion watching, one-shot task execution, and GSD workflow piloting. Built as a Hermes plugin with 12 tools exposed via the `hermes_opencode_bridge` toolset.
 
 **Status**: Milestone v1 complete (8/8 phases, 100%) — all requirements verified live 2026-12-05.
 
@@ -26,7 +26,7 @@ hermes plugins enable hermes-opencode-bridge   # tools load on the next session
 
 Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
-## Tools (10)
+## Tools (12)
 
 1. **health_check** — service connectivity + session count
 2. **list_sessions** — enumerate OpenCode sessions with agent/outcome metadata
@@ -35,13 +35,15 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 5. **subscribe_events** — one-shot bounded SSE poll (NOT a wake; for wake-on-done/blocked use watch_session)
 6. **launch_session** — spawn an OpenCode agent in a named tab of the shared `hermes-bridge` herdr workspace (api mode: REST-native) with optional initial prompt
 7. **watch_session** — arm a token-free background wake waiter (done/blocked) so the gateway wakes Hermes without user intervention (issues #2/#3). Default `watch_mode=opencode`: detached python waiter on the OpenCode SSE stream (+ API-poll fallback) — herdr-agnostic, token-free while waiting; `watch_mode=herdr` keeps the legacy `herdr agent wait` path. On a blocked wake, check `list_pending_forms` and `answer_form`.
-8. **close_session** — close a finished agent's tab in the shared bridge workspace (OpenCode session untouched; idle >24h tabs GC'd opportunistically)
-9. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close tab (on timeout the tab stays open for inspection)
-10. **pilot_workflow** — verify a piloted GSD workflow launched (delegate_new_session is an internal helper, not a registered tool) — GSD workflow orchestration
+8. **cancel_watch** — cancel a watch: marks the registry entry `cancelled` synchronously, then signals only a liveness-probe-confirmed live pid (a dead or recycled pid is never signalled: `alive: false, signalled: false`)
+9. **list_watches** — read the watch registry (`registry.json`) and report every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden
+10. **close_session** — close a finished agent's tab in the shared bridge workspace (OpenCode session untouched; idle >24h tabs GC'd opportunistically)
+11. **oneshot_session** — fire-and-forget task in one call: launch → wait done/blocked → extract final answer → close tab (on timeout the tab stays open for inspection)
+12. **pilot_workflow** — verify a piloted GSD workflow launched (delegate_new_session is an internal helper, not a registered tool) — GSD workflow orchestration
 
 ## Test gates
 
-- **Offline suite** (default): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -q` — all live tests skip. Current: 121 passed, 14 skipped. The `.venv` is Python 3.14.9 (Hermes toolchain interpreter); see `plugin/README.md` § *Verifying the wake contract* for why the interpreter and `PYTHONPATH` must be pinned.
+- **Offline suite** (default): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -q` — all live tests skip. Current: 242 passed, 16 skipped. The `.venv` is Python 3.14.9 (Hermes toolchain interpreter); see `plugin/README.md` § *Verifying the wake contract* for why the interpreter and `PYTHONPATH` must be pinned.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
@@ -70,13 +72,13 @@ Why the tree: a form lives on the **subagent** session that asked it, so `GET /a
 ```
 hermes-opencode-bridge/
 ├── plugin/              # Plugin source (source of truth)
-│   ├── __init__.py      # Tool registration (10 tools)
+│   ├── __init__.py      # Tool registration (12 tools)
 │   ├── client.py        # HTTP client + service discovery
 │   ├── config.py        # Configuration schema
 │   ├── schemas.py       # Pydantic models for tool args
 │   ├── tools.py         # Tool implementations (~1493 lines)
 │   └── watcher.py       # Detached wake waiter (SSE + API fallback)
-├── tests/               # Offline test suite (103 passed, 12 skipped)
+├── tests/               # Offline test suite (242 passed, 16 skipped)
 ├── .planning/           # GSD planning artifacts (8 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live
