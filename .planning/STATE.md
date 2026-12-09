@@ -5,17 +5,17 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: executing
-stopped_at: Completed 10-06-PLAN.md (GATE-01 permission gate answering)
-last_updated: "2026-12-09T14:36:40+01:00"
+stopped_at: Completed 10-07-PLAN.md
+last_updated: "2026-12-09T14:31:12.176Z"
 last_activity: 2026-12-09
 last_activity_desc: 10-06 executed and verified — GATE-01 permission gate answering complete
-state_head: 8f6c963eb98ee923d096bafa4c792629c948272e
+state_head: 2d8693afb0d3fd76d6138a3c7f405e5f06ce0b59
 progress:
   total_phases: 4
-  completed_phases: 1
+  completed_phases: 8
   total_plans: 13
-  completed_plans: 5
-  percent: 25
+  completed_plans: 12
+  percent: 92
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 ## Current Position
 
 Phase: 10 (Watch Lifecycle Ops) — EXECUTING
-Plan: 6 of 8 — 10-06 COMPLETE (GATE-01 permission gate answering: a pinned-safe permission is auto-answered `once` after a check-before-answer with no wake, every destructive/unknown gate escalates with zero POSTs, `answer-permission`/`list-permissions` CLI subcommands ship beside `watch`, registry stays 12 tools); next plan 10-07
+Plan: 7 of 8 — 10-06 COMPLETE (GATE-01 permission gate answering: a pinned-safe permission is auto-answered `once` after a check-before-answer with no wake, every destructive/unknown gate escalates with zero POSTs, `answer-permission`/`list-permissions` CLI subcommands ship beside `watch`, registry stays 12 tools); next plan 10-07
 Status: Phase 10 execution — 10-06 shipped: a permission gate a wake reports is now answerable. A `permission.asked` of the pinned safe class is checked (`GET /session/<sid>/permission/<rid>`, E-21) then auto-answered `once` with exactly one POST — no wake — and the run's terminal wake carries the additive tail `gate: "permission"` / `auto_answered: "once"` / `permission_id`; the safe-class matcher is fail-closed at HEAD (`SAFE_CLASS_PINNED = False`, `SAFE_ACTIONS = {}` deny every shape, byte-for-byte exact, no normalization), so unknown/truncated/non-list/missing/unreadable gates all escalate with zero POSTs; a 404 check / a POST 404/409 is resolved-elsewhere (skip, no retry), a duplicate request id posts at most once, and the per-arc cap (5) escalates the sixth; arm-time tree handoff answers a safe descendant permission `once` + re-sweeps once, a destructive one escalates with zero POSTs, a form hit keeps 10-04 byte-for-byte (AF-7); `answer-permission`/`list-permissions` CLI subcommands (path-safe id validation, PO-only `always`/`reject` notes) widen the `sys.argv[1]` dispatch beside `watch` with no 13th registered tool; A1 field verification observed NO pending request → pin stays off, matcher fail-closed; registry stays 12 tools, exit codes stay 0/2/3, `_subscription_types()` untouched, ten contractual keys keep indices 0-9; 4 task commits across 3 TDD tasks (Task 1 tracer RED→GREEN); offline suite 228 passed / 15 skipped
 Last activity: 2026-12-09 — 10-06 executed and verified
 Note: GATE-01 is now COMPLETE — 10-06 delivers it (safe-class auto-answer `once` + zero-POST escalation + `gate`/`auto_answered`/`permission_id` payload tail + `answer-permission`/`list-permissions` CLI), so REQUIREMENTS.md marks GATE-01 Complete. WAKE-11 remains COMPLETE (10-05). WAKE-10 remains COMPLETE across both halves (10-03 tree coverage + 10-04 forms/permissions sweep). Still Pending in phase 10: WAKE-09 (10-07).
@@ -65,6 +65,7 @@ CAVEAT (E-27, open): a live tree-watch test after 10-04 woke spuriously on a rep
 | Phase 09 P03 | 17min | 3 tasks | 5 files |
 | Phase 09 P04 | 10min | 3 tasks | 6 files |
 | Phase 09 P05 | 20min | 3 tasks | 2 files |
+| Phase 10 P07 | ~31min | 3 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -125,6 +126,11 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-06: `always` and `reject` are PO-only and reachable ONLY through the `answer-permission` CLI (plugin-authored notes: `always` persists project allow rules, `reject` also rejects sibling requests); the waiter's decision is the literal `once`; AF-7 (no auto-answering forms) unchanged — a form gate wakes `blocked` with `gate: "form"` and zero POSTs
 - [Phase 10]: 10-06: arm-time tree handoff supersedes 10-04's read-only sweep guidance for a PERMISSION hit only — a safe descendant permission is answered `once` + the sweep re-runs once, a destructive one escalates with zero POSTs, a FORM hit keeps 10-04 byte-for-byte; the `tree.sweep` key set is never mutated (a re-pass replaces the dict wholesale)
 - [Phase 10]: 10-06: `answer-permission`/`list-permissions` are CLI subcommands widening the `sys.argv[1]` dispatch beside `watch` — `plugin/__init__.py` untouched, registered-tool count stays 12 (D-02 one-way lock); request ids fullmatch `^per[A-Za-z0-9_-]*$` before interpolation (T-10-29)
+- [Phase 10]: 10-07: replay catch-up wired in _run_watch (no phantom _finish; 10-04/05/06 precedent) — catch-up arm, _dispatch extraction and replay consumption after the fail-fast session check, before tree refresh and /event opens
+- [Phase 10]: 10-07: cursor is the single dedup authority for the WAKE-09 concurrency edge — replay batch consumed to completion before /event opens; a recovered terminal event exits before the stream opens
+- [Phase 10]: 10-07: catchup/catchup_reason ride on EVERY wake, clamped to closed enum sets (_CATCHUP_MODES/_CATCHUP_REASONS); compact JSON separators keep the 1000-char concise-mode budget after the additive tail
+- [Phase 10]: 10-07: A2 re-probed live through production code — route live and SSE (head marker seq 1196) but zero stored entries; replay stays best-effort, state check authoritative (SC4 delivered as stated degradation)
+- [Phase 10]: 10-07: E-27 remains OPEN — this plan's replay is root-only by design and does not address the live-stream/cursor tree-mode defect; gate criterion tracked to closure outside WAKE-09
 
 ### Pending Todos
 
@@ -148,6 +154,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T14:36:40+01:00
-Stopped at: Completed 10-06-PLAN.md (GATE-01 permission gate answering) — next plan 10-07
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-07-PLAN.md
+Last session: 2026-12-09T14:31:12.092Z
+Stopped at: Completed 10-07-PLAN.md
+Resume file: None
