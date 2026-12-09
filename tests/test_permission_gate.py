@@ -23,6 +23,7 @@ import httpx  # noqa: E402
 import pytest  # noqa: E402
 
 import watcher  # noqa: E402
+import tools  # noqa: E402
 
 
 # --- self-contained fake client --------------------------------------------
@@ -66,7 +67,7 @@ class _PGFakeClient:
                  permission_single=None, permission_single_status=200,
                  permission_single_exc=None, permission_post_status=204,
                  sessions=None, permissions_by_session=None,
-                 forms_by_session=None):
+                 forms_by_session=None, permissions_global=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.frames = frames if frames is not None else []
@@ -76,6 +77,8 @@ class _PGFakeClient:
         # (session_id -> [request dicts]). A reply POST removes the answered
         # request, mirroring the live service so a re-sweep sees it gone.
         self.permissions_by_session = permissions_by_session or {}
+        # Global pending-permission list (list-permissions CLI: /permission/request).
+        self.permissions_global = permissions_global or []
         # Per-session form lists for the arm-time form-wins edge (falls back to
         # the global ``forms`` so pre-10-06 tests are unaffected).
         self.forms_by_session = forms_by_session or {}
@@ -115,6 +118,10 @@ class _PGFakeClient:
                         break
             body = body if isinstance(body, dict) else {}
             return _PGResp(payload=body, status=self.permission_single_status)
+        # Global pending-permission list: /permission/request (list-permissions
+        # CLI with no --session-id).
+        if path == "/permission/request":
+            return _PGResp(payload={"data": self.permissions_global})
         # Per-session permission list: /session/<sid>/permission. GATE-01 (10-06)
         # arm-time tests seed pending permissions here; a reply POST removes them.
         if path.endswith("/permission"):
@@ -157,6 +164,14 @@ class _PGFakeClient:
 def _pg_mock(monkeypatch, **kw):
     fake = _PGFakeClient(**kw)
     monkeypatch.setattr(watcher._client, "build_client", lambda **k: fake)
+    return fake
+
+
+def _cli_mock(monkeypatch, **kw):
+    """Patch ``tools._client.build_client`` for the answer-permission /
+    list-permissions CLI tests (same self-contained fake, different seam)."""
+    fake = _PGFakeClient(**kw)
+    monkeypatch.setattr(tools._client, "build_client", lambda **k: fake)
     return fake
 
 
@@ -541,3 +556,282 @@ def test_field_verify_safe_class_observation():
             f"permission id does not match the ^per pattern: {rid!r}"
         print(f"[A1 observe] action={item.get('action')!r} "
               f"resources={item.get('resources')!r}")
+
+
+# --- Task 3 (10-06 / GATE-01): CLI answer/list surfaces + the allocated edges
+# (encoding / ordering / concurrency / adjacency) + AF-7 + the 12-tool gate.
+# The CLI fakes patch ``tools._client.build_client`` and capture get/post.
+
+CONTRACT_KEYS = ["status", "matched", "session_id", "rearm", "fired_event",
+                 "outcome", "form_confirmed", "until", "detail", "next_action"]
+
+
+def _safe_single(request_id="per_1"):
+    return {"id": request_id, "sessionID": "ses_a", "action": "read",
+            "resources": ["/root/project/README.md"]}
+
+
+# --- CLI: answer-permission --------------------------------------------------
+def test_cli_answer_permission_once_posts_decision(monkeypatch, capsys):
+    """answer-permission --decision once: a GET check first, then EXACTLY one POST
+    with {"decision": "once"} and one answered JSON object, exit 0."""
+    fake = _cli_mock(monkeypatch, permission_single=_safe_single(),
+                     permission_single_status=200)
+    code = tools._answer_permission_main(["--session-id", "ses_a",
+                                          "--request-id", "per_1",
+                                          "--decision", "once"])
+    assert code == 0
+    assert fake.get_paths[0] == "/session/ses_a/permission/per_1", "check-before-answer GET first"
+    assert len(fake.permission_posts) == 1
+    assert fake.permission_posts[0]["path"] == "/session/ses_a/permission/per_1/reply"
+    assert fake.permission_posts[0]["json"] == {"decision": "once"}
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "answered"
+    assert out["decision"] == "once"
+    assert out["request_id"] == "per_1"
+
+
+def test_cli_answer_permission_reject_forwards_message(monkeypatch, capsys):
+    """--decision reject --message forwards {"decision","message"} and carries the
+    plugin-authored sibling-rejection note."""
+    fake = _cli_mock(monkeypatch, permission_single=_safe_single(),
+                     permission_single_status=200)
+    code = tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per_1",
+                                          "--decision", "reject", "--message", "not allowed"])
+    assert code == 0
+    assert fake.permission_posts[0]["json"] == {"decision": "reject", "message": "not allowed"}
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "answered"
+    assert "sibling" in out.get("note", "").lower()
+
+
+def test_cli_answer_permission_always_body_and_note(monkeypatch, capsys):
+    """--decision always POSTs {"decision":"always"} (no message) and warns that
+    it persists project allow rules (PO-only)."""
+    fake = _cli_mock(monkeypatch, permission_single=_safe_single(),
+                     permission_single_status=200)
+    code = tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per_1",
+                                          "--decision", "always"])
+    assert code == 0
+    assert fake.permission_posts[0]["json"] == {"decision": "always"}
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "answered"
+    assert "persist" in out.get("note", "").lower()
+
+
+def test_cli_answer_permission_invalid_decision_rejected(monkeypatch, capsys):
+    """--decision maybe is an argparse choices error (exit 2); no client is built,
+    no GET, no POST."""
+    fake = _cli_mock(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per_1",
+                                       "--decision", "maybe"])
+    assert exc.value.code == 2
+    assert fake.get_paths == [] and fake.posts == []
+
+
+def test_cli_answer_permission_rejects_path_steering_ids(monkeypatch, capsys):
+    """A path-steering request_id or session_id is refused with an error naming the
+    field — no GET, no POST (T-10-29)."""
+    fake = _cli_mock(monkeypatch)
+    code = tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per/1",
+                                          "--decision", "once"])
+    assert code == 2
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "error" and "request_id" in out["detail"]
+    assert fake.get_paths == [] and fake.posts == []
+    capsys.readouterr()
+    code = tools._answer_permission_main(["--session-id", "ses/a", "--request-id", "per_1",
+                                          "--decision", "once"])
+    assert code == 2
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "error" and "session_id" in out["detail"]
+    assert fake.get_paths == [] and fake.posts == []
+
+
+def test_cli_answer_permission_check_before_answer_resolved(monkeypatch, capsys):
+    """E-21: a 404 on the check GET means the request is already resolved — the
+    CLI reports resolved, replied False, and NEVER POSTs."""
+    fake = _cli_mock(monkeypatch, permission_single_status=404)
+    code = tools._answer_permission_main(["--session-id", "ses_a", "--request-id", "per_1",
+                                          "--decision", "once"])
+    assert code == 0
+    assert fake.permission_posts == [], "a resolved gate must never POST"
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "resolved"
+    assert out["replied"] is False
+
+
+# --- CLI: list-permissions ---------------------------------------------------
+def test_cli_list_permissions_global_and_session(monkeypatch, capsys):
+    """list-permissions with no --session-id hits the global /permission/request;
+    with --session-id it hits the per-session list. Both print the ok shape."""
+    fake = _cli_mock(
+        monkeypatch,
+        permissions_global=[{"id": "per_g", "sessionID": "ses_g",
+                             "action": "read", "resources": ["/x"]}],
+        permissions_by_session={"ses_a": [{"id": "per_1", "sessionID": "ses_a",
+                                           "action": "read", "resources": ["/y"]}]})
+    code = tools._list_permissions_main([])
+    assert code == 0
+    assert fake.get_paths[-1] == "/permission/request"
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["status"] == "ok" and out["count"] == 1 and out["empty"] is False
+    assert out["permissions"][0]["request_id"] == "per_g"
+    assert out["permissions"][0]["session_id"] == "ses_g"
+    code = tools._list_permissions_main(["--session-id", "ses_a"])
+    assert code == 0
+    assert fake.get_paths[-1] == "/session/ses_a/permission"
+    out = json.loads([ln for ln in capsys.readouterr().out.splitlines() if ln.strip()][0])
+    assert out["count"] == 1 and out["permissions"][0]["request_id"] == "per_1"
+
+
+def test_cli_dispatch_includes_permission_subcommands():
+    """The CLI surfaces exist and the module dispatch names both subcommands — no
+    live process is spawned and nothing is registered as a tool."""
+    assert callable(tools._answer_permission_main)
+    assert callable(tools._list_permissions_main)
+    src = Path(tools.__file__).read_text()
+    assert "answer-permission" in src and "list-permissions" in src
+    assert "_answer_permission_main()" in src and "_list_permissions_main()" in src
+
+
+# --- allocated edges: encoding / ordering / concurrency / adjacency / AF-7 ----
+def test_encoding_reply_body_decision_once_only(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Encoding (T-10-30): the waiter's auto-answer reply body carries EXACTLY one
+    key — decision=once (no message, no extra keys; additionalProperties:false)."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1"),
+                            _pg_done_frame("ses_a")],
+                    permission_single=_safe_single(), permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert len(fake.permission_posts) == 1
+    body = fake.permission_posts[0]["json"]
+    assert body == {"decision": "once"}
+    assert len(body) == 1, f"reply body must have exactly one key, got {body!r}"
+
+
+def test_ordering_multiple_pending_answer_cap_escalates_sixth(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Ordering/cap (T-10-33): five safe permissions are answered `once`, the
+    SIXTH escalates with zero POST for it — an auto-answer storm cannot hot-loop."""
+    frames = [_pg_permission_frame("ses_a", request_id=f"per_{i}",
+                                   created=1796666807000 + i)
+              for i in range(1, 7)]
+    fake = _pg_mock(monkeypatch, frames=frames,
+                    permission_single=_safe_single(), permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert len(fake.permission_posts) == watcher._PERMISSION_MAX_AUTO_ANSWERS
+    posted = {p["path"].split("/permission/")[1].split("/reply")[0]
+              for p in fake.permission_posts}
+    assert "per_6" not in posted, "the sixth must escalate, not be answered"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+
+
+def test_concurrency_resolved_elsewhere_post_404_skipped(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Concurrency (T-10-31): the reply POST 404s because another actor already
+    resolved the request — the waiter records it resolved and SKIPS it (no wake,
+    no retry); the terminal done wake carries auto_answered False."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1"),
+                            _pg_done_frame("ses_a")],
+                    permission_single=_safe_single(), permission_single_status=200,
+                    permission_post_status=404)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert len(fake.permission_posts) == 1, "the POST is attempted once, never retried"
+    payload = _one_line(capsys)
+    assert payload["status"] == "done", "a resolved-elsewhere gate must not wake blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+
+
+def test_adjacency_form_and_permission_same_tick(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Adjacency edge: a member holding a form AND a safe permission at arm time
+    counts BOTH in tree.sweep, the wake names the FORM (AF-7), and the safe
+    permission is never POSTed (the form gate wins the tick)."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[],
+                    sessions=_pg_tree_sessions(),
+                    forms_by_session={"ses_child": [{"id": "frm_1"}]},
+                    permissions_by_session={"ses_child": [_safe_single("per_9")]})
+    code = watcher.main(["--session-id", "ses_root", "--tree",
+                         "--until", "done,blocked", "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.permission_posts == [], "the form gate wins; the permission is never POSTed"
+    assert fake.posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "form"
+    sweep = payload["tree"]["sweep"]
+    assert sweep["forms"] == 1 and sweep["permissions"] == 1, "both gates counted"
+    assert sweep["hit"] == {"session_id": "ses_child", "gate": "form"}
+
+
+def test_forms_never_auto_answered(monkeypatch, capsys, watches_dir):
+    """AF-7: a form.created wake is blocked with gate=form and ZERO POSTs anywhere
+    — forms are never auto-answered; answer_form is the only form surface."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[{"id": "evt_f", "created": 1796666807050,
+                             "type": "form.created",
+                             "data": {"sessionID": "ses_a", "formID": "frm_1"}}])
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert fake.posts == [], "a form gate must never POST (AF-7)"
+    assert fake.permission_posts == []
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "form"
+
+
+def test_gate_payload_permission_escalation_tail(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """The escalation wake's gate tail (gate/auto_answered/permission_id) is
+    additive: it sits AFTER the ten contractual keys, never inside them."""
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_2",
+                                                 action="shell", resources=["rm -rf /"])],
+                    permission_single={"id": "per_2", "sessionID": "ses_a",
+                                       "action": "shell", "resources": ["rm -rf /"]},
+                    permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    payload = _one_line(capsys)
+    keys = list(payload.keys())
+    assert keys[:10] == CONTRACT_KEYS, f"key order drift: {keys[:10]} != {CONTRACT_KEYS}"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_2"
+    assert keys.index("gate") > 9
+
+
+def test_auto_answer_duplicate_frame_posts_once(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """T-10-31: the SAME request id delivered twice in one arc is answered at most
+    once — the second frame is skipped (already in the per-arc answered set)."""
+    frame = _pg_permission_frame("ses_a", request_id="per_1")
+    dup = dict(frame)
+    dup["created"] = frame["created"] + 1  # distinct so the cursor never skips it
+    fake = _pg_mock(monkeypatch,
+                    frames=[frame, dup, _pg_done_frame("ses_a")],
+                    permission_single=_safe_single(), permission_single_status=200)
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "2000"])
+    assert code == 0
+    assert len(fake.permission_posts) == 1, "a duplicate request id must not POST twice"
+    payload = _one_line(capsys)
+    assert payload["status"] == "done"
+    assert payload["auto_answered"] == "once"

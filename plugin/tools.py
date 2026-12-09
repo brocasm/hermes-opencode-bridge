@@ -1,4 +1,5 @@
 """Tool handlers for hermes-opencode-bridge."""
+import argparse
 import json
 import os
 import re
@@ -51,6 +52,20 @@ def _validate_generic_id(value, name: str = "id") -> str | None:
     """Generic safe-segment guard for internal ids (no path steering chars)."""
     if not isinstance(value, str) or not _GENERIC_ID_RE.match(value):
         return f"{name} {value!r} has invalid format"
+    return None
+
+
+# GATE-01 (10-06): a permission request id is interpolated into the reply URL
+# path. Mirror the watcher's ^per pattern, tightened to a path-safe charset (no
+# "/", "..", whitespace, query or fragment) so a bad id can never steer a
+# GET/POST to an unintended endpoint (T-10-29).
+_PERMISSION_ID_RE = re.compile(r"^per[A-Za-z0-9_-]*$")
+
+
+def _validate_request_id(value) -> str | None:
+    """Return an error detail if `value` is not a well-formed permission id."""
+    if not isinstance(value, str) or not _PERMISSION_ID_RE.match(value):
+        return f"request_id {value!r} has invalid format (expected per_<id>)"
     return None
 
 
@@ -1786,5 +1801,156 @@ def _watch_main(argv=None) -> int:
     return _watcher.main(list(argv) if argv is not None else sys.argv[2:])
 
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "watch":
-    sys.exit(_watch_main())
+def _answer_permission_main(argv=None) -> int:
+    """CLI: answer one pending OpenCode permission request (GATE-01 / 10-06).
+
+    ``python <plugin>/tools.py answer-permission --session-id <id> --request-id
+    <id> --decision once|always|reject [--message <text>]``. Checks current state
+    first (a 404 means already resolved — no POST), then replies. ``once`` is the
+    safe per-request decision; ``always`` persists project allow rules and
+    ``reject`` also rejects sibling requests of the same message, so both are
+    PO-only and the reply carries a plugin-authored note. Exit 0 on
+    answered/resolved, 2 on an HTTP rejection or invalid ids, 3 on an unexpected
+    error. Never raises out of the function.
+    """
+    parser = argparse.ArgumentParser(
+        prog="answer-permission",
+        description="Answer a pending OpenCode permission request.")
+    parser.add_argument("--session-id", required=True,
+                        help="OpenCode session id (ses_...) holding the request")
+    parser.add_argument("--request-id", required=True,
+                        help="permission request id (per_...)")
+    parser.add_argument("--decision", required=True,
+                        choices=["once", "always", "reject"],
+                        help="once: this request only; always: persist a project "
+                             "allow rule (PO-only); reject: refuse (PO-only)")
+    parser.add_argument("--message", default=None,
+                        help="rejection message (forwarded ONLY for --decision reject)")
+    args = parser.parse_args(argv)
+    # Validate BOTH ids before any path interpolation (T-10-29).
+    err = (_validate_session_id(args.session_id)
+           or _validate_request_id(args.request_id))
+    if err:
+        print(json.dumps({"status": "error", "detail": err,
+                          "session_id": args.session_id,
+                          "request_id": args.request_id}))
+        return 2
+    try:
+        with _client.build_client() as c:
+            # E-21 check-before-answer: read the request state first.
+            try:
+                check = c.get(f"/session/{args.session_id}/"
+                              f"permission/{args.request_id}")
+                check.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 404:
+                    # Already answered/rejected elsewhere — nothing to do.
+                    print(json.dumps({"status": "resolved", "replied": False,
+                                      "session_id": args.session_id,
+                                      "request_id": args.request_id,
+                                      "decision": args.decision}))
+                    return 0
+                raise
+            body = {"decision": args.decision}
+            if args.decision == "reject" and args.message is not None:
+                body["message"] = args.message
+            resp = c.post(f"/session/{args.session_id}/permission/"
+                          f"{args.request_id}/reply", json=body)
+            resp.raise_for_status()
+            out = {"status": "answered", "decision": args.decision,
+                   "session_id": args.session_id, "request_id": args.request_id,
+                   "replied": True}
+            if args.decision == "always":
+                out["note"] = ("'always' persists a project allow rule — PO-only; "
+                               "it widens future automatic answers for this action.")
+            elif args.decision == "reject":
+                out["note"] = ("'reject' also rejects sibling pending requests "
+                               "carrying the same message — PO-only.")
+            print(json.dumps(out))
+            return 0
+    except httpx.HTTPStatusError as e:
+        detail = ""
+        try:
+            detail = e.response.text[:200]
+        except Exception:
+            detail = str(e)
+        print(json.dumps({"status": "error", "detail": f"rejected: {detail}",
+                          "http_status": e.response.status_code,
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 2
+    except httpx.HTTPError as e:
+        print(json.dumps({"status": "error", "detail": str(e),
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 3
+    except Exception as e:
+        print(json.dumps({"status": "error", "detail": f"unexpected: {e}",
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 3
+
+
+def _list_permissions_main(argv=None) -> int:
+    """CLI: list pending OpenCode permission requests (GATE-01 / 10-06).
+
+    ``python <plugin>/tools.py list-permissions [--session-id <id>]`` — with a
+    session id, GET /session/<id>/permission; otherwise the global
+    GET /permission/request. Prints one JSON object {status, count, permissions
+    [{session_id, request_id, action, resources}], empty}. Exit 0 on success, 3
+    on an error. Never raises out of the function.
+    """
+    parser = argparse.ArgumentParser(
+        prog="list-permissions",
+        description="List pending OpenCode permission requests.")
+    parser.add_argument("--session-id", default=None,
+                        help="list only this session's pending permissions")
+    args = parser.parse_args(argv)
+    session_id = args.session_id
+    if session_id is not None:
+        err = _validate_session_id(session_id)
+        if err:
+            print(json.dumps({"status": "error", "detail": err}))
+            return 3
+        path = f"/session/{session_id}/permission"
+    else:
+        path = "/permission/request"
+    try:
+        with _client.build_client() as c:
+            resp = c.get(path)
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            if not isinstance(items, list):
+                items = []
+            perms = []
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                perms.append({
+                    "session_id": raw.get("sessionID") or session_id,
+                    "request_id": raw.get("id"),
+                    "action": raw.get("action"),
+                    "resources": raw.get("resources"),
+                })
+            print(json.dumps({"status": "ok", "count": len(perms),
+                              "permissions": perms, "empty": len(perms) == 0}))
+            return 0
+    except httpx.HTTPError as e:
+        print(json.dumps({"status": "error", "detail": str(e)}))
+        return 3
+    except Exception as e:
+        print(json.dumps({"status": "error", "detail": f"unexpected: {e}"}))
+        return 3
+
+
+if __name__ == "__main__" and len(sys.argv) > 1:
+    if sys.argv[1] == "watch":
+        sys.exit(_watch_main())
+    elif sys.argv[1] == "answer-permission":
+        sys.exit(_answer_permission_main())
+    elif sys.argv[1] == "list-permissions":
+        sys.exit(_list_permissions_main())
