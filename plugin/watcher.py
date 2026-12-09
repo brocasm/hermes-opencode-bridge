@@ -1964,9 +1964,13 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 # (the frame cannot re-fire) and keeps the watcher listening.
                 # Present or unreadable falls through to the escalation below.
                 # A malformed frame (no request) and an invalid id skip it.
-                _cid = perm_state.get("permission_id")
-                if _cid is None and isinstance(request, dict):
-                    _cid = request.get("id")
+                # CR-01 (phase-10 review): corroborate ONLY the current
+                # frame's own id — never the sticky perm_state id of an
+                # earlier gate. A malformed frame (no id of its own) has
+                # nothing to corroborate and escalates fail-closed below;
+                # falling back to a stale rid could corroborate it against
+                # the ANSWERED gate's confirmed-empty lists and suppress it.
+                _cid = request.get("id") if isinstance(request, dict) else None
                 if _cid is not None and _validate_permission_id(_cid) is None:
                     if _corroborate_permission_pending(client, ev_sid, _cid) == "empty":
                         # Confirmed gone: no wake, no gate tail, keep listening.
@@ -2090,10 +2094,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     # ONCE, and falls through to the root check when nothing
                     # remains. "present"/"unconfirmed" keep the wake (T-10-48/49).
                     # The helper validates ids and never POSTs; a malformed
-                    # handoff (no request) escalates fail-closed.
-                    _cid = perm_state.get("permission_id")
-                    if _cid is None and isinstance(request, dict):
-                        _cid = request.get("id")
+                    # handoff (no request) escalates fail-closed. CR-01:
+                    # corroborate ONLY the member's own handoff request id —
+                    # never a stale sticky id from an earlier gate.
+                    _cid = request.get("id") if isinstance(request, dict) else None
                     if (_cid is not None
                             and _validate_permission_id(_cid) is None
                             and _corroborate_permission_pending(
