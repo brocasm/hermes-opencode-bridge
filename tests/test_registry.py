@@ -7,6 +7,7 @@ fixture (tests/conftest.py) — tests never touch the real
 ~/.local/state/hermes-opencode-bridge/watches/.
 """
 import json
+import signal
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ INSTALLED_PLUGIN_DIR = Path.home() / ".hermes" / "plugins" / "hermes-opencode-br
 PLUGIN_DIR = REPO_PLUGIN_DIR if REPO_PLUGIN_DIR.is_dir() else INSTALLED_PLUGIN_DIR
 sys.path.insert(0, str(PLUGIN_DIR))
 
+import tools  # noqa: E402
 import watcher  # noqa: E402
 
 
@@ -106,3 +108,154 @@ def test_takeover_second_arm_displaces_first(watches_dir):
     assert reg["watch-a"]["generation"] == 2
     assert reg["watch-a"]["pid"] == 999999
     assert reg["watch-a"]["session_id"] == "ses_a"
+
+
+def test_cancel_watch_marks_and_signals(watches_dir, monkeypatch):
+    """10-02 (WAKE-07/08, D-08): cancel_watch marks the registry entry
+    `cancelled` FIRST, then probes liveness and sends SIGTERM only to a live
+    pid. The fake os.kill inspects the registry AT SIGNAL TIME, proving the
+    mark landed before any signal — a live waiter observes `cancelled` at its
+    next displacement check and exits as a labeled non-event, never as a
+    misleading done/blocked wake."""
+    watcher.write_registry_entry(
+        "watch-a", {"pid": 4242, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done", "blocked"]})
+
+    calls = []
+    seen_at_signal = {}
+
+    def fake_kill(pid, sig):
+        calls.append((pid, sig))
+        if sig == 0:
+            return  # liveness probe succeeds -> pid_alive True
+        # SIGTERM: read the registry at call time — the cancelled mark must
+        # already be on disk (mark-before-signal, WAKE-07/08).
+        reg = json.loads((watches_dir / "registry.json").read_text())
+        seen_at_signal["status"] = reg["watch-a"]["status"]
+
+    monkeypatch.setattr(watcher.os, "kill", fake_kill)
+
+    result = json.loads(tools.cancel_watch({"watch_id": "watch-a"}))
+
+    assert result["status"] == "cancelled"
+    assert result["watch_id"] == "watch-a"
+    assert result["pid"] == 4242
+    assert result["alive"] is True
+    assert result["signalled"] is True
+    assert result["already_cancelled"] is False
+    # probe first, then exactly one SIGTERM — never a blind signal
+    assert calls == [(4242, 0), (4242, signal.SIGTERM)]
+    # the mark was already on disk when SIGTERM was sent
+    assert seen_at_signal.get("status") == "cancelled"
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["status"] == "cancelled"
+    assert entry["cancelled_by"] == "cancel_watch"
+    assert isinstance(entry["cancelled_at"], int)
+    assert entry["generation"] == 1  # the mark never touches generation (D-01)
+
+
+def test_cancel_watch_dead_pid_no_signal(watches_dir, monkeypatch):
+    """10-02 (WAKE-07/08, RESEARCH Pitfall 8): a dead pid is still marked
+    `cancelled`, but NEVER signalled — the os.kill(pid, 0) probe raises
+    ProcessLookupError, so cancel_watch reports alive false / signalled
+    false and no signal leaves the process (a recycled pid must not be
+    signalled)."""
+    watcher.write_registry_entry(
+        "watch-a", {"pid": 999999, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done", "blocked"]})
+
+    calls = []
+
+    def fake_kill(pid, sig):
+        calls.append((pid, sig))
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(watcher.os, "kill", fake_kill)
+
+    result = json.loads(tools.cancel_watch({"watch_id": "watch-a"}))
+
+    assert result["status"] == "cancelled"
+    assert result["alive"] is False
+    assert result["signalled"] is False
+    # only the probe was attempted; no SIGTERM ever left the process
+    assert calls == [(999999, 0)]
+    entry = watcher.read_registry()["watch-a"]
+    assert entry["status"] == "cancelled"
+
+
+def test_cancel_watch_unknown_id_not_found(watches_dir, monkeypatch):
+    """10-02: cancelling an unknown watch_id is not_found — no registry
+    write, no signal, no raise."""
+    calls = []
+    monkeypatch.setattr(watcher.os, "kill",
+                        lambda pid, sig: calls.append((pid, sig)))
+
+    result = json.loads(tools.cancel_watch({"watch_id": "unknown"}))
+
+    assert result["status"] == "not_found"
+    assert result["watch_id"] == "unknown"
+    assert result["cancelled"] is False
+    assert calls == []
+    assert not (watches_dir / "registry.json").exists()
+
+
+def test_cancel_watch_rejects_path_steering(watches_dir, monkeypatch):
+    """10-02 (WR-01/WAKE-07): watch_id is caller-supplied text used as a
+    registry key and a pid source — `../escape` fails the generic charset
+    guard with an error naming watch_id; no registry read/write, no signal."""
+    calls = []
+    monkeypatch.setattr(watcher.os, "kill",
+                        lambda pid, sig: calls.append((pid, sig)))
+
+    result = json.loads(tools.cancel_watch({"watch_id": "../escape"}))
+
+    assert result["status"] == "error"
+    assert "watch_id" in result["detail"]
+    assert calls == []
+    assert not (watches_dir / "registry.json").exists()
+
+
+def test_list_watches_reports_alive(watches_dir, monkeypatch):
+    """10-02 (WAKE-08): list_watches reports every registry entry with an
+    `alive` flag from the pid probe — true for a live pid, false for a dead
+    one (probe monkeypatched; dead pids are reported, never hidden)."""
+    watcher.write_registry_entry(
+        "watch-a", {"pid": 4242, "session_id": "ses_a", "tree_root": "ses_a",
+                    "tree": False, "until": ["done"]})
+    watcher.write_registry_entry(
+        "watch-b", {"pid": 999999, "session_id": "ses_b", "tree_root": "ses_b",
+                    "tree": False, "until": ["done"]})
+
+    def fake_kill(pid, sig):
+        if pid == 4242:
+            return  # probe succeeds -> alive
+        raise ProcessLookupError(pid)
+
+    monkeypatch.setattr(watcher.os, "kill", fake_kill)
+
+    result = json.loads(tools.list_watches({}))
+
+    assert result["status"] == "ok"
+    assert result["count"] == 2
+    assert result["empty"] is False
+    by_id = {w["watch_id"]: w for w in result["watches"]}
+    assert by_id["watch-a"]["alive"] is True
+    assert by_id["watch-b"]["alive"] is False
+    assert by_id["watch-a"]["session_id"] == "ses_a"
+    assert by_id["watch-b"]["generation"] == 1
+
+
+def test_list_watches_empty(watches_dir, monkeypatch):
+    """10-02 (WAKE-08): an empty (or missing) registry lists zero watches
+    without raising — count 0, empty true, and no pid is probed."""
+    calls = []
+    monkeypatch.setattr(watcher.os, "kill",
+                        lambda pid, sig: calls.append((pid, sig)))
+
+    result = json.loads(tools.list_watches({}))
+
+    assert result["status"] == "ok"
+    assert result["count"] == 0
+    assert result["watches"] == []
+    assert result["empty"] is True
+    assert calls == []
