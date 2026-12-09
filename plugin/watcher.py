@@ -979,36 +979,19 @@ def _permission_request_state(client, session_id, request_id):
     return ("unknown", None)
 
 
-def _corroborate_permission_pending(client, session_id, request_id):
-    """Wake-time corroboration: is ``request_id`` STILL pending? (WAKE-07 /
-    CR-02 / E-29 gap closure, 10-09.)
+def _pending_list_carries_request(client, path, request_id):
+    """Read ONE pending-list route: ``"present" | "empty" | "unconfirmed"``.
 
-    A stale or replayed ``permission.asked`` frame can arrive after the server
-    already cleared the request; waking on it is the E-29 escalation storm.
-    Before an escalation wake fires, re-read the pending list so the caller can
-    suppress a wake for a gate that no longer exists. Returns exactly one of
-    ``"empty"`` | ``"present"`` | ``"unconfirmed"``:
-
-    - ``"present"``: a CONFIRMED-readable list carries a dict item whose ``id``
-      equals ``request_id`` — the gate is still pending; escalate.
-    - ``"empty"``: the route is CONFIRMED readable (a list under ``data``, a bare
-      list tolerated) and carries no matching id — the gate is gone; the caller
-      may suppress the wake and advance the cursor.
-    - ``"unconfirmed"``: the route is unreadable (exception / non-2xx / a
-      non-list body after ``_FORM_CHECK_ATTEMPTS`` attempts) or an id fails
-      validation — fail CLOSED and escalate; a read we cannot trust is NEVER
-      read as empty (T-10-48 / T-10-49).
-
-    Task 1 reads ONLY the per-session route (``GET /session/<sid>/permission``);
-    Task 2 extends it to BOTH pending-list routes. READ-ONLY: never POSTs (the
-    E-21 check-before-answer discipline stays in force), never raises, and
-    retries no more than ``_FORM_CHECK_ATTEMPTS``.
+    Up to ``_FORM_CHECK_ATTEMPTS`` GETs on ``path``. A 2xx whose body yields a
+    list under ``data`` (a bare list tolerated) returns ``"present"`` when any
+    dict item's ``id`` equals ``request_id``, else ``"empty"``; any exception or
+    a non-list body falls through the attempts to ``"unconfirmed"`` (T-10-49: a
+    malformed/non-list body is unreadable, NEVER an empty list). Never raises,
+    never POSTs.
     """
-    if _validate_session_id_generic(session_id) or _validate_permission_id(request_id):
-        return "unconfirmed"
     for _ in range(_FORM_CHECK_ATTEMPTS):
         try:
-            resp = client.get(f"/session/{session_id}/permission")
+            resp = client.get(path)
             resp.raise_for_status()
             payload = resp.json()
         except Exception:
@@ -1021,6 +1004,44 @@ def _corroborate_permission_pending(client, session_id, request_id):
                 return "present"
         return "empty"
     return "unconfirmed"
+
+
+def _corroborate_permission_pending(client, session_id, request_id):
+    """Wake-time corroboration: is ``request_id`` STILL pending? (WAKE-07 /
+    CR-02 / E-29 gap closure, 10-09.)
+
+    A stale or replayed ``permission.asked`` frame can arrive after the server
+    already cleared the request; waking on it is the E-29 escalation storm.
+    Before an escalation wake fires, re-read BOTH pending-list routes so the
+    caller can suppress a wake for a gate that no longer exists. Returns exactly
+    one of ``"empty"`` | ``"present"`` | ``"unconfirmed"``:
+
+    - ``"present"``: EITHER route is CONFIRMED-readable and carries a dict item
+      whose ``id`` equals ``request_id`` — the gate is still pending; escalate.
+    - ``"empty"``: BOTH routes are CONFIRMED-readable (a list under ``data``, a
+      bare list tolerated) and NEITHER carries the id — the gate is gone; the
+      caller may suppress the wake and advance the cursor.
+    - ``"unconfirmed"``: ANY route is unreadable (exception / non-2xx / a
+      non-list body after ``_FORM_CHECK_ATTEMPTS`` attempts) or an id fails
+      validation — fail CLOSED and escalate; a single unreadable route NEVER
+      reads as empty and never suppresses on its own (T-10-48 / T-10-49).
+
+    READ-ONLY: never POSTs (the E-21 check-before-answer discipline stays in
+    force), never raises, and retries no more than ``_FORM_CHECK_ATTEMPTS`` per
+    route. Routes read: ``GET /session/<sid>/permission`` and
+    ``GET /permission/request`` (both live-verified INTEGRATE rows).
+    """
+    if _validate_session_id_generic(session_id) or _validate_permission_id(request_id):
+        return "unconfirmed"
+    per_session = _pending_list_carries_request(
+        client, f"/session/{session_id}/permission", request_id)
+    global_list = _pending_list_carries_request(
+        client, "/permission/request", request_id)
+    if per_session == "present" or global_list == "present":
+        return "present"
+    if per_session == "unconfirmed" or global_list == "unconfirmed":
+        return "unconfirmed"
+    return "empty"
 
 
 def _answer_permission_once(client, session_id, request_id):
@@ -1072,11 +1093,13 @@ def _handle_permission_gate(client, session_id, request, answered, arc):
 
     ``answered`` is the per-arc set of request ids already handled, so a request
     id is answered at most once per arc (T-10-31 concurrency); ``arc`` is mutated
-    for the audit (``arc["permission_id"]``, ``arc["auto_answered"]``). Order:
-    validate the id; skip if already answered or past the cap; check current state
-    (E-21) — resolved -> skip, unknown -> escalate (fail-closed), pending -> safe
-    class ? answer `once` : escalate. NEVER posts always/reject and never retries a
-    failed answer in a loop (T-10-30/T-10-33).
+    for the audit (``arc["permission_id"]``, ``arc["auto_answered"]``) and for the
+    WR-04 cap (``arc["answer_count"]``, incremented ONLY on an actual "answered"
+    outcome). Order: validate the id; skip if already answered or past the
+    answer-count cap; check current state (E-21) — resolved -> skip, unknown ->
+    escalate (fail-closed), pending -> safe class ? answer `once` : escalate.
+    NEVER posts always/reject and never retries a failed answer in a loop
+    (T-10-30/T-10-33).
     """
     rid = request.get("id") if isinstance(request, dict) else None
     if _validate_permission_id(rid) is not None:
@@ -1084,8 +1107,10 @@ def _handle_permission_gate(client, session_id, request, answered, arc):
         return "escalate"
     if rid in answered:
         return "skip"
-    if len(answered) >= _PERMISSION_MAX_AUTO_ANSWERS:
-        # cap breach -> escalate (one wake naming this gate), never a hot loop
+    if arc.get("answer_count", 0) >= _PERMISSION_MAX_AUTO_ANSWERS:
+        # cap breach -> escalate (one wake naming this gate), never a hot loop.
+        # WR-04 (10-09): the cap counts ACTUAL "once" answers (answer_count), not
+        # len(answered) — resolved/skipped gates no longer consume the budget.
         arc["permission_id"] = rid
         return "escalate"
     state, body = _permission_request_state(client, session_id, rid)
@@ -1105,6 +1130,9 @@ def _handle_permission_gate(client, session_id, request, answered, arc):
     arc["permission_id"] = rid
     if outcome == "answered":
         arc["auto_answered"] = "once"
+        # WR-04 (10-09): count this ACTUAL answer toward the per-arc cap — the
+        # only outcome that increments (resolved/failed never consume it).
+        arc["answer_count"] = arc.get("answer_count", 0) + 1
         return "auto_answered"
     if outcome == "resolved":
         return "skip"
@@ -1685,7 +1713,11 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
     # the terminal wake via _attach_perm_gate. Initialized unconditionally — it is
     # only read/written when a permission.asked frame or an arm-time sweep hit
     # arrives, so a wake with no gate involvement carries none of the gate keys.
-    perm_state = {"auto_answered": False, "permission_id": None, "answered": set()}
+    # WR-04 (10-09): ``answer_count`` counts ACTUAL "once" answers only — the
+    # per-arc cap reads it, so resolved/skipped gates no longer consume it
+    # (``answered`` stays the pure per-id dedupe set).
+    perm_state = {"auto_answered": False, "permission_id": None, "answered": set(),
+                  "answer_count": 0}
     deadline = time.monotonic() + max(timeout_ms, 1) / 1000.0
     types = _subscription_types(loop_through_blocked, tree=tree)
     errors = 0
@@ -1913,7 +1945,26 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                            _handle_permission_gate(client, member, request,
                                                    perm_state["answered"],
                                                    perm_state))
+                _suppress = False
                 if outcome == "escalate":
+                    # WAKE-07 gap closure (10-09 Task 2): corroborate BOTH
+                    # pending-list routes before the arm-time escalation wake.
+                    # A gate resolved between the sweep and the wake must not
+                    # wake (E-29): "empty" suppresses the wake, re-sweeps
+                    # ONCE, and falls through to the root check when nothing
+                    # remains. "present"/"unconfirmed" keep the wake (T-10-48/49).
+                    # The helper validates ids and never POSTs; a malformed
+                    # handoff (no request) escalates fail-closed.
+                    _cid = perm_state.get("permission_id")
+                    if _cid is None and isinstance(request, dict):
+                        _cid = request.get("id")
+                    if (_cid is not None
+                            and _validate_permission_id(_cid) is None
+                            and _corroborate_permission_pending(
+                                    client, member, _cid) == "empty"):
+                        perm_state["permission_id"] = None
+                        _suppress = True
+                if outcome == "escalate" and not _suppress:
                     _res = _mk_result("blocked", "blocked",
                                       "arm-time tree sweep: permission gate "
                                       "pending and not auto-answered",
@@ -1924,9 +1975,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     if _pid is not None:
                         _res["permission_id"] = _pid
                     return 0, _arc_result(_res, arc)
-                # auto_answered or skip: audit the auto-answer, then re-sweep
-                # exactly ONCE. A remaining gate wakes; none falls through to the
-                # root _check_api with no wake (the answered member is gone).
+                # auto_answered, skip, or corroborated-empty suppression:
+                # audit the auto-answer (if any), then re-sweep exactly ONCE.
+                # A remaining gate wakes; none falls through to the root
+                # _check_api with no wake (the resolved gate is gone).
                 if outcome == "auto_answered":
                     _record_auto_answer(watch_id, perm_state.get("permission_id"))
                 tree_state["sweep"] = _sweep_tree_gates(client, session_id, watched)
