@@ -14,7 +14,7 @@
 - [x] 10-03 (wave 3) — tree watch coverage (`tree: true`, closure from one session scan, full/degraded coverage, 12 levels) (WAKE-10) ; `26abebd` + `10-03-SUMMARY.md`, suite 170/14
 
 ## In progress
-- [ ] 10-04 (wave 4, dep 10-03) — next dispatch
+- [ ] 10-04 (wave 4, dep 10-03) — executor `ses_da588c249ffe6bM5tf5kVRw4Vx`, busy 12:01
 - [ ] 10-05 (wave 5, dep 10-02)
 - [ ] 10-06 (wave 6, dep 10-04 + 10-05)
 - [ ] 10-07 (wave 7, dep 10-01)
