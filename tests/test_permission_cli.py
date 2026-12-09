@@ -10,8 +10,10 @@ read, contacted or written; no fixed port (bind 127.0.0.1:0); the stub password
 never appears in captured stdout/stderr.
 """
 import http.server
+import itertools
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -23,6 +25,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The repo plugin/tools.py — never the installed mirror under ~/.hermes.
 TOOLS_PY = REPO_ROOT / "plugin" / "tools.py"
 STUB_PASSWORD = "stub-pw"
+
+# Task 3 reads the plugin-authored escalation guidance constant in-process —
+# the same repo-first sys.path pattern as tests/test_permission_gate.py. The
+# CLI itself is ALWAYS exercised as a subprocess against the stub, never
+# imported into this process; importing watcher only binds module paths
+# (no service contact — proven by the gate file running under the real HOME).
+if str(REPO_ROOT / "plugin") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "plugin"))
+
+import watcher  # noqa: E402
 
 # One pending request, the shape list-permissions reports.
 _PERM_REQUEST = {"id": "per_1", "sessionID": "ses_stub1",
@@ -355,3 +367,157 @@ def test_permission_cli_help_exits_0(stub_service, tmp_home):
             f"{sub} --help: expected exit 0, got {proc.returncode}: {proc.stderr!r}"
         assert "usage:" in proc.stdout, f"{sub} --help printed no usage"
     assert stub_service.state["calls"] == []
+
+
+# --- Task 3: the documented commands, executed verbatim ----------------------
+
+# Placeholder tokens the README block may use, with their concrete
+# substitutions. Adding a token to the README without adding it here fails the
+# verbatim test loudly (unknown-token guard) — documentation drift cannot pass
+# silently.
+_README_BLOCK_TOKEN_MAP = {
+    "<session-id>": "ses_stub1",
+    "<request-id>": "per_10",
+    "<text>": "hello",
+    "once|always|reject": "once",
+}
+
+# The flags the escalation guidance documents for the answer CLI, with the
+# concrete values substituted when the guidance is executed verbatim.
+_GUIDANCE_DOC_FLAGS = ("--session-id", "--request-id", "--decision", "--message")
+_GUIDANCE_FLAG_VALUES = {
+    "--session-id": "ses_stub1",
+    "--request-id": "per_10",
+    "--decision": "once",
+    "--message": "hello",
+}
+
+
+def _readme_cli_lines():
+    """Every line of plugin/README.md whose stripped form starts with
+    `python plugin/tools.py ` — the documented CLI invocations."""
+    text = (REPO_ROOT / "plugin" / "README.md").read_text(encoding="utf-8")
+    return [ln.strip() for ln in text.splitlines()
+            if ln.strip().startswith("python plugin/tools.py ")]
+
+
+def _substitute_readme_tokens(line):
+    """Replace every known placeholder token. A leftover `<…>` placeholder or
+    a `a|b|c` union with no map entry fails loudly (unknown-token guard)."""
+    for token, value in _README_BLOCK_TOKEN_MAP.items():
+        line = line.replace(token, value)
+    leftovers = re.findall(r"<[^>]+>", line)
+    leftovers += re.findall(r"\b\w+(?:\|\w+)+\b", line)
+    if leftovers:
+        raise AssertionError(
+            f"unknown placeholder token(s) in the documented CLI line "
+            f"{line!r}: {leftovers} — add them to _README_BLOCK_TOKEN_MAP")
+    return line
+
+
+def _expand_readme_line(line):
+    """Yield every argv combination one documented line produces: required
+    tokens plus each optional `[--flag …]` segment dropped or unwrapped.
+    Fails loudly if a line yields more than four combinations."""
+    tokens = _substitute_readme_tokens(line).split()
+    assert tokens[:2] == ["python", "plugin/tools.py"], \
+        f"documented line does not start with the invocation prefix: {line!r}"
+    tokens = tokens[2:]
+    required, optional_groups = [], []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith("["):
+            if tok.endswith("]") and len(tok) > 2:
+                optional_groups.append([tok[1:-1]])
+                i += 1
+                continue
+            group = [tok[1:]]
+            i += 1
+            closed = False
+            while i < len(tokens):
+                if tokens[i].endswith("]"):
+                    group.append(tokens[i][:-1])
+                    i += 1
+                    closed = True
+                    break
+                group.append(tokens[i])
+                i += 1
+            if not closed:
+                raise AssertionError(f"unterminated optional segment in {line!r}")
+            optional_groups.append(group)
+        else:
+            required.append(tok)
+            i += 1
+    if len(optional_groups) > 2:
+        raise AssertionError(
+            f"documented line yields {2 ** len(optional_groups)} combinations "
+            f"(more than four): {line!r}")
+    for choice in itertools.product((False, True), repeat=len(optional_groups)):
+        argv = list(required)
+        for group, take in zip(optional_groups, choice):
+            if take:
+                argv.extend(group)
+        yield argv
+
+
+def test_documented_readme_commands_execute_verbatim(stub_service, tmp_home):
+    """Every `python plugin/tools.py …` line documented in plugin/README.md
+    executes verbatim against the stub — placeholders substituted, optional
+    segments exercised in both the dropped and the unwrapped form — exit 0
+    with exactly one JSON line each. An unknown placeholder token fails the
+    test loudly."""
+    stub_service.configure(
+        permissions_by_session={"ses_stub1": [_pending()]},
+        permissions_global=[_pending()],
+        single_body=_pending(), single_status=200, reply_status=200)
+    lines = _readme_cli_lines()
+    assert lines, ("no `python plugin/tools.py …` line documented in "
+                   "plugin/README.md")
+    ran = 0
+    for line in lines:
+        for argv in _expand_readme_line(line):
+            proc = run_cli(argv, tmp_home, stub_service.port)
+            assert proc.returncode == 0, \
+                f"{argv}: expected exit 0, got {proc.returncode}: {proc.stderr!r}"
+            parsed(proc)  # exactly one JSON line + password-leak guard
+            ran += 1
+    assert ran >= 2, f"expected both subcommands documented, ran {ran} invocations"
+
+
+def _guidance_argv(text, subcommand):
+    """The argv the escalation guidance documents for `subcommand`: every flag
+    following it (in order of appearance, restricted to the documented set),
+    each substituted with a concrete value. The scan stops at the next
+    subcommand name so the list half never inherits the answer half's flags."""
+    start = text.index(subcommand) + len(subcommand)
+    ends = [text.find(other, start)
+            for other in ("list-permissions", "answer-permission")
+            if other != subcommand]
+    ends = [e for e in ends if e != -1]
+    end = min(ends) if ends else len(text)
+    flags = [f for f in re.findall(r"--[a-z]+(?:-[a-z]+)*", text[start:end])
+             if f in _GUIDANCE_DOC_FLAGS]
+    argv = [subcommand]
+    for flag in flags:
+        argv.extend([flag, _GUIDANCE_FLAG_VALUES[flag]])
+    return argv
+
+
+def test_next_action_commands_execute_verbatim(stub_service, tmp_home):
+    """The permission-escalation guidance (watcher._NEXT_ACTION_PERMISSION_ESCALATION)
+    names the CLI answer path; both halves execute verbatim against the stub —
+    the list half (bare `list-permissions`, no flags documented for it) and the
+    answer half (--session-id --request-id --decision --message, values
+    substituted): exit 0 with exactly one JSON line each."""
+    stub_service.configure(
+        permissions_by_session={"ses_stub1": [_pending()]},
+        permissions_global=[_pending()],
+        single_body=_pending(), single_status=200, reply_status=200)
+    text = watcher._NEXT_ACTION_PERMISSION_ESCALATION
+    for subcommand in ("list-permissions", "answer-permission"):
+        argv = _guidance_argv(text, subcommand)
+        proc = run_cli(argv, tmp_home, stub_service.port)
+        assert proc.returncode == 0, \
+            f"{argv}: expected exit 0, got {proc.returncode}: {proc.stderr!r}"
+        parsed(proc)  # exactly one JSON line + password-leak guard
