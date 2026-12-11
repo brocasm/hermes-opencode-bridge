@@ -109,6 +109,13 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **AC falsifiables** : 0 `workspace close` dans `test_smoke_e2e.py` ; cleanup par tab-scoped close uniquement ; assertion no-leftover sur le tab ; test offline RED→GREEN avec preuves ; suite ≥324/16 ; pas de re-smoke live. Fermeture de l'issue conditionnée à la vérification disque/Git de ces AC.
 
 
+### Clôture correction smoke tab-close — issue #11 (2026-12-11)
+
+- **Fix livré et vérifié** : `b690640` (RED test) · `648291a` (fix tab-scoped) · `4fa460f` (SUMMARY + state). `test_smoke_e2e.py` n'appelle plus `herdr workspace close` (grep : 0 appel, seulement 2 commentaires documentant le bug) ; cleanup via `tools.close_session` → `herdr tab close`, assertion no-leftover sur le tab, docstring corrigée. `tests/test_smoke_cleanup.py` (7819 o) + preuves `.gsd/tdd-evidence/smoke-tab-close/t1-RED.txt` et `t1-GREEN.txt`. Suite offline **327 passed / 16 skipped** (plancher 324/16 préservé), 3 tests focalisés verts. Aucun re-smoke live, aucun merge/push.
+- **Gitea** : issue **#11** créée (`22:46:11Z`), commentaire de liaison `4539`, commentaire de clôture `4541`, state `closed` (`23:07:06Z`). Cause racine de la fermeture erronée de `w18` corrigée à la source.
+- **Onglet** : `close_agent.py gsd-orch-bridge13-fix` → `closed: true`, `w19:t2` ; `herdr agent get` → `agent_not_found`. Workspace `w19` conservé avec le seul tab PM `hermes-bridge` (`done`) — volontairement non fermé (le bug était justement de fermer un workspace partagé).
+- **Statut des 5 issues initiales** : `#6` fermée (dès le triage) ; `#5` + `#9` couvertes par les vagues 13-01/13-02/13-03 livrées ; `#7` preuve smoke AC1 produite (`1 passed 75.59s`) + cleanup corrigé via `#11` ; `#8` reste PO-owned (sync arbre installé + restart gateway avant re-test E-27/E-29). Aucune clôture unilatérale de `#5/#7/#9/#8` : décision PO.
+
 ### Décision PO — checkpoint 13-02 (budget payload) — 2026-12-11
 
 - **Conflit mesuré** : plan 13-02 verrouille à la fois le wake `parent_supervising` ≤1000 car. avec 12 descendants actifs (VALIDATION/DoS) ET une liste `{id, agent}` plate sans cap (OQ3). Mesure réelle via `_build_payload` : **1444 car.** avec ids 24 car./agents 12 car. ; trim des constantes insuffisant (~264 économisés < 444 nécessaires). RESEARCH A2 : ne pas inventer de cap sans le signaler.
