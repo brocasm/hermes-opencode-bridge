@@ -103,6 +103,12 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Veille** : watcher natif `watch-ses_d99cc0228ffevjjvJnKXTmCbZP` (`until: done,blocked`), lancé avec le **python système** `python3` (le python bundlé Hermes `python-3.14.9` n'a pas `httpx` → premier process `proc_124415c6f2a1` mort `ModuleNotFoundError`, relance `proc_66c80d2c6dd0` pid **`193921`**). `list_watches` confirme `alive: true`, une seule entrée live pour cette session. Règle à retenir : toujours lancer la commande watcher avec le python système, pas l'interpréteur Hermes.
 - **Propriétaire suivant** : au wake, lire payload + premier message assistant avant toute conclusion (faux-`done` / post-délégation déjà rencontrés 9 fois en planification) ; recouper avec disque/Git (SUMMARY.md, commits, suites de tests) ; sur `blocked`, distinguer gate form (réponse autonome si pas de checkpoint humain) vs checkpoint `autonomous: false` (→ PO) ; ne jamais ré-armer à l'aveugle sur une session terminale.
 
+### Issue Gitea #11 — smoke cleanup workspace close (traçabilité)
+
+- **Créée après demande PO** (2026-12-11) car le fix tab-close avait été routé en GSD sans ticket : **https://gitea.grevire.dev/Grevire/hermes-opencode-bridge/issues/11** — `Smoke test cleanup closes the whole shared herdr workspace instead of only the agent tab`. Aucun doublon ouvert (`#5/#7/#8/#9/#10` = autres sujets). Commentaire de liaison `4539` : artefact `.planning/quick/261211-wtn-.../261211-wtn-PLAN.md`, orchestrateur `ses_d98bee673ffedZaLKJz3v3s41V`, executor `ses_d98bac054ffenQywjTjWGPIKsJ`, distinct de `#7`.
+- **AC falsifiables** : 0 `workspace close` dans `test_smoke_e2e.py` ; cleanup par tab-scoped close uniquement ; assertion no-leftover sur le tab ; test offline RED→GREEN avec preuves ; suite ≥324/16 ; pas de re-smoke live. Fermeture de l'issue conditionnée à la vérification disque/Git de ces AC.
+
+
 ### Décision PO — checkpoint 13-02 (budget payload) — 2026-12-11
 
 - **Conflit mesuré** : plan 13-02 verrouille à la fois le wake `parent_supervising` ≤1000 car. avec 12 descendants actifs (VALIDATION/DoS) ET une liste `{id, agent}` plate sans cap (OQ3). Mesure réelle via `_build_payload` : **1444 car.** avec ids 24 car./agents 12 car. ; trim des constantes insuffisant (~264 économisés < 444 nécessaires). RESEARCH A2 : ne pas inventer de cap sans le signaler.
