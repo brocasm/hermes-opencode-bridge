@@ -50,6 +50,8 @@
 
 ### Session resume
 
+- [ ] **WAKE-12** (new, 2026-12-11, Gitea issue #9, PO decision under carte blanche): A parent session that goes idle while descendants are still active is classified as **parent-supervising**, not `done` — the wake carries an additive signal with the active child ids/agents and a `next_action` that forbids re-prompting/re-arming the parent; the parent's newest assistant message text is attached verbatim (bounded, single-line-safe) when available, with graceful omission on API failure; zero active children preserves the current `done` payload byte-for-byte; tree resolution reuses the WAKE-10 `parentID` scan and never calls `/session/{id}/children` (404 on the installed service)
+- [ ] **WAKE-13** (new, 2026-12-11, Gitea issues #5/#6 comments): A re-prompted session is not classified `done` from a stale pre-re-prompt `time.idle` — terminal detection requires `time.idle > time.busy` (and a terminal `outcome` where available); a watcher armed after `herdr agent prompt` matches only a NEW completion; both `plugin/watcher.py::_session_done` and `plugin/tools.py::_api_session_status` use the same predicate
 - [ ] **RESUME-01** (TS-5): User can resume an existing OpenCode session by ID (`resume_sessions` tool): strict `^ses_[A-Za-z0-9_-]+$` validation; ID recovery via herdr `agent list` (live panes) / `GET /api/session` (historical or closed-tab sessions); HERDR mode relaunches the session in a herdr tab with resume params (argv passthrough `-- --session <id>`, soft-gate + poll verification); API-native mode unchanged (prompt into existing session); composes with `launch_session` / `oneshot_session` semantics
 - [ ] **RESUME-02** (TS-6): Resume is guarded before relaunch — prompt-live-first policy; actionable refusals naming state + next action (form-pending → answer_form first; live-idle → prompt existing agent; live-busy → warn/queue/refuse; dead → relaunch); never spawn a duplicate TUI client onto a live session; hard gate `agent_session.value == target` before `status: ok` (contains the `-s` continue-or-create silent-new-session hazard)
 
@@ -113,6 +115,8 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-10 | Phase 10 | Complete |
 | WAKE-11 | Phase 10 | Complete |
 | GATE-01 | Phase 10 | Complete |
+| WAKE-12 | Phase 13 | Pending |
+| WAKE-13 | Phase 13 | Pending |
 | RESUME-01 | Phase 11 | Pending |
 | RESUME-02 | Phase 11 | Pending |
 | TEST-03 | Phase 12 | Pending |

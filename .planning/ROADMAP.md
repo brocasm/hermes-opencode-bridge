@@ -134,6 +134,7 @@ Plans:
 - [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
 - [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
 - [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
+- [ ] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (not started)
 
 ## Phase Details
 
@@ -231,6 +232,22 @@ Plans:
   3. Repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
 **Plans**: TBD
 
+### Phase 13: Wake Classification Correctness
+**Mode:** mvp
+**Goal:** A `done` wake means the supervised work is actually finished — an idle parent with active children is reported as supervision with bounded delegation context, and a stale pre-re-prompt `idle` can no longer be mistaken for completion.
+**Depends on**: v1.1 Phases 9–10 (WAKE-06 payload contract, WAKE-10 tree resolution)
+**Requirements**: WAKE-12, WAKE-13 (new)
+**Success Criteria** (what must be TRUE):
+  1. A live parent with at least one active child (busy set, no idle/outcome, `time.updated` after parent idle) produces one wake carrying active child ids/agents in `tree` and a `next_action` that neither re-arms nor re-prompts the parent (WAKE-12, Gitea #9 AC1)
+  2. That wake includes `parent_last_message` + `parent_last_message_id`, single-line-safe, <=600 chars, from the newest assistant `type:text` parts on `GET /session/{id}/message?order=desc`; failure omits the fields without changing exit code (WAKE-12, AC2/AC5)
+  3. A terminal parent with no active children keeps the pre-change `done` payload byte-for-byte (WAKE-12, AC3)
+  4. No new route: tree resolution uses the WAKE-10 `parentID` scan, never `/session/{id}/children` (WAKE-12, AC4)
+  5. Re-prompt of a working session does not wake `done` from stale `idle`; both classifiers require `idle > busy` (WAKE-13)
+  6. Offline suite stays at or above 286 passed / 16 skipped plus new named tests; one JSON line under `concise`; no duplicate wake when a `--tree` watch is armed (WAKE-12, AC6/AC7; phase-10 criterion 10-D)
+  7. Docs updated: `plugin/README.md`, `plugin/COVERAGE.md`, `gsd-opencode-pilot` wake contract, `REQUIREMENTS.md` (WAKE-12, AC8)
+**Out of scope:** gateway relay/queue, MQTT, new tools, new exit codes, OpenCode core changes, merge/push.
+**Plans**: TBD
+
 ## Progress (v1.1)
 
 | Phase | Plans Complete | Status | Completed |
@@ -239,3 +256,4 @@ Plans:
 | 10. Watch Lifecycle Ops | 11/11 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
+| 13. Wake Classification Correctness | 0/0 | Not started | — |
