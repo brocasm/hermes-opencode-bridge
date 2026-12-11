@@ -1,0 +1,6 @@
+# 13-03 Task 3 run — 2026-12-11T21:14:13Z
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'ac5 or enrichment_failure or missing_text or malformed or invalid_id or transport_failure' -x -q
+# note: Task 3 has no tdd=true attribute; the totality gates (id-guard early return, body-wide try/except, is-not-None payload block) were established in Tasks 1-2, so these omission tests pin behaviour already implemented — no RED failure expected. Result recorded verbatim below.
+
+......                                                                   [100%]
+6 passed, 93 deselected in 0.69s

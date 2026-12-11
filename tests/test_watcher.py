@@ -1298,6 +1298,117 @@ def test_parent_supervising_message_budget_measured(monkeypatch, capsys,
     assert fake.posts == []
 
 
+def _supervising_arm_fixture(monkeypatch, **kw):
+    """The issue-#9 arm-time supervising fixture with the given extras."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    return _mock_watcher(monkeypatch, session=parent,
+                         sessions=[parent, active_child],
+                         forms=[], frames=[], **kw)
+
+
+def _assert_omitted_one_wake(capsys, fake, code):
+    """AC5/D-06 omission contract: BOTH enrichment keys ABSENT (key absence,
+    not null), status/tree unchanged, exactly one line, exit 2, zero POSTs."""
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"exactly one line, got {len(lines)}: {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert "tree" in payload
+    assert "parent_last_message" not in payload, "enrichment must OMIT, never fabricate"
+    assert "parent_last_message_id" not in payload
+    assert fake.posts == [], "enrichment path is read-only (AF-7)"
+    return payload
+
+
+def test_parent_last_message_missing_text_omits(monkeypatch, capsys,
+                                                 watches_dir):
+    """13-03 Task 3 (AC5, SPEC Edge Coverage empty/R2): an EMPTY message list
+    omits both enrichment fields entirely and still emits the wake — the
+    omission is key absence, never a null/empty field."""
+    fake = _supervising_arm_fixture(monkeypatch, messages=[])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    _assert_omitted_one_wake(capsys, fake, code)
+    assert fake.message_attempts == 1, "the route was consulted, then omitted"
+
+
+def test_ac5_enrichment_failure_omits(monkeypatch, capsys, watches_dir):
+    """13-03 Task 3 (AC5/D-06, T-13-05): a forced /message failure (raise at
+    GET) omits both fields; the wake is unchanged — same status, same tree,
+    same exit code, exactly once, zero POSTs."""
+    fake = _supervising_arm_fixture(
+        monkeypatch, messages_exc=RuntimeError("message route down"))
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    _assert_omitted_one_wake(capsys, fake, code)
+
+
+def test_ac5_malformed_data_omits(monkeypatch, capsys, watches_dir):
+    """13-03 Task 3 (AC5, SPEC Edge Coverage concurrency/R2): every malformed
+    shape omits both fields with one unchanged wake — non-list `data`, an
+    entry whose `content` is not a list, and an entry without `content[]`."""
+    malformed = [
+        "not-a-list",
+        [{"type": "assistant", "content": "nope"}],
+        [{"type": "assistant"}],
+    ]
+    for body in malformed:
+        fake = _supervising_arm_fixture(monkeypatch, messages=body)
+        code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+        _assert_omitted_one_wake(capsys, fake, code)
+
+
+def test_parent_last_message_transport_failure_omits(monkeypatch, capsys,
+                                                      watches_dir):
+    """13-03 Task 3 (AC5, D-06): a non-2xx transport (messages_status=500, so
+    raise_for_status raises in the caller) omits both fields with exit 2 —
+    the wake itself is unchanged."""
+    fake = _supervising_arm_fixture(monkeypatch, messages_status=500)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    _assert_omitted_one_wake(capsys, fake, code)
+
+
+def test_parent_last_message_invalid_id_never_raises(monkeypatch, watches_dir):
+    """13-03 Task 3 (T-13-07 totality): `_parent_last_message` returns
+    (None, None) and never propagates for an invalid id (no client call at
+    all), a client whose `get` raises, and a response whose `json()` raises."""
+    # Invalid ids: the guard fires BEFORE interpolation — no client call.
+    for bad_id in ("../etc", "ses a", "ses/a", "", None, 123):
+        fake = _FakeWatcherClient(messages=[_message_entry("msg_x", "text")])
+        assert watcher._parent_last_message(fake, bad_id) == (None, None)
+        assert fake.message_attempts == 0, \
+            f"invalid id {bad_id!r} must never reach the client"
+
+    class _RaisingGet:
+        def get(self, path, **kw):
+            raise RuntimeError("transport down")
+
+    assert watcher._parent_last_message(_RaisingGet(), "ses_a") == (None, None)
+
+    class _BadJsonResp:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            raise ValueError("unparseable body")
+
+    class _BadJsonClient:
+        def get(self, path, **kw):
+            return _BadJsonResp()
+
+    assert watcher._parent_last_message(_BadJsonClient(), "ses_a") == (None, None)
+
+
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
     form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-
