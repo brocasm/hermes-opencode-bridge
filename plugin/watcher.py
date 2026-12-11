@@ -96,6 +96,20 @@ RESOLUTION_EVENTS = {
 # /form and /permission returned [] — a root-only watch is blind to it.
 TREE_MAX_LEVELS = 12
 TREE_MAX_AGE_MS = 24 * 3600 * 1000
+# WAKE-12 (13-02): HARD CAP on the tree.children representation — PO decision
+# 2026-12-11 (flagged deviation from the OQ3 "no invented cap" lock; research
+# A2 anticipated it: the 1000-char concise budget cannot hold with 12
+# realistic children — measured 1444 chars uncapped). Resolver order kept,
+# >= 1 child always observable (AC1), tree.resolved still counts EVERY
+# descendant regardless of the cap. The hard cap alone is not sufficient
+# with realistic ~30-char ids/names (measured 1038 with cap 5 — the
+# synthesized tree's fired_session_id/sweep members ride too), so main()
+# applies the budget-aware tail trim below on top of this cap.
+TREE_CHILDREN_MAX = 5
+# The 09-04/WAKE-06 concise-mode budget (watcher main() print path). A
+# supervising wake that still exceeds it drops children from the tail
+# (resolver order, >= 1 kept) — budget-aware cap, PO decision 2026-12-11.
+CONCISE_BUDGET_CHARS = 1000
 # The only event that can signal a possibly-new descendant. It joins the SSE
 # subscription ONLY when tree mode is on, so the no-argument and loop-mode
 # subscription lists stay byte-identical to their previous wire format.
@@ -951,6 +965,13 @@ def _attach_tree(result, tree_state, session_id=None):
     key on a non-tree arm, the same five keys on a tree arm (AC3).
     """
     children = result.get("tree_children")
+    if children:
+        # WAKE-12 (13-02): HARD CAP on the children representation (PO
+        # decision 2026-12-11, TREE_CHILDREN_MAX) — resolver order kept,
+        # tree.resolved still counts EVERY descendant, >= 1 child stays
+        # observable (AC1). The cap bounds the single-line payload inside
+        # the 09-04/WAKE-06 1000-char concise budget.
+        children = children[:TREE_CHILDREN_MAX]
     if tree_state is None:
         if not children:
             return result
@@ -2775,8 +2796,22 @@ def main(argv=None):
     # escalation path was already at 966 chars before the catchup tail.
     # Key order, values and single-line JSON semantics are unchanged:
     # parsers ignore insignificant whitespace.
-    print(json.dumps(_build_payload(result, args.session_id, until),
-                     separators=(",", ":")))
+    # WAKE-12 (13-02): the parent-supervising wake can still exceed the
+    # budget with realistic ~30-char children (measured 1038 at the
+    # TREE_CHILDREN_MAX hard cap) — the budget-aware tail trim drops
+    # children from the tail (resolver order, >= 1 kept: AC1) until the
+    # line fits. Plugin-authored only; no server text is trimmed or
+    # fabricated (T-13-04). Every other wake is untouched (<= budget).
+    payload = _build_payload(result, args.session_id, until)
+    line = json.dumps(payload, separators=(",", ":"))
+    tree = payload.get("tree")
+    if len(line) > CONCISE_BUDGET_CHARS and isinstance(tree, dict):
+        children = tree.get("children")
+        if isinstance(children, list):
+            while len(children) > 1 and len(line) > CONCISE_BUDGET_CHARS:
+                children.pop()
+                line = json.dumps(payload, separators=(",", ":"))
+    print(line)
     return code
 
 

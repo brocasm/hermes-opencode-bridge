@@ -937,6 +937,64 @@ def test_parent_supervising_ac4_no_children_route(monkeypatch, capsys,
         f"/session/status requested: {fake.get_paths!r}"
 
 
+def test_parent_supervising_payload_budget_concise(monkeypatch, capsys,
+                                                   watches_dir):
+    """13-02 Task 3 (WAKE-12/AC6, Pitfall 4): the 12-active-descendant
+    supervising wake stays ONE line inside the 1000-char concise budget.
+    The children representation carries the PO-decided HARD CAP
+    (TREE_CHILDREN_MAX = 5, resolver order, flagged deviation from the OQ3
+    "no invented cap" lock — research A2: measured 1444 chars uncapped with
+    12 realistic ~30-char children) PLUS the budget-aware tail trim in
+    main() (cap 5 alone measured 1038 — over budget — so the trim drops
+    children from the tail, >= 1 kept, until the line fits).
+    tree.resolved still counts EVERY descendant. MEASURED: 1038 chars at
+    the hard cap alone -> the trim drops the tail child -> 970 chars,
+    4 children listed (resolver-order prefix), resolved 12
+    (.gsd/tdd-evidence/13-02/t3-GREEN.txt)."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    # Realistic OpenCode-style ~30-char ids and real gsd roster agent names
+    # (12-28 chars) — the worst case the probe measured for the cap.
+    roster = ["gsd-executor", "gsd-phase-researcher", "gsd-nyquist-auditor",
+              "gsd-plan-review-convergence", "gsd-code-reviewer",
+              "gsd-phase-planner", "gsd-doc-writer", "gsd-verifier",
+              "gsd-debugger", "gsd-integration-checker", "gsd-triager",
+              "gsd-assumptions-analyzer"]
+    sessions = [parent]
+    for i in range(12):
+        sessions.append({
+            "id": f"ses_019ad23bc{i:017d}", "parentID": "ses_a",
+            "agent": roster[i],
+            "time": {"created": now - 9000 + i, "busy": now - 4000,
+                     "updated": now - 1000 + i},
+        })
+    fake = _mock_watcher(monkeypatch, session=parent, sessions=sessions,
+                         forms=[], frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"exactly one line, got {len(lines)}: {lines!r}"
+    line = lines[0]
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(line)
+    assert payload["status"] == "parent_supervising"
+    tree = payload["tree"]
+    children = tree["children"]
+    resolver = [s["id"] for s in sessions[1:]]
+    assert 1 <= len(children) <= 5, \
+        f"HARD CAP 5 with >= 1 kept (AC1): got {len(children)}"
+    assert [c["id"] for c in children] == resolver[:len(children)], \
+        "resolver order kept (prefix of the descendant list)"
+    assert all(set(c) == {"id", "agent"} for c in children)
+    assert tree["resolved"] == 12, "resolved counts EVERY descendant"
+    assert len(line) <= 1000, f"concise budget blown: {len(line)} chars"
+    assert fake.posts == [], "classification path is read-only (AF-7)"
+    assert not any(p.endswith("/children") for p in fake.get_paths)
+
+
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
     form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-

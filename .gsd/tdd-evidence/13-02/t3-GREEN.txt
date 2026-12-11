@@ -1,0 +1,22 @@
+=== task 3 GREEN gates (final) 2026-12-11T20:33:52Z ===
+--- budget/concise/no_double filter ---
+3 passed, 122 deselected in 0.38s
+--- measured budget (12 realistic active descendants, cap-5 + trim) ---
+cap-5 alone: 1038 chars (OVER) -> budget-aware tail trim -> 970 chars, 4 children listed (resolver prefix), tree.resolved=12 (ALL descendants)
+--- AC4 source gate: grep -rn '/children' plugin/watcher.py plugin/tools.py (expect empty) ---
+GATE-OK-empty
+--- symbol gate ---
+TREE_CHILDREN_MAX refs: 4
+CONCISE_BUDGET_CHARS refs: 3
+parent_supervising occurrences: 6
+--- 12-tool guard ---
+register_tool count: 12
+GUARD-OK
+--- exit_payload_matrix ---
+1 passed, 84 deselected in 0.44s
+--- FULL SUITE (floor >= 286/16; PO baseline 309/16) ---
+310 passed, 16 skipped in 28.16s
+--- notes ---
+A2 deferral: the combined children + 600-codepoint parent_last_message budget is re-verified in 13-03 T2; this plan proves the children-only budget.
+E-30: AC1/AC3 live samples remain PO-blocked (OFFLINE-only gate); NO live claims made. E-30 stays open as a post-reload human item.
+PO deviation record: hard cap TREE_CHILDREN_MAX=5 + budget-aware tail trim (flagged relaxation of the OQ3 'no invented cap' lock; research A2 anticipated; measured 1444 uncapped / 1038 cap-5-only / 970 final).
