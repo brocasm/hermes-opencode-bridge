@@ -15,9 +15,11 @@ import httpx
 try:
     from . import client as _client
     from . import config as _config
+    from . import session_state as _session_state
 except ImportError:
     import client as _client
     import config as _config
+    import session_state as _session_state
 
 
 # --- Identifier validation (WR-01) -----------------------------------------
@@ -915,15 +917,17 @@ def _probe_session_exists(session_id: str) -> str:
 def _api_session_status(session: dict | None) -> str:
     """Map an api-mode session payload to done|blocked|working|unknown.
 
-    Done = ``time.idle`` set after ``time.busy`` (verified live 2026-12-06:
-    a session that never ran has neither; a running one has ``busy``
-    without ``idle``; finished adds ``idle``). A pending ask-user form
-    means blocked. ``outcome`` is informational only.
+    Done = the WAKE-13 strict rule (13-SPEC.md W13-1, delegated to the
+    single session_state predicate — D-01, never re-implemented here):
+    ``time.idle`` strictly greater than ``time.busy``. Equal timestamps, a
+    stale pre-re-prompt idle (issue #5 comment 4517), and a never-ran
+    session (verified live 2026-12-06: neither timestamp) are never done.
+    A pending ask-user form means blocked. ``outcome`` is informational
+    only (OQ2 permissive reading: it corroborates but never gates).
     """
     if not isinstance(session, dict):
         return "unknown"
-    t = session.get("time") if isinstance(session.get("time"), dict) else {}
-    if t.get("idle") and t.get("busy", 0) > t.get("created", 0):
+    if _session_state.is_terminal(session):
         return "done"
     return "working"
 

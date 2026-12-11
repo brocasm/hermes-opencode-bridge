@@ -648,6 +648,33 @@ def test_w13_reprompt_stale_idle_no_false_wake(monkeypatch, capsys, watches_dir)
         "arm-time path must open the SSE stream, not classify done"
 
 
+def test_w13_arm_after_prompt_matches_new_completion(monkeypatch, capsys, watches_dir):
+    """W13-3 (WAKE-13): after the re-prompt, a NEW terminal event still
+    wakes ``done`` exactly once — the stale pre-re-prompt state never
+    fires. Same stale session fixture as W13-2, plus one
+    session.execution.succeeded frame.
+    """
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_a",
+                                            "timeout_ms": 1000}))
+    _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 100, "busy": 500,
+                                         "idle": 300}},
+        frames=[_done_frame("ses_a")],
+    )
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 0
+    assert payload["status"] == "done"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["detail"] != "already in target state", \
+        "the wake must come from the NEW completion, not the stale arm state"
+
+
 def test_form_check_error_unconfirmed(monkeypatch, capsys, watches_dir):
     """09-02-02 (WAKE-03, D-07/T-9-04): a form check that fails on every
     attempt never reads as "not blocked". The watcher exits 0 with status

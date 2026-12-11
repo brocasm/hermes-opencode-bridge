@@ -36,3 +36,56 @@ def test_w13_predicate_smoke():
     assert session_state.is_terminal(None) is False
     assert session_state.is_terminal({}) is False
     assert session_state.is_terminal({"time": "x"}) is False
+
+
+# The ten W13-1 matrix cases shared by the matrix and the divergence tests.
+# (session, expected_terminal) — outcome is informational per the OQ2
+# permissive reading: it corroborates but never gates terminality.
+_MATRIX_CASES = [
+    pytest.param({"time": {"idle": 5, "busy": 3}}, True, id="idle_gt_busy"),
+    pytest.param({"time": {"idle": 5, "busy": 5}}, False, id="idle_eq_busy"),
+    pytest.param({"time": {"idle": 3, "busy": 5}}, False, id="stale_idle"),
+    pytest.param({"time": {"idle": 5}}, False, id="busy_missing"),
+    pytest.param({"time": {"busy": 5}}, False, id="idle_missing"),
+    pytest.param(None, False, id="nondict_none"),
+    pytest.param({"time": {"idle": "300", "busy": "200"}}, False,
+                 id="non_numeric_no_coercion"),
+    pytest.param({"time": {"idle": 5, "busy": 3}, "outcome": "succeeded"},
+                 True, id="terminal_outcome"),
+    pytest.param({"time": {"idle": 5, "busy": 3}, "outcome": "working"},
+                 True, id="nont_terminal_outcome_no_gate"),
+    pytest.param({"time": {"idle": 7, "busy": 2}}, True, id="outcome_absent"),
+]
+
+
+@pytest.mark.parametrize("session,expected", _MATRIX_CASES)
+def test_w13_terminal_matrix(session, expected):
+    """W13-1 matrix (T2): the strict idle > busy rule, both classifiers'
+    shared verdict source. Covers equal timestamps, stale idle,
+    missing-one-timestamp, non-numeric, and the three outcome cases."""
+    import session_state
+
+    assert session_state.TERMINAL_OUTCOMES == ("succeeded", "failed",
+                                                "interrupted")
+    assert session_state.is_terminal(session) is expected
+
+
+def test_w13_both_classifiers_agree():
+    """T-13-01 divergence is impossible: watcher._session_done and
+    tools._api_session_status return the shared verdict for every matrix
+    case; non-dict input maps to 'unknown' at the tool surface."""
+    import session_state
+    import tools
+    import watcher
+
+    for case in _MATRIX_CASES:
+        session, expected = case.values
+        assert watcher._session_done(session) is expected, \
+            f"watcher diverges on {session!r}"
+        if session is None:
+            assert tools._api_session_status(session) == "unknown", \
+                f"tool surface must map non-dict to unknown, got {session!r}"
+        else:
+            assert tools._api_session_status(session) == \
+                ("done" if expected else "working"), \
+                f"tools diverges on {session!r}"
