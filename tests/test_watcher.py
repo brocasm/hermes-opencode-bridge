@@ -619,6 +619,35 @@ def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
 
 
+def test_w13_reprompt_stale_idle_no_false_wake(monkeypatch, capsys, watches_dir):
+    """W13-2 (WAKE-13, issue #5 comment 4517): a re-prompted working
+    session whose ``idle`` predates the new ``busy`` must NOT arm as
+    already-done. The watcher opens the SSE stream instead and exits 2
+    (timeout) — no ``already in target state`` false wake.
+    """
+    monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_a",
+                                            "timeout_ms": 1000}))
+    fake = _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 100, "busy": 500,
+                                         "idle": 300}},
+        forms=[],
+        frames=[],
+    )
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    payload = json.loads(lines[0])
+    assert code == 2, f"stale idle must not wake; expect exit 2 (timeout), got {code}"
+    assert payload["status"] == "timeout"
+    assert payload["detail"] != "already in target state", \
+        "stale pre-re-prompt idle produced a false already-done wake (issue #5)"
+    assert fake.stream_opened is True, \
+        "arm-time path must open the SSE stream, not classify done"
+
+
 def test_form_check_error_unconfirmed(monkeypatch, capsys, watches_dir):
     """09-02-02 (WAKE-03, D-07/T-9-04): a form check that fails on every
     attempt never reads as "not blocked". The watcher exits 0 with status

@@ -53,8 +53,10 @@ from pathlib import Path
 
 try:
     from . import client as _client
+    from . import session_state as _session_state
 except ImportError:  # direct import / script run
     import client as _client
+    import session_state as _session_state
 
 # Live-verified OpenCode v2.4.5 event tables (dumped 2026-12-07; frozen in
 # tests/fixtures/opencode_event_types_v2.4.5.json). Every member below is a
@@ -871,11 +873,13 @@ def _session_payload(client, session_id):
 
 
 def _session_done(session):
-    """Done = time.idle set after time.busy (same rule as tools._api_session_status)."""
-    if not isinstance(session, dict):
-        return False
-    t = session.get("time") if isinstance(session.get("time"), dict) else {}
-    return bool(t.get("idle") and t.get("busy", 0) > t.get("created", 0))
+    """Done per the WAKE-13 strict rule (13-SPEC.md W13-1): the session's
+    idle marker must strictly post-date its last busy marker. Equal
+    timestamps, a stale pre-re-prompt idle, and a never-ran session are
+    never done. The single predicate lives in session_state.py (D-01) —
+    delegate, never re-implement here.
+    """
+    return _session_state.is_terminal(session)
 
 
 def stale_age_ms(session, now_ms=None):
