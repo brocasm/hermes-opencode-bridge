@@ -911,8 +911,8 @@ def _supervising_children(client, session_id, session, tree_state=None):
     Reads ``parent_idle`` from the SAME `session` row the done verdict came
     from (never a re-fetch, no second tree mechanism). Resolves the
     descendant set through the EXISTING WAKE-10 mechanism
-    (``_resolve_tree_members`` — one GET /session parentID scan; never
-    ``/session/{id}/children``, never ``/session/status``, AC4). TOTAL: any
+    (``_resolve_tree_members`` — one GET /session parentID scan; never the
+    REST children endpoint, never ``/session/status``, AC4). TOTAL: any
     failure returns ``([], 0, "degraded")`` — classification can never fail
     or delay-forever a wake (a failed scan yields plain ``done``).
     ``tree_state`` may be None (non-tree watch); it is not required.
@@ -2157,6 +2157,27 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 write_cursor(watch_id, cursor)
                 if tree_state is not None:
                     tree_state["fired_session_id"] = ev_sid
+                # WAKE-12 (13-02): in-stream done site (2 of 4). Refresh the
+                # parent row and classify before the plain done — best-effort:
+                # a failed fetch or scan yields the unchanged done wake below.
+                _fresh = None
+                try:
+                    _fresh = _session_payload(client, session_id)
+                except Exception:
+                    _fresh = None
+                if _fresh is not None:
+                    _children, _resolved, _coverage = _supervising_children(
+                        client, session_id, _fresh, tree_state)
+                    if _children:
+                        _res = _mk_result("parent_supervising", "done",
+                                          _PARENT_SUPERVISING_DETAIL,
+                                          fired_event=etype,
+                                          outcome=etype.rsplit(".", 1)[-1])
+                        _res["tree_children"] = _children
+                        _res["tree_resolved"] = _resolved
+                        _res["tree_coverage"] = _coverage
+                        _attach_perm_gate(_res, perm_state)
+                        return 2, _arc_result(_res, arc)
                 _res = _mk_result("done", "done", f"event {etype}",
                                   fired_event=etype,
                                   outcome=etype.rsplit(".", 1)[-1])
@@ -2463,6 +2484,21 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 sess = _session_payload(client, session_id)
                 matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                 if matched == "done":
+                    # WAKE-12 (13-02): SSE-close done site (3 of 4) — classify
+                    # with the already-fetched row before the plain done.
+                    # _supervising_children is total: any failure yields no
+                    # children and the unchanged done wake below.
+                    _children, _resolved, _coverage = _supervising_children(
+                        client, session_id, sess, tree_state)
+                    if _children:
+                        _res = _mk_result("parent_supervising", "done",
+                                          _PARENT_SUPERVISING_DETAIL,
+                                          outcome=_match_outcome(sess, matched),
+                                          form_confirmed=form_confirmed)
+                        _res["tree_children"] = _children
+                        _res["tree_resolved"] = _resolved
+                        _res["tree_coverage"] = _coverage
+                        return 2, _arc_result(_res, arc)
                     return 0, _arc_result(_mk_result("done", "done", "api check after SSE close",
                                                      outcome=_match_outcome(sess, matched),
                                                      form_confirmed=form_confirmed), arc)
@@ -2518,6 +2554,21 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                     sess = _session_payload(client, session_id)
                     matched, form_confirmed = _check_api(client, session_id, until, session=sess)
                     if matched == "done":
+                        # WAKE-12 (13-02): SSE-error done site (4 of 4) —
+                        # classify inside the existing inner try; a
+                        # classification failure falls through to the plain
+                        # done/error path below (swallowed by `except`).
+                        _children, _resolved, _coverage = _supervising_children(
+                            client, session_id, sess, tree_state)
+                        if _children:
+                            _res = _mk_result("parent_supervising", "done",
+                                              _PARENT_SUPERVISING_DETAIL,
+                                              outcome=_match_outcome(sess, matched),
+                                              form_confirmed=form_confirmed)
+                            _res["tree_children"] = _children
+                            _res["tree_resolved"] = _resolved
+                            _res["tree_coverage"] = _coverage
+                            return 2, _arc_result(_res, arc)
                         return 0, _arc_result(_mk_result("done", "done", "api check after SSE error",
                                                          outcome=_match_outcome(sess, matched),
                                                          form_confirmed=form_confirmed), arc)

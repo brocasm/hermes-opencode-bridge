@@ -155,6 +155,11 @@ class _FakeWatcherClient:
         self.posts = []
         self.permission_attempts = 0
         self.form_get_paths = []
+        # 13-02 AC4: every GET path the watcher issues — the classification
+        # path must never request /session/{id}/children (the tree comes from
+        # the WAKE-10 GET /session parentID scan). Additive recorder: changes
+        # no routing.
+        self.get_paths = []
         # GATE-01 (10-06): single-permission request state (GET
         # /session/<sid>/permission/<rid>) + the reply POST capture. Defaults
         # preserve the pre-10-06 suite: no single request, 204 replies, no posts.
@@ -181,6 +186,8 @@ class _FakeWatcherClient:
         return False
 
     def get(self, path, **kw):
+        # 13-02 AC4 recorder (additive — routing untouched): every GET path.
+        self.get_paths.append(path)
         # EXACT /session first: the tree scan path must never be swallowed by
         # the /form or /session/<id> branches below.
         if path == "/session":
@@ -774,6 +781,160 @@ def test_parent_supervising_arm_time_wake(monkeypatch, capsys, watches_dir):
     assert len(k) >= 1
     assert all(isinstance(x, dict) and x.get("id") and "agent" in x
                for x in k)
+
+
+def _term_wrapper(monkeypatch, fake, terminal_row, sid="ses_a"):
+    """Serve ``working`` (fake.session) on the first /session/<sid> fetch and
+    ``terminal_row`` from the second on — the arm-time row stays not-done so
+    the watch reaches the stream, and the event-site refresh sees the done
+    row. Additive wrapper: routing and recorders untouched."""
+    orig_get = fake.get
+    calls = {"n": 0}
+
+    def _get(path, **kw):
+        if path == f"/session/{sid}":
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                return _FakeResp(payload={"data": terminal_row})
+        return orig_get(path, **kw)
+
+    monkeypatch.setattr(fake, "get", _get)
+    return calls
+
+
+def test_parent_supervising_in_stream_done(monkeypatch, capsys, watches_dir):
+    """13-02 Task 2 (WAKE-12/AC1, OQ1 IN SCOPE): the in-stream DONE_EVENTS
+    branch classifies before the plain done — a done event under a parent
+    that still supervises an active child wakes parent_supervising on exit 2
+    with fired_event set and tree.children non-empty."""
+    now = int(time.time() * 1000)
+    working = {"id": "ses_a",
+               "time": {"created": now - 20000, "busy": now - 10000}}
+    terminal = {"id": "ses_a",
+                "time": {"created": now - 20000, "busy": now - 10000,
+                         "idle": now - 5000},
+                "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=working,
+                         sessions=[working, active_child],
+                         forms=[], frames=[_done_frame("ses_a")])
+    _term_wrapper(monkeypatch, fake, terminal)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["matched"] == "done"
+    assert payload["rearm"] == "drop"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["outcome"] == "succeeded"
+    tree = payload.get("tree") or {}
+    children = tree.get("children") or []
+    assert children == [{"id": "ses_child_active",
+                         "agent": "gsd-nyquist-auditor"}]
+    assert fake.stream_opened is True
+    assert fake.posts == [], "classification path is read-only (AF-7)"
+
+
+def test_parent_supervising_sse_close(monkeypatch, capsys, watches_dir):
+    """13-02 Task 2 (WAKE-12/AC1): the SSE-close fallback classifies with the
+    already-fetched row — a stream that ends with no terminal event under a
+    supervising parent wakes parent_supervising on exit 2."""
+    now = int(time.time() * 1000)
+    working = {"id": "ses_a",
+               "time": {"created": now - 20000, "busy": now - 10000}}
+    terminal = {"id": "ses_a",
+                "time": {"created": now - 20000, "busy": now - 10000,
+                         "idle": now - 5000},
+                "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=working,
+                         sessions=[working, active_child],
+                         forms=[], frames=[])
+    _term_wrapper(monkeypatch, fake, terminal)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["matched"] == "done"
+    assert payload["rearm"] == "drop"
+    assert payload["outcome"] == "succeeded"
+    assert (payload.get("tree") or {}).get("children"), \
+        "tree.children carries the active child on the SSE-close site"
+    assert fake.posts == []
+
+
+def test_parent_supervising_sse_error(monkeypatch, capsys, watches_dir):
+    """13-02 Task 2 (WAKE-12/AC1): the SSE-error fallback classifies inside
+    the existing inner try — a stream error under a supervising parent wakes
+    parent_supervising on exit 2 (never an error exit)."""
+    now = int(time.time() * 1000)
+    working = {"id": "ses_a",
+               "time": {"created": now - 20000, "busy": now - 10000}}
+    terminal = {"id": "ses_a",
+                "time": {"created": now - 20000, "busy": now - 10000,
+                         "idle": now - 5000},
+                "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=working,
+                         sessions=[working, active_child],
+                         forms=[], frames=[],
+                         stream_exc=httpx.ReadTimeout("silent stream"))
+    _term_wrapper(monkeypatch, fake, terminal)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["matched"] == "done"
+    assert payload["rearm"] == "drop"
+    assert (payload.get("tree") or {}).get("children")
+    assert fake.posts == []
+
+
+def test_parent_supervising_ac4_no_children_route(monkeypatch, capsys,
+                                                  watches_dir):
+    """13-02 AC4 (WAKE-12/R4): the classification path never requests
+    /session/{id}/children — every GET path recorded on the fake is checked
+    (the tree comes from the WAKE-10 GET /session parentID scan)."""
+    now = int(time.time() * 1000)
+    working = {"id": "ses_a",
+               "time": {"created": now - 20000, "busy": now - 10000}}
+    terminal = {"id": "ses_a",
+                "time": {"created": now - 20000, "busy": now - 10000,
+                         "idle": now - 5000},
+                "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=working,
+                         sessions=[working, active_child],
+                         forms=[], frames=[_done_frame("ses_a")])
+    _term_wrapper(monkeypatch, fake, terminal)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    assert code in (0, 2, 3)
+    assert fake.get_paths, "the recorder must see the classification GETs"
+    assert not any(p.endswith("/children") for p in fake.get_paths), \
+        f"/children route requested: {fake.get_paths!r}"
+    assert not any("/status" in p for p in fake.get_paths), \
+        f"/session/status requested: {fake.get_paths!r}"
 
 
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):

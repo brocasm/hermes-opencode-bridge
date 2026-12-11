@@ -347,6 +347,53 @@ def test_tree_full_with_zero_descendants(monkeypatch, capsys, watches_dir):
                                "sweep": _clear_sweep(1)}
 
 
+def test_parent_supervising_tree_no_double_wake(monkeypatch, capsys,
+                                                watches_dir):
+    """13-02 AC7 / D-08: a tree-armed supervising parent emits EXACTLY one
+    wake — no second wake surface. `tree.root` stays the root and the
+    contractual `session_id` stays the root; `children` rides LAST inside
+    `tree` and `tree.resolved` still counts every descendant. (The absence
+    side of the children rule is pinned by the untouched zero-descendant
+    goldens above, which compare the exact five-key tree dict.)"""
+    now = _now_ms()
+    monkeypatch.setattr(tools, "_probe_session_exists",
+                        lambda sid: "inconclusive")
+    armed = json.loads(tools.watch_session({"session_id": "ses_root",
+                                            "tree": True, "timeout_ms": 2000}))
+    parent = {"id": "ses_root", "parentID": None, "agent": "lead",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_root",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(monkeypatch, session=parent,
+                         sessions=[parent, active_child],
+                         forms=[], frames=[])
+    code = watcher.main(armed["command"][3:])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, (
+        f"AC7/D-08: exactly one wake, got {len(lines)} lines: {lines!r}")
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["matched"] == "done"
+    assert payload["rearm"] == "drop"
+    assert payload["session_id"] == "ses_root", \
+        "the contractual session_id stays the root"
+    tree = payload["tree"]
+    assert tree["root"] == "ses_root"
+    assert tree["resolved"] == 1, "resolved counts every descendant"
+    assert tree["children"] == [{"id": "ses_child_active",
+                                 "agent": "gsd-nyquist-auditor"}]
+    assert list(tree)[-1] == "children", "children rides LAST inside tree"
+    assert fake.posts == [], "classification path is read-only (AF-7)"
+    assert not any(p.endswith("/children") for p in fake.get_paths), \
+        f"/children route requested: {fake.get_paths!r}"
+
+
 def test_tree_payload_after_ten_contractual_keys(monkeypatch, capsys, watches_dir):
     """`tree` is appended AFTER the ten contractual keys (and after the loop
     enrichment), so a concise-mode truncation can never eat a contractual key;
