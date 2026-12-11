@@ -1,0 +1,10 @@
+# 13-03 Task 2 GREEN — 2026-12-11T21:13:44Z
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'enrichment or order_desc or code_points or strips_crlf or skips_idle or message_budget' -x -q
+7 passed, 87 deselected
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'parent_last_message or parent_supervising' -x -q
+15 passed, 79 deselected
+# source gate: call-sites-including-def: 5 (1 definition + 4 parent-supervising sites)
+# measured wake length (12 descendants / 1 active / 600-code-point message): 1410 chars, exit 2, one parseable line
+# full suite: ..............................................s                          [100%]
+319 passed, 16 skipped in 28.46s
+# quick suite: 186 passed, 8 skipped in 15.71s

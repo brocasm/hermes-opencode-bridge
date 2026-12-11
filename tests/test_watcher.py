@@ -1110,6 +1110,194 @@ def test_parent_last_message_enrichment_arm_time(monkeypatch, capsys,
     assert fake.stream_opened is False
 
 
+def test_parent_last_message_order_desc_newest_wins(monkeypatch, watches_dir):
+    """13-03 Task 2 (SPEC R2/AC2): the newest assistant entry wins from the
+    flat newest-first `data` — a front-to-back scan, never `reversed()`
+    semantics — and the recorded request path pins `?order=desc` (ROADMAP
+    SC2). A fixture that would only pass under an oldest-first scan fails."""
+    fake = _FakeWatcherClient(messages=[
+        _message_entry("msg_new", "NEWEST"),
+        _message_entry("msg_old", "OLDEST"),
+    ])
+    text, message_id = watcher._parent_last_message(fake, "ses_a")
+    assert text == "NEWEST"
+    assert message_id == "msg_new"
+    assert fake.message_requests == ["/session/ses_a/message?order=desc"], \
+        "the ?order=desc pin must be observable on the request path"
+
+
+def test_parent_last_message_code_points_not_bytes(monkeypatch, watches_dir):
+    """13-03 Task 2 (AC2, SPEC Edge Coverage encoding/R2): the 600-character
+    cap is measured in CODE POINTS (Python `str` length), never UTF-8 bytes —
+    a multibyte fixture longer than 600 code points yields exactly 600 code
+    points while its UTF-8 encoding exceeds 600 bytes."""
+    text700 = "\u00e9" * 700  # 700 code points, 1400 UTF-8 bytes
+    assert len(text700.encode("utf-8")) > 600
+    fake = _FakeWatcherClient(messages=[_message_entry("msg_mb", text700)])
+    text, message_id = watcher._parent_last_message(fake, "ses_a")
+    assert text is not None
+    assert len(text) == 600, "code-point cap: len(str), not bytes"
+    assert len(text.encode("utf-8")) > 600, "the cap must NOT be byte-based"
+    assert message_id == "msg_mb"
+
+
+def test_parent_last_message_strips_crlf(monkeypatch, watches_dir):
+    """13-03 Task 2 (AC2, single-line JSON contract): a text containing
+    \\r\\n and \\n serializes with no \\r/\\n anywhere in the single line —
+    CR/LF are replaced with spaces before the cap."""
+    fake = _FakeWatcherClient(messages=[
+        _message_entry("msg_nl", "line1\r\nline2\nline3\rline4")])
+    text, _ = watcher._parent_last_message(fake, "ses_a")
+    assert text is not None
+    assert "\r" not in text and "\n" not in text
+    assert text == "line1  line2 line3 line4"
+
+
+def test_parent_last_message_skips_idle_and_reasoning(monkeypatch, watches_dir):
+    """13-03 Task 2 (SPEC R2 skip rules): a synthetic `type: idle` entry, an
+    assistant entry whose only parts are `type: reasoning`, and an assistant
+    entry without `content[]` all contribute nothing; the newest assistant
+    entry that HAS a `type:text` part wins (newest-first fixture)."""
+    fake = _FakeWatcherClient(messages=[
+        {"id": "msg_idle", "type": "idle", "content": []},
+        {"id": "msg_reason", "type": "assistant",
+         "content": [{"type": "reasoning", "text": "hidden thought"}]},
+        {"id": "msg_nocontent", "type": "assistant"},
+        {"id": "msg_tool", "type": "assistant",
+         "content": [{"type": "tool", "text": "tool output"}]},
+        _message_entry("msg_real", "the real handoff"),
+    ])
+    text, message_id = watcher._parent_last_message(fake, "ses_a")
+    assert text == "the real handoff"
+    assert message_id == "msg_real"
+
+
+def test_parent_last_message_in_stream_done(monkeypatch, capsys, watches_dir):
+    """13-03 Task 2 (WAKE-12 site 2 of 4): the in-stream DONE_EVENTS wake
+    carries `parent_last_message`. The arm row stays NON-terminal
+    (`time.created`+`busy`, no idle) so arm time cannot wake; the DONE frame
+    is the done signal and the event-site refresh sees the terminal row
+    (_term_wrapper — the established 13-02 in-stream shape), so classification
+    comes from the active child. Exit 2, one line, parent_supervising."""
+    now = int(time.time() * 1000)
+    working = {"id": "ses_a",
+               "time": {"created": now - 20000, "busy": now - 10000}}
+    terminal = {"id": "ses_a",
+                "time": {"created": now - 20000, "busy": now - 10000,
+                         "idle": now - 5000},
+                "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(
+        monkeypatch, session=working, sessions=[working, active_child],
+        forms=[], frames=[_done_frame("ses_a")],
+        messages=[_message_entry("msg_9", "handoff before going idle")])
+    _term_wrapper(monkeypatch, fake, terminal)
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["fired_event"] == "session.execution.succeeded"
+    assert payload["parent_last_message"] == "handoff before going idle"
+    assert payload["parent_last_message_id"] == "msg_9"
+    assert fake.posts == [], "enrichment path is read-only (AF-7)"
+
+
+def test_parent_supervising_message_budget_minimal(monkeypatch, capsys,
+                                                    watches_dir):
+    """13-03 Task 2 (WAKE-12/AC6): a MINIMAL supervising wake (one active
+    child, ~40-code-point message) is ONE line of at most 1000 characters —
+    the gateway's concise display budget with the enrichment riding."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-executor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    msg = "Auditor run complete, phase 13 wave 2 green."  # ~40 code points
+    fake = _mock_watcher(
+        monkeypatch, session=parent, sessions=[parent, active_child],
+        forms=[], frames=[], messages=[_message_entry("msg_b1", msg)])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"exactly one line, got {len(lines)}: {lines!r}"
+    assert len(lines[0]) <= 1000, f"concise budget blown: {len(lines[0])} chars"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["parent_last_message"] == msg
+    assert fake.posts == []
+
+
+def test_parent_supervising_message_budget_measured(monkeypatch, capsys,
+                                                     watches_dir):
+    """13-03 Task 2 (WAKE-12/AC6, measured wake): 12 descendants of which 1
+    active + a locked 600-code-point message -> ONE parseable line whose
+    measured length is recorded below, with the enrichment keys AFTER the
+    contractual ten and after `tree`.
+
+    WHY order + single-line and NOT total <= 1000: a locked 600-code-point
+    message alone exceeds the gateway's 1000-char concise display budget, so
+    the contractual guarantee is that a prefix truncation can never eat a
+    contractual key — enrichment rides after `tree`, and the 13-02 budget-aware
+    tail trim still bounds `tree.children` (>= 1 kept). MEASURED total length
+    of this fixture's wake line: 1410 chars (exit 2, one parseable line)."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    roster = ["gsd-executor", "gsd-phase-researcher", "gsd-nyquist-auditor",
+              "gsd-plan-review-convergence", "gsd-code-reviewer",
+              "gsd-phase-planner", "gsd-doc-writer", "gsd-verifier",
+              "gsd-debugger", "gsd-integration-checker", "gsd-triager",
+              "gsd-assumptions-analyzer"]
+    sessions = [parent]
+    for i in range(12):
+        entry = {"id": f"ses_019ad23bc{i:017d}", "parentID": "ses_a",
+                 "agent": roster[i],
+                 "time": {"created": now - 9000 + i, "busy": now - 4000,
+                          "updated": now - 1000 + i}}
+        if i > 0:  # only the FIRST descendant stays active; the rest terminal
+            entry["outcome"] = "succeeded"
+            entry["time"]["idle"] = now - 500
+        sessions.append(entry)
+    msg600 = ("Nyquist auditor final report: all phase 12 checks green, "
+              "no regressions found. " + "x" * 600)[:600]
+    assert len(msg600) == 600
+    fake = _mock_watcher(
+        monkeypatch, session=parent, sessions=sessions, forms=[], frames=[],
+        messages=[_message_entry("msg_m1", msg600)])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"exactly one line, got {len(lines)}: {lines!r}"
+    line = lines[0]
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(line)  # one parseable line
+    assert payload["status"] == "parent_supervising"
+    assert len(payload["parent_last_message"]) <= 600
+    assert payload["parent_last_message_id"] == "msg_m1"
+    tree = payload.get("tree")
+    assert tree, "tree still rides on the measured wake"
+    assert tree["resolved"] == 12
+    assert len(line) == len(line.strip()) and "\n" not in line
+    # Enrichment keys sit AFTER the contractual ten and after `tree` — a
+    # prefix truncation can never eat a contractual key.
+    assert line.index('"next_action":') < line.index('"parent_last_message":')
+    assert line.index('"tree":') < line.index('"parent_last_message":')
+    assert fake.posts == []
+
+
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
     form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-

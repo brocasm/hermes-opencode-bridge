@@ -2294,7 +2294,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         _res["tree_resolved"] = _resolved
                         _res["tree_coverage"] = _coverage
                         _attach_perm_gate(_res, perm_state)
-                        return 2, _arc_result(_res, arc)
+                        # WAKE-12 (13-03): in-stream enrichment attachment —
+                        # total, omission-only (D-06); same exit code either way.
+                        return 2, _arc_result(
+                            _attach_parent_last_message(client, session_id, _res), arc)
                 _res = _mk_result("done", "done", f"event {etype}",
                                   fired_event=etype,
                                   outcome=etype.rsplit(".", 1)[-1])
@@ -2619,7 +2622,10 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         _res["tree_children"] = _children
                         _res["tree_resolved"] = _resolved
                         _res["tree_coverage"] = _coverage
-                        return 2, _arc_result(_res, arc)
+                        # WAKE-12 (13-03): SSE-close enrichment attachment —
+                        # total, omission-only (D-06); same exit code either way.
+                        return 2, _arc_result(
+                            _attach_parent_last_message(client, session_id, _res), arc)
                     return 0, _arc_result(_mk_result("done", "done", "api check after SSE close",
                                                      outcome=_match_outcome(sess, matched),
                                                      form_confirmed=form_confirmed), arc)
@@ -2689,7 +2695,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                             _res["tree_children"] = _children
                             _res["tree_resolved"] = _resolved
                             _res["tree_coverage"] = _coverage
-                            return 2, _arc_result(_res, arc)
+                            # WAKE-12 (13-03): SSE-error enrichment attachment —
+                            # inside the existing inner try; the helper's totality
+                            # swallows any enrichment exception, so a done wake is
+                            # never converted into an error exit (D-06).
+                            return 2, _arc_result(
+                                _attach_parent_last_message(client, session_id, _res), arc)
                         return 0, _arc_result(_mk_result("done", "done", "api check after SSE error",
                                                          outcome=_match_outcome(sess, matched),
                                                          form_confirmed=form_confirmed), arc)

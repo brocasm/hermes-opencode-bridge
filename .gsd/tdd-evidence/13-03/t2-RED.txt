@@ -1,0 +1,15 @@
+# 13-03 Task 2 RED — 2026-12-11T21:12:34Z
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'enrichment or order_desc or code_points or strips_crlf or skips_idle or message_budget or in_stream_done' -q
+
+        assert code in (0, 2, 3) and code == 2
+        payload = json.loads(lines[0])
+        assert payload["status"] == "parent_supervising"
+        assert payload["fired_event"] == "session.execution.succeeded"
+>       assert payload["parent_last_message"] == "handoff before going idle"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'parent_last_message'
+
+tests/test_watcher.py:1206: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_watcher.py::test_parent_last_message_in_stream_done - KeyEr...
+1 failed, 8 passed, 85 deselected in 0.50s
