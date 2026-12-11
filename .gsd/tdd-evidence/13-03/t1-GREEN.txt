@@ -1,0 +1,8 @@
+# 13-03 Task 1 GREEN — 2026-12-11T21:10:12Z
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'parent_last_message' -x -q
+..                                                                       [100%]
+2 passed, 85 deselected in 0.38s
+
+# source gate:
+missing: []
+# measured serialized wake length: 887 chars (exit 2, one line)

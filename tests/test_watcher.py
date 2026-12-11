@@ -118,7 +118,14 @@ class _FakeWatcherClient:
                  # malformed data lines); ``log_exc`` raises at open. Defaults
                  # keep the pre-10-07 suite untouched: no frames, no requests.
                  log_status=200, log_content_type="text/event-stream",
-                 log_frames=None, log_exc=None, log_requests=None, log_raw=None):
+                 log_frames=None, log_exc=None, log_requests=None, log_raw=None,
+                 # WAKE-12 (13-03): /session/<id>/message route (the
+                 # parent_last_message enrichment source). ``messages`` is the
+                 # canned ``data`` list (defaults to [] so untouched tests keep
+                 # their current behaviour); ``messages_exc`` raises at GET;
+                 # ``messages_status`` answers with a non-2xx (raise_for_status
+                 # raises in the caller). Additive only (D-07).
+                 messages=None, messages_exc=None, messages_status=200):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.forms = forms if forms is not None else []
@@ -178,6 +185,12 @@ class _FakeWatcherClient:
         self.log_exc = log_exc
         self.log_requests = log_requests if log_requests is not None else []
         self.log_raw = log_raw
+        # WAKE-12 (13-03): /message route state + recorders (additive).
+        self.messages = messages
+        self.messages_exc = messages_exc
+        self.messages_status = messages_status
+        self.message_attempts = 0
+        self.message_requests = []
 
     def __enter__(self):
         return self
@@ -240,6 +253,21 @@ class _FakeWatcherClient:
             else:
                 forms = self.forms_by_session.get(sid, self.forms)
             return _FakeResp(payload={"data": forms})
+        # WAKE-12 (13-03): GET /session/<id>/message?order=desc — the
+        # parent_last_message enrichment source. Matched on the QUERY-STRIPPED
+        # path suffix BEFORE the generic /session/<id> fallback below, so a
+        # /message GET can never be served the session payload. The RAW path
+        # (query included) is recorded so the ?order=desc pin is observable.
+        _raw = path.split("?", 1)[0]
+        if _raw.endswith("/message"):
+            self.message_attempts += 1
+            self.message_requests.append(path)
+            sid = _path_session_id(_raw)
+            if self.messages_exc is not None:
+                raise self.messages_exc
+            return _FakeResp(
+                payload={"data": self.messages if self.messages is not None else []},
+                status=self.messages_status)
         if self.session_exc is not None:
             raise self.session_exc
         return _FakeResp(payload={"data": self.session})
@@ -306,7 +334,9 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                   # WAKE-09 (10-07) replay-route pass-throughs.
                   log_status=200, log_content_type="text/event-stream",
                   log_frames=None, log_exc=None, log_requests=None,
-                  log_raw=None):
+                  log_raw=None,
+                  # WAKE-12 (13-03) /message route pass-throughs.
+                  messages=None, messages_exc=None, messages_status=200):
     """Patch watcher._client.build_client with a fake client; returns it."""
     fake = _FakeWatcherClient(session=session, forms=forms, frames=frames or [],
                               raw_lines=raw_lines, session_exc=session_exc,
@@ -328,7 +358,9 @@ def _mock_watcher(monkeypatch, frames=None, session=None, forms=None,
                               log_status=log_status,
                               log_content_type=log_content_type,
                               log_frames=log_frames, log_exc=log_exc,
-                              log_requests=log_requests, log_raw=log_raw)
+                              log_requests=log_requests, log_raw=log_raw,
+                              messages=messages, messages_exc=messages_exc,
+                              messages_status=messages_status)
     monkeypatch.setattr(watcher._client, "build_client", lambda **kw: fake)
     return fake
 
@@ -362,6 +394,19 @@ def _permission_asked_frame(session_id, request_id="per_1", action="read",
             "data": {"id": request_id, "sessionID": session_id, "action": action,
                      "resources": resources if resources is not None
                      else ["/root/project/README.md"]}}
+
+
+def _message_entry(entry_id, text, entry_type="assistant"):
+    """One GET /session/<id>/message ``data`` entry (WAKE-12 / 13-03).
+
+    Mirrors the locked route shape: ``id`` (A1 [ASSUMED] offline — the live
+    entry id stands in for the real server id), ``type`` and ``content[]``
+    with a single ``type:text`` part. ``entry_type`` is overridable so the
+    skip rules (synthetic ``idle`` entries, ``reasoning`` parts) can be
+    exercised.
+    """
+    return {"id": entry_id, "type": entry_type,
+            "content": [{"type": "text", "text": text}]}
 
 
 def test_tracer_watch_to_wake_one_line(monkeypatch, capsys, watches_dir):
@@ -993,6 +1038,76 @@ def test_parent_supervising_payload_budget_concise(monkeypatch, capsys,
     assert len(line) <= 1000, f"concise budget blown: {len(line)} chars"
     assert fake.posts == [], "classification path is read-only (AF-7)"
     assert not any(p.endswith("/children") for p in fake.get_paths)
+
+
+def test_parent_last_message_picks_newest_assistant(monkeypatch, watches_dir):
+    """13-03 Task 1 unit: `_parent_last_message` returns the NEWEST assistant
+    text + id from a newest-first fixture, and (None, None) for an empty list,
+    a non-list `data`, and a list without assistant text. The route's `data`
+    is flat NEWEST-FIRST — the scan runs front-to-back, never `reversed()`."""
+    fake = _mock_watcher(monkeypatch, messages=[
+        _message_entry("msg_new", "NEWEST"),
+        _message_entry("msg_old", "OLDEST"),
+    ])
+    assert watcher._parent_last_message(fake, "ses_a") == ("NEWEST", "msg_new")
+    # Empty message list -> omission (never fabrication).
+    fake_empty = _FakeWatcherClient(messages=[])
+    assert watcher._parent_last_message(fake_empty, "ses_a") == (None, None)
+    # Non-list `data` -> omission.
+    fake_nolist = _FakeWatcherClient(messages="not-a-list")
+    assert watcher._parent_last_message(fake_nolist, "ses_a") == (None, None)
+    # No assistant text anywhere -> omission.
+    fake_noa = _FakeWatcherClient(messages=[
+        _message_entry("msg_u", "hello", entry_type="user")])
+    assert watcher._parent_last_message(fake_noa, "ses_a") == (None, None)
+
+
+def test_parent_last_message_enrichment_arm_time(monkeypatch, capsys,
+                                                 watches_dir):
+    """13-03 Task 1 tracer (WAKE-12/AC2, issue-#9 shape): arming on a terminal
+    parent with an active child emits ONE `parent_supervising` line carrying
+    `parent_last_message` (the newest assistant text, starting with
+    `**Nyquist auditor en cours**`) and `parent_last_message_id`, fetched from
+    `GET /session/ses_a/message?order=desc` — zero POSTs, stream never opened.
+    MEASURED serialized length of the one-line wake: 887 chars (inside the
+    1000-char concise budget with the enrichment riding)."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    fake = _mock_watcher(
+        monkeypatch, session=parent,
+        sessions=[parent, active_child],
+        forms=[], frames=[],
+        messages=[
+            _message_entry("msg_2",
+                           "**Nyquist auditor en cours** — phase 12 wave 2 "
+                           "verification, no re-prompt needed."),
+            _message_entry("msg_1", "older handoff text"),
+        ])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3) and code == 2
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert (payload.get("tree") or {}).get("children"), \
+        "tree.children still rides (13-02 classification untouched)"
+    assert payload["parent_last_message"].startswith("**Nyquist auditor en cours**")
+    assert payload["parent_last_message_id"] == "msg_2"
+    # The enrichment source is the pinned route, fetched exactly once, and the
+    # /message branch is matched BEFORE the generic /session/<id> fallback
+    # (a session payload could never masquerade as message data).
+    assert fake.message_requests == ["/session/ses_a/message?order=desc"]
+    assert fake.message_attempts == 1
+    assert fake.posts == [], "enrichment path is read-only (AF-7)"
+    assert fake.stream_opened is False
 
 
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):

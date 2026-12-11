@@ -639,6 +639,102 @@ def _safe_line(value, limit=300):
     return text
 
 
+# WAKE-12 (13-03 / D-05/AC2): the parent_last_message enrichment bounds.
+# The message text is capped at 600 CODE POINTS (Python `str` length, never
+# UTF-8 bytes) so the single-line JSON contract can never break; the entry id
+# is server data written into the payload, so it gets the same bounded
+# single-line treatment. NOT _safe_line's 300 default — that bound belongs to
+# `detail` and its callers depend on it (do not edit _safe_line).
+_PARENT_MESSAGE_LIMIT = 600
+_PARENT_MESSAGE_ID_LIMIT = 200
+
+
+def _parent_last_message(client, session_id):
+    """``(text | None, message_id | None)`` — the parent's newest handoff text.
+
+    WAKE-12 (13-03): ONE GET ``/session/{id}/message?order=desc`` through the
+    EXISTING client (the ``_session_payload`` shape). TOTAL (D-06): returns
+    ``(None, None)`` on EVERY failure — raise at GET, non-2xx, unparseable
+    body, non-list ``data``, entries without ``content[]``, missing text — and
+    never raises; the caller degrades to omission, never fabrication.
+
+    Selection (SPEC R2, locked): the route's ``data`` is flat NEWEST-FIRST, so
+    the scan runs FRONT to BACK (never ``reversed()``); synthetic ``type:
+    idle`` entries and ``type: reasoning`` parts never contribute text; the
+    newest assistant entry that HAS a ``type:text`` part wins; there is NO
+    ``finish`` gate (OQ4). The qualifying parts join with ``"\\n"`` (the
+    ``_extract_final_text`` join shape), CR/LF are replaced with spaces, and
+    the text is sliced to ``_PARENT_MESSAGE_LIMIT`` CODE POINTS. An absent or
+    non-string entry ``id`` omits ONLY the id field (A1) — the text still
+    rides. No clock, no filesystem, no I/O beyond the single GET.
+    """
+    try:
+        bad = _validate_session_id_generic(session_id)
+        if bad is not None:
+            return (None, None)
+        resp = client.get(f"/session/{session_id}/message?order=desc")
+        resp.raise_for_status()
+        payload = resp.json()
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return (None, None)
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("type") == "idle":
+                continue  # synthetic entry (named explicitly by the SPEC)
+            if entry.get("type") != "assistant":
+                continue
+            content = entry.get("content")
+            if not isinstance(content, list):
+                continue
+            parts = [str(p["text"]).strip()
+                     for p in content
+                     if isinstance(p, dict) and p.get("type") == "text"
+                     and isinstance(p.get("text"), str)
+                     and p.get("text").strip()]
+            if not parts:
+                continue  # no qualifying part: try the next (older) entry
+            text = "\n".join(parts)
+            text = text.replace("\r", " ").replace("\n", " ")
+            text = text[:_PARENT_MESSAGE_LIMIT]
+            if not text:
+                return (None, None)
+            raw_id = entry.get("id")
+            message_id = (_safe_line(raw_id, limit=_PARENT_MESSAGE_ID_LIMIT)
+                          if isinstance(raw_id, str) and raw_id.strip()
+                          else None)
+            return (text, message_id)
+        return (None, None)
+    except Exception:
+        return (None, None)
+
+
+def _attach_parent_last_message(client, session_id, result):
+    """The ONLY attachment point for the WAKE-12 enrichment (13-03).
+
+    No-op (``return result``) unless ``result["status"] ==
+    "parent_supervising"`` — no I/O on any other wake, so plain
+    done/blocked/timeout payloads stay byte-identical (AC3 untouched by
+    construction). TOTAL (D-06): any enrichment failure omits BOTH fields and
+    the wake is still emitted exactly once with the same exit code. Never
+    touches status/matched/detail/outcome/tree or the exit code; never sets an
+    empty-string or null enrichment key (``_build_payload`` emits only
+    ``is not None`` values).
+    """
+    if result.get("status") != "parent_supervising":
+        return result
+    try:
+        text, message_id = _parent_last_message(client, session_id)
+    except Exception:
+        return result
+    if text is not None:
+        result["parent_last_message"] = text
+    if message_id is not None:
+        result["parent_last_message_id"] = message_id
+    return result
+
+
 def resolve_tree(sessions, root, now_ms=None, max_age_ms=TREE_MAX_AGE_MS):
     """Descendant closure of `root` — pure port of the retired jq resolver.
 
@@ -2375,7 +2471,11 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                 _res["tree_children"] = _children
                 _res["tree_resolved"] = _resolved
                 _res["tree_coverage"] = _coverage
-                return 2, _arc_result(_res, arc)
+                # WAKE-12 (13-03): the enrichment attachment point — total,
+                # omission-only (D-06); the status guard makes it inert on
+                # every other wake.
+                return 2, _arc_result(
+                    _attach_parent_last_message(client, session_id, _res), arc)
             return 0, _arc_result(_mk_result("done", "done", "already in target state",
                                              outcome=_match_outcome(initial, matched),
                                              form_confirmed=form_confirmed), arc)
@@ -2708,6 +2808,16 @@ def _build_payload(result, session_id, until):
         # the arc enrichment; the GATE-01 tail below still follows it. Absent
         # entirely when tree mode is off.
         payload["tree"] = result["tree"]
+    if result.get("parent_last_message") is not None:
+        # WAKE-12 (13-03) additive enrichment tail: the parent's newest handoff
+        # text (<=600 code points, CR/LF-free) and its entry id. Present ONLY on
+        # parent-supervising wakes (the only producer of these result keys), so
+        # the contractual ten keys and `tree` never move and a prefix truncation
+        # can never eat a contractual key. Emitted only when not None — an
+        # enrichment failure omits BOTH keys, never a null/empty field (D-06).
+        payload["parent_last_message"] = result["parent_last_message"]
+    if result.get("parent_last_message_id") is not None:
+        payload["parent_last_message_id"] = result["parent_last_message_id"]
     # --- GATE-01 (10-06) additive tail: gate / auto_answered / permission_id ---
     # Appended AFTER the contractual ten, the loop enrichment, stale and tree, so
     # a concise-mode truncation can never eat a contractual key. A wake with no
