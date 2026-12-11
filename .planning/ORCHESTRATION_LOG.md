@@ -109,6 +109,12 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **AC falsifiables** : 0 `workspace close` dans `test_smoke_e2e.py` ; cleanup par tab-scoped close uniquement ; assertion no-leftover sur le tab ; test offline RED→GREEN avec preuves ; suite ≥324/16 ; pas de re-smoke live. Fermeture de l'issue conditionnée à la vérification disque/Git de ces AC.
 
 
+### Clôture Gitea + ship — instruction PO (2026-12-11)
+
+- **PO : « Tu peux tout fermer et ship »** — clôture des issues initiales `#5/#7/#8/#9` avec commentaires de preuve (`4543`/`4544`/`4546`/`4547`), `closed_at: 23:11:55Z`. `#8` clos sur **décision PO explicite** avec caveat tracé : re-test live E-27/E-29 non fait (sync arbre installé + restart gateway = E-30, étape humaine). `#10` (enhancement distinct) et `#6` (déjà clos) hors périmètre. `#11` déjà fermée (`23:07:06Z`).
+- **État Git au ship** : branche `gsd/phase-13-wake-classification`, **282 commits devant `origin/dev`** (dev local déjà ahead 244 au départ du triage) ; `.planning/config.json` modifié (flag `_auto_chain_active`, hors pathspec, non commité). Tous les artefacts Phase 13 + fix tab-close sont sur la branche. Aucun merge/push effectué par le PM.
+- **Propriétaire ship = orchestrateur** via `/gsd-ship 13` (push + PR + review), PM pilote le bridge ; PO garde la décision finale de merge/publication.
+
 ### Clôture correction smoke tab-close — issue #11 (2026-12-11)
 
 - **Fix livré et vérifié** : `b690640` (RED test) · `648291a` (fix tab-scoped) · `4fa460f` (SUMMARY + state). `test_smoke_e2e.py` n'appelle plus `herdr workspace close` (grep : 0 appel, seulement 2 commentaires documentant le bug) ; cleanup via `tools.close_session` → `herdr tab close`, assertion no-leftover sur le tab, docstring corrigée. `tests/test_smoke_cleanup.py` (7819 o) + preuves `.gsd/tdd-evidence/smoke-tab-close/t1-RED.txt` et `t1-GREEN.txt`. Suite offline **327 passed / 16 skipped** (plancher 324/16 préservé), 3 tests focalisés verts. Aucun re-smoke live, aucun merge/push.
