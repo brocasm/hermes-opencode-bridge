@@ -12,7 +12,7 @@
 | session get (`GET /session/{id}`) | INTEGRATE | |
 | session create (`POST /session`) | INTEGRATE | |
 | session prompt (`POST /session/{id}/prompt`) | INTEGRATE | |
-| session messages (`GET /session/{id}/message`) | INTEGRATE | |
+| session messages (`GET /session/{id}/message`) | INTEGRATE | parent-supervising wake enrichment (WAKE-12/13-03): reads the parent's newest assistant `type:text` parts with `?order=desc` to populate `parent_last_message` + `parent_last_message_id` — bounded to 600 code points with CR/LF stripped, synthetic `idle` entries and `reasoning` parts skipped, omission-only on failure (never a retry, never a fabricated value) |
 | pending form list (`GET /session/{id}/form`) | INTEGRATE | |
 | form reply (`POST /session/{id}/form/{form_id}/reply`) | INTEGRATE | |
 | session command (`POST /session/{id}/command`) | OPT-OUT | not needed yet — slash commands are never sent as prompt text; a later phase may adopt it |
