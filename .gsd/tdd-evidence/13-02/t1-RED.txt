@@ -1,0 +1,28 @@
+command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'active_children or parent_supervising_arm_time' -q
+head: f2b475a6008413902f2173be23f526524004803b (plugin/ untouched — RED phase, tests first)
+
+                        "agent": "gsd-nyquist-auditor",
+                        "time": {"created": now - 8000, "busy": now - 4000,
+                                 "updated": now - 1000}}
+        terminal_child = {"id": "ses_child_done", "parentID": "ses_a",
+                          "outcome": "succeeded",
+                          "time": {"busy": now - 9000, "idle": now - 8000,
+                                   "updated": now - 7000}}
+        fake = _mock_watcher(monkeypatch, session=parent,
+                             sessions=[parent, active_child, terminal_child],
+                             forms=[], frames=[])
+        code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+        out = capsys.readouterr().out
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+        assert code in (0, 2, 3), f"exit code outside the frozen set: {code}"
+>       assert code == 2, "a supervising parent wakes on exit 2 (stale precedent)"
+E       AssertionError: a supervising parent wakes on exit 2 (stale precedent)
+E       assert 0 == 2
+
+tests/test_watcher.py:739: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_watcher.py::test_active_children_strict_updated_adjacency
+FAILED tests/test_watcher.py::test_active_children_terminal_outcome_never_active
+FAILED tests/test_watcher.py::test_parent_supervising_arm_time_wake - Asserti...
+3 failed, 1 passed, 76 deselected in 0.54s

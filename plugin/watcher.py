@@ -199,6 +199,9 @@ _REARM_BY_STATUS = {
     # WAKE-11 / D-08 (additive on exit 2): a frozen session is a labeled
     # non-event — never re-arm blindly from it.
     "stale": "drop",
+    # WAKE-12 (13-02, additive on exit 2): an idle parent still supervising
+    # an active child — re-arming would duplicate the in-flight delegation.
+    "parent_supervising": "drop",
 }
 
 # Human-readable guidance, plugin-authored constants only (T-9-02): server-
@@ -219,6 +222,14 @@ _NEXT_ACTION_BY_STATUS = {
               "frozen. Inspect the session state (list_sessions / session "
               "messages / list_pending_forms) and decide whether to re-arm; "
               "never auto re-arm."),
+    # WAKE-12 (13-02, plugin-authored constant, T-9-02: no interpolated id,
+    # agent name or server text): the parent is idle ONLY while supervising
+    # an active child — forbid BOTH re-prompting and re-arming, point at the
+    # additive tree.children list.
+    "parent_supervising": ("Parent is idle only while supervising an active "
+                           "child session — do NOT re-prompt the parent and "
+                           "do NOT re-arm this watch; read tree.children for "
+                           "the active child and follow it there."),
 }
 
 # Unconfirmed blocked (form check failed every attempt, D-07/T-9-04): the
@@ -267,6 +278,12 @@ _NEXT_ACTION_PERMISSION_ESCALATION = (
 
 # Detail sentence for a sweep wake — module-authored, no interpolated id.
 _SWEEP_BLOCKED_DETAIL = "arm-time tree sweep: pending gate on a session-tree member"
+
+# Detail sentence for a parent-supervising wake (WAKE-12 / 13-02) —
+# module-authored fixed string, NO interpolated session id, agent name or
+# server text (T-13-03).
+_PARENT_SUPERVISING_DETAIL = ("parent supervising: an active child session "
+                              "is still running under this parent")
 
 # The sweep member of the `tree` payload object when no sweep ran (a refresh
 # path that never reached the sweep): stated degraded, never a silent zero.
@@ -823,7 +840,101 @@ def _refresh_tree_members(watched, tree_state, client):
         tree_state["arm_high_water"] = min(_tree_high_water(sessions, watched), _now_ms())
 
 
-def _attach_tree(result, tree_state):
+def _active_children(sessions, members, parent_idle):
+    """The ACTIVE descendants of the parent — PURE classifier (WAKE-12).
+
+    No client, no I/O, no clock. `sessions` is the parsed GET /session list
+    (or its ``{"data": [...]}`` wrapper), `members` the resolved descendant
+    id set from the WAKE-10 scan, `parent_idle` the parent's numeric
+    ``time.idle``. An entry is an active child iff ALL of:
+
+    - its ``id`` is in `members` (the WAKE-10 descendant closure);
+    - ``parentID`` is a non-empty ``str``;
+    - ``outcome`` is falsy — a terminal outcome is NEVER active, checked
+      before any timestamp (SPEC Edge Coverage unclassified/R3);
+    - ``time.busy`` is numeric and non-bool;
+    - ``time.idle`` is absent/None/non-numeric (a child with an idle marker
+      is not active);
+    - ``time.updated`` is numeric non-bool AND STRICTLY greater than
+      ``parent_idle`` — equality never corroborates (SPEC Edge Coverage
+      adjacency/R1).
+
+    Returns ``[{"id": <session id>, "agent": <agent str or None>}]`` in
+    discovery order (order is not contractual — membership and count are).
+    Any unusable input yields ``[]``; nothing is ever fabricated.
+    """
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data")
+    if not isinstance(sessions, list):
+        return []
+    if members is None:
+        return []
+    if isinstance(parent_idle, bool) or not isinstance(parent_idle, (int, float)):
+        return []
+    out = []
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("id")
+        try:
+            if sid not in members:
+                continue
+        except TypeError:
+            return []
+        pid = entry.get("parentID")
+        if not isinstance(pid, str) or not pid:
+            continue
+        if entry.get("outcome"):
+            continue
+        t = entry.get("time")
+        if not isinstance(t, dict):
+            continue
+        busy = t.get("busy")
+        if isinstance(busy, bool) or not isinstance(busy, (int, float)):
+            continue
+        idle = t.get("idle")
+        if (isinstance(idle, (int, float)) and not isinstance(idle, bool)):
+            continue
+        updated = t.get("updated")
+        if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+            continue
+        if not updated > parent_idle:
+            continue
+        agent = entry.get("agent")
+        out.append({"id": sid, "agent": agent if isinstance(agent, str) else None})
+    return out
+
+
+def _supervising_children(client, session_id, session, tree_state=None):
+    """``(children, resolved_count, coverage)`` — best-effort glue (WAKE-12).
+
+    Reads ``parent_idle`` from the SAME `session` row the done verdict came
+    from (never a re-fetch, no second tree mechanism). Resolves the
+    descendant set through the EXISTING WAKE-10 mechanism
+    (``_resolve_tree_members`` — one GET /session parentID scan; never
+    ``/session/{id}/children``, never ``/session/status``, AC4). TOTAL: any
+    failure returns ``([], 0, "degraded")`` — classification can never fail
+    or delay-forever a wake (a failed scan yields plain ``done``).
+    ``tree_state`` may be None (non-tree watch); it is not required.
+    """
+    try:
+        if not isinstance(session, dict):
+            return [], 0, "degraded"
+        t = session.get("time")
+        parent_idle = t.get("idle") if isinstance(t, dict) else None
+        if (isinstance(parent_idle, bool)
+                or not isinstance(parent_idle, (int, float))):
+            return [], 0, "degraded"
+        members, coverage, sessions = _resolve_tree_members(client, session_id)
+        if coverage != "full" or sessions is None:
+            return [], 0, "degraded"
+        children = _active_children(sessions, members, parent_idle)
+        return children, len(members), coverage
+    except Exception:
+        return [], 0, "degraded"
+
+
+def _attach_tree(result, tree_state, session_id=None):
     """Attach the additive tree object; a no-op when tree mode is off.
 
     The object is appended AFTER the ten contractual keys (and after the
@@ -831,8 +942,26 @@ def _attach_tree(result, tree_state):
     truncation can never eat a contractual key. Coverage rides on EVERY
     exit — including the cancelled/displaced one — so a cancelled tree
     watch still says what it covered (D-12: never silent).
+
+    WAKE-12 (13-02): when the result carries ``tree_children`` (>= 1 active
+    child), ``children`` rides LAST inside ``tree`` — for a tree watch as
+    the sixth member, or (tree_state None) as a SYNTHESIZED tree object
+    carrying only the coverage shape + the children. With zero active
+    children the payload is byte-for-byte the pre-change one: no ``tree``
+    key on a non-tree arm, the same five keys on a tree arm (AC3).
     """
+    children = result.get("tree_children")
     if tree_state is None:
+        if not children:
+            return result
+        result["tree"] = {
+            "root": session_id,
+            "resolved": result.get("tree_resolved", 0),
+            "coverage": result.get("tree_coverage", "degraded"),
+            "fired_session_id": None,
+            "sweep": dict(_EMPTY_SWEEP),
+            "children": children,
+        }
         return result
     result["tree"] = {
         "root": tree_state["root"],
@@ -845,6 +974,10 @@ def _attach_tree(result, tree_state):
         # rather than claiming a clean scan it never ran.
         "sweep": tree_state.get("sweep") or dict(_EMPTY_SWEEP),
     }
+    if children:
+        # WAKE-12: children LAST inside tree — present only with >= 1 active
+        # child (membership + count contractual, order not).
+        result["tree"]["children"] = children
     return result
 
 
@@ -1750,7 +1883,7 @@ def _run_core(session_id, until, timeout_ms, loop_through_blocked=False,
                               watch_id=watch_id, state=state, tree=tree,
                               tree_state=tree_state, watched={session_id},
                               stale_after_ms=stale_after_ms)
-    return code, _attach_tree(result, tree_state)
+    return code, _attach_tree(result, tree_state, session_id)
 
 
 def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
@@ -2185,6 +2318,22 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
 
         matched, form_confirmed = _check_api(client, session_id, until, session=initial)
         if matched == "done":
+            # WAKE-12 (13-02): before a plain done, check whether the parent
+            # still supervises an ACTIVE child — arm-time classification site
+            # (1 of 4; the other three are the in-stream DONE_EVENTS, SSE-close
+            # and SSE-error done returns). Best-effort: a failed scan yields
+            # the unchanged done wake below.
+            _children, _resolved, _coverage = _supervising_children(
+                client, session_id, initial, tree_state)
+            if _children:
+                _res = _mk_result("parent_supervising", "done",
+                                  _PARENT_SUPERVISING_DETAIL,
+                                  outcome=_match_outcome(initial, "done"),
+                                  form_confirmed=form_confirmed)
+                _res["tree_children"] = _children
+                _res["tree_resolved"] = _resolved
+                _res["tree_coverage"] = _coverage
+                return 2, _arc_result(_res, arc)
             return 0, _arc_result(_mk_result("done", "done", "already in target state",
                                              outcome=_match_outcome(initial, matched),
                                              form_confirmed=form_confirmed), arc)

@@ -594,6 +594,188 @@ def test_arm_already_done_exits_0(monkeypatch, capsys, watches_dir):
     assert fake.stream_opened is False, "arm-time match must not open the SSE stream"
 
 
+def test_ac3_byte_compat_zero_active_children(monkeypatch, capsys, watches_dir):
+    """13-02 AC3 golden: a terminal parent whose descendants are ALL terminal
+    wakes the byte-for-byte pre-change `done` line — no `children`, no
+    synthesized `tree` on a non-tree arm, `outcome` preserved. The expected
+    literal was captured at HEAD BEFORE any 13-02 source edit (13-VALIDATION
+    Wave-0 golden rule; SPEC Edge Coverage empty/R3)."""
+    _mock_watcher(
+        monkeypatch,
+        session={"id": "ses_a", "time": {"created": 1, "busy": 2, "idle": 3},
+                 "outcome": "succeeded"},
+        sessions=[
+            {"id": "ses_a", "time": {"created": 1, "busy": 2, "idle": 3},
+             "outcome": "succeeded"},
+            {"id": "ses_done_child", "parentID": "ses_a",
+             "outcome": "succeeded",
+             "time": {"busy": 200, "idle": 250, "updated": 999}},
+        ],
+        forms=[],
+        frames=[],
+    )
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    # The EXACT line HEAD printed for this fixture before any 13-02 source
+    # edit (captured 2026-12-11 at f2b475a; .gsd/tdd-evidence/13-02/
+    # t1-ac3-GOLDEN-PRE.txt). Byte-for-byte pin — AC3.
+    assert lines[0] == (
+        '{"status":"done","matched":"done","session_id":"ses_a",'
+        '"rearm":"drop","fired_event":null,"outcome":"succeeded",'
+        '"form_confirmed":null,"until":["done","blocked"],'
+        '"detail":"already in target state",'
+        '"next_action":"Do not re-arm; read the session outcome '
+        '(list_sessions / session messages).",'
+        '"catchup":"none","catchup_reason":"no-cursor"}'
+    )
+    assert code == 0
+
+
+def test_active_children_strict_updated_adjacency():
+    """13-02 (WAKE-12, SPEC Edge Coverage adjacency/R1): `time.updated`
+    STRICTLY after the parent `time.idle` corroborates an active child;
+    equal or older never does. A child with `time.idle`, a non-descendant
+    id, a missing/non-string parentID or a missing `busy` is never active."""
+    sessions = [
+        # active: updated 301 > parent idle 300
+        {"id": "c1", "parentID": "root",
+         "time": {"busy": 200, "updated": 301}},
+        # equal: updated 300 == parent idle 300 -> NOT active
+        {"id": "c2", "parentID": "root",
+         "time": {"busy": 200, "updated": 300}},
+        # older: updated 299 < 300 -> NOT active
+        {"id": "c3", "parentID": "root",
+         "time": {"busy": 200, "updated": 299}},
+        # idle set -> NOT active regardless of timestamps
+        {"id": "c4", "parentID": "root",
+         "time": {"busy": 200, "idle": 250, "updated": 999}},
+        # parentID absent -> NOT active (root, not a child)
+        {"id": "c5", "time": {"busy": 200, "updated": 999}},
+        # parentID None -> NOT active
+        {"id": "c6", "parentID": None,
+         "time": {"busy": 200, "updated": 999}},
+        # busy absent -> NOT active
+        {"id": "c7", "parentID": "root", "time": {"updated": 999}},
+        # busy bool (int subclass) -> NOT active
+        {"id": "c8", "parentID": "root",
+         "time": {"busy": True, "updated": 999}},
+        # updated bool -> NOT active
+        {"id": "c9", "parentID": "root",
+         "time": {"busy": 200, "updated": True}},
+        # non-descendant (id not in the resolved member set) -> skipped
+        {"id": "c10", "parentID": "root",
+         "time": {"busy": 200, "updated": 999}},
+    ]
+    members = {"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"}
+    out = watcher._active_children(sessions, members, 300)
+    assert [c["id"] for c in out] == ["c1"]
+    assert out[0]["agent"] is None  # missing agent -> None, never fabricated
+    # Unusable inputs yield [] (pure, defensive).
+    assert watcher._active_children(sessions, members, None) == []
+    assert watcher._active_children(sessions, members, True) == []
+    assert watcher._active_children(None, members, 300) == []
+    assert watcher._active_children(sessions, None, 300) == []
+
+
+def test_active_children_terminal_outcome_never_active():
+    """13-02 (WAKE-12, SPEC Edge Coverage unclassified/R3): a descendant
+    with a terminal `outcome` is NEVER active regardless of its timestamps
+    — the outcome check runs before any timestamp comparison."""
+    sessions = [
+        {"id": "t1", "parentID": "root", "outcome": "succeeded",
+         "time": {"busy": 200, "updated": 999}},
+        {"id": "t2", "parentID": "root", "outcome": "failed",
+         "time": {"busy": 200, "idle": 300, "updated": 999}},
+        {"id": "t3", "parentID": "root", "outcome": "interrupted",
+         "time": {"busy": 200, "updated": 999}},
+    ]
+    members = {"t1", "t2", "t3"}
+    assert watcher._active_children(sessions, members, 300) == []
+    # Locked contract (13-02 <context>): ANY truthy `outcome` excludes the
+    # descendant — the outcome check runs before any timestamp comparison,
+    # so no outcome value can corroborate activity.
+    sessions2 = [{"id": "t4", "parentID": "root", "outcome": "running",
+                  "time": {"busy": 200, "updated": 999}}]
+    assert watcher._active_children(sessions2, {"t4"}, 300) == []
+    # Absent/None outcome keeps the row eligible (busy, no idle, fresh).
+    sessions3 = [{"id": "t5", "parentID": "root",
+                  "time": {"busy": 200, "updated": 999}}]
+    out = watcher._active_children(sessions3, {"t5"}, 300)
+    assert [c["id"] for c in out] == ["t5"]
+
+
+def test_parent_supervising_arm_time_wake(monkeypatch, capsys, watches_dir):
+    """13-02 Task 1 tracer (WAKE-12/AC1): arming on a terminal parent that
+    still supervises an ACTIVE child (the issue-#9 shape) wakes
+    parent_supervising on exit 2 — exactly one line, matched done, rearm
+    drop, tree.children carrying the active child, tree.resolved counting
+    every descendant, stream never opened, zero POSTs. Records the exact
+    serialized wake line to .gsd/tdd-evidence/13-02/
+    t1-ac1-WAKE-parent_supervising.txt and re-reads it (AC1 final clause:
+    a stale/truncated/reformatted artifact fails the test)."""
+    now = int(time.time() * 1000)
+    parent = {"id": "ses_a",
+              "time": {"created": now - 20000, "busy": now - 10000,
+                       "idle": now - 5000},
+              "outcome": "succeeded"}
+    active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                    "agent": "gsd-nyquist-auditor",
+                    "time": {"created": now - 8000, "busy": now - 4000,
+                             "updated": now - 1000}}
+    terminal_child = {"id": "ses_child_done", "parentID": "ses_a",
+                      "outcome": "succeeded",
+                      "time": {"busy": now - 9000, "idle": now - 8000,
+                               "updated": now - 7000}}
+    fake = _mock_watcher(monkeypatch, session=parent,
+                         sessions=[parent, active_child, terminal_child],
+                         forms=[], frames=[])
+    code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+    assert code in (0, 2, 3), f"exit code outside the frozen set: {code}"
+    assert code == 2, "a supervising parent wakes on exit 2 (stale precedent)"
+    payload = json.loads(lines[0])
+    assert payload["status"] == "parent_supervising"
+    assert payload["matched"] == "done"
+    assert payload["rearm"] == "drop"
+    assert payload["outcome"] == "succeeded"
+    assert payload["fired_event"] is None
+    assert payload["form_confirmed"] is None
+    tree = payload.get("tree") or {}
+    children = tree.get("children") or []
+    assert children == [{"id": "ses_child_active",
+                         "agent": "gsd-nyquist-auditor"}]
+    assert tree.get("resolved") == 2, "resolved counts EVERY descendant"
+    assert fake.stream_opened is False
+    assert fake.posts == [], "classification path is read-only (AF-7)"
+    na = payload.get("next_action") or ""
+    assert na.strip(), "next_action must be plugin-authored and non-empty"
+    low = na.lower()
+    assert "re-prompt" in low, "next_action must forbid re-prompting"
+    assert "re-arm" in low, "next_action must forbid re-arming"
+    # AC1 artifact: record the exact serialized line verbatim, re-read it.
+    ev_dir = (Path(__file__).resolve().parents[1]
+              / ".gsd" / "tdd-evidence" / "13-02")
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    ev_path = ev_dir / "t1-ac1-WAKE-parent_supervising.txt"
+    ev_path.write_text(lines[0] + "\n", encoding="utf-8")
+    recorded = ev_path.read_text(encoding="utf-8")
+    rlines = [ln for ln in recorded.splitlines() if ln.strip()]
+    assert len(rlines) == 1, "the artifact holds exactly one line"
+    d = json.loads(rlines[0])
+    assert d["status"] == "parent_supervising"
+    assert d["matched"] == "done"
+    assert d["rearm"] == "drop"
+    assert isinstance(d.get("next_action"), str) and d["next_action"].strip()
+    k = (d.get("tree") or {}).get("children") or []
+    assert len(k) >= 1
+    assert all(isinstance(x, dict) and x.get("id") and "agent" in x
+               for x in k)
+
+
 def test_arm_already_blocked_exits_0(monkeypatch, capsys, watches_dir):
     """09-02-01 (WAKE-03): arming on an already-blocked session (a pending
     form) wakes immediately (exit 0, one line, form_confirmed true, re-arm-
