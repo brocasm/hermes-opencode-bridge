@@ -1604,15 +1604,16 @@ def _entry_sort_key(entry):
 def read_session_messages(params: dict | None = None, **kwargs) -> str:
     """Read a session's messages newest-first via exactly one GET (D-04).
 
-    Full-mode slice only (14-01): ``role`` / ``last_text_only`` /
-    ``include_tool_parts`` / ``full_text`` are declared in the schema but
-    their behavior lands in 14-02 / 14-03 — this handler implements NONE of
-    them and never claims them. Synthetic ``idle`` rows and non
-    assistant/user entries are excluded BEFORE sorting/slicing so ``limit``
-    counts real messages only (D-12, Pitfall 6). Independent handler: the
-    ``_extract_final_text`` / ``_last_assistant_text`` helpers are NOT reused
-    (NEG-4 — their finish gate, per-part strip and ``reversed()`` iteration
-    are the wrong contract here).
+    ``last_text_only: true`` returns the newest assistant text (14-02; no
+    finish gate). ``role`` / ``include_tool_parts`` / ``full_text`` are
+    declared in the schema; their behavior lands in 14-02 / 14-03 — this
+    handler implements NONE of the remaining ones and never claims them.
+    Synthetic ``idle`` rows and non assistant/user entries are excluded
+    BEFORE sorting/slicing so ``limit`` counts real messages only (D-12,
+    Pitfall 6). Independent handler: the ``_extract_final_text`` /
+    ``_last_assistant_text`` helpers are NOT reused (NEG-4 — their finish
+    gate, per-part strip and ``reversed()`` iteration are the wrong
+    contract here).
     """
     params = params or {}
     # 1-2. session_id — STRICT gate before ANY URL interpolation (D-06,
@@ -1650,6 +1651,28 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
         if not isinstance(items, list):
             return json.dumps({"status": "error",
                                "detail": "unexpected messages payload"})
+        # 6b. last_text_only view (14-02, D-03/D-04/D-07): newest ASSISTANT
+        # entry carrying >=1 text part, chosen by (time.created, id)
+        # descending — NOT "the last server entry" (server order is not
+        # guaranteed newest-first, Pitfall 4). No finish gate; tool- or
+        # reasoning-only entries are ineligible by construction; idle rows
+        # are excluded (the assistant-only predicate subsumes D-12 here).
+        # Independent of _extract_final_text / _last_assistant_text (NEG-4).
+        if last_text_only:
+            candidates = [e for e in items
+                          if isinstance(e, dict)
+                          and e.get("type") == "assistant"
+                          and _entry_text(e) != ""]
+            if not candidates:
+                # Structured empty — exactly two keys, nothing fabricated
+                # (D-07/NEG-3).
+                return json.dumps({"status": "empty",
+                                   "session_id": session_id})
+            best = max(candidates, key=_entry_sort_key)
+            return json.dumps({"status": "ok", "session_id": session_id,
+                               "text": _entry_text(best),
+                               "created": _entry_created_ms(best),
+                               "message_id": best.get("id")})
         # 7. Filter BEFORE sort/slice (Pitfall 6): skip non-dict entries,
         # synthetic idle rows (defence-in-depth, D-12) and any type outside
         # assistant/user (A3).
