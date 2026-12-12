@@ -275,3 +275,66 @@ def test_missing_session_id_returns_structured_error(monkeypatch):
     assert out["status"] == "error"
     assert fake.get_paths == []
     assert fake.posts == []
+
+
+# --- Task 3: mixed message shapes (user top-level text, absent timestamps,
+# --- empty content) — A1/A3/A4 carry-over, D-01/D-07, Pitfall 5.
+
+def test_user_message_top_level_text_returned(monkeypatch):
+    # User entries carry a TOP-LEVEL text string, not content[] (A4,
+    # Pitfall 3): the handler must still return that exact string.
+    entries = [
+        _msg("u_1", top_text="hello from user", created=100,
+             entry_type="user"),
+        _msg("m_1", texts=["assistant reply"], created=200),
+    ]
+    out, _ = _call(monkeypatch, {"data": entries},
+                   {"session_id": "ses_x"})
+    assert out["status"] == "ok"
+    by_id = {m["id"]: m for m in out["messages"]}
+    assert by_id["u_1"]["text"] == "hello from user"
+    assert by_id["u_1"]["role"] == "user"
+    # Newest-first order holds across entries with and without content[].
+    assert [m["id"] for m in out["messages"]] == ["m_1", "u_1"]
+
+
+def test_missing_or_non_numeric_created_is_none(monkeypatch):
+    # Absent time key, string created, and JSON true created all yield
+    # created None — never a fabricated timestamp (A1, Pitfall 5: bool
+    # subclasses int, so true is NOT a number).
+    entries = [
+        _msg("m_no_time", texts=["a"]),                       # no time key
+        _msg("m_str", texts=["b"], created="not-a-number"),  # string
+        _msg("m_bool", texts=["c"], created=True),           # bool trap
+        _msg("m_real", texts=["d"], created=999),
+    ]
+    out, _ = _call(monkeypatch, {"data": entries},
+                   {"session_id": "ses_x"})
+    assert out["status"] == "ok"
+    assert out["count"] == 4
+    by_id = {m["id"]: m for m in out["messages"]}
+    assert by_id["m_no_time"]["created"] is None
+    assert by_id["m_str"]["created"] is None
+    assert by_id["m_bool"]["created"] is None
+    assert by_id["m_real"]["created"] == 999
+    # Entries lacking timestamps sort as the oldest; the real one is newest.
+    assert out["messages"][0]["id"] == "m_real"
+
+
+def test_assistant_message_without_content_yields_empty_text(monkeypatch):
+    # content absent OR [] → text "" and the message is STILL returned
+    # (no crash, no dropped message, no fabricated text).
+    entries = [
+        _msg("m_no_content", texts=[], created=100),  # content omitted
+        {"id": "m_empty_list", "type": "assistant",
+         "time": {"created": 150}, "content": []},   # explicit empty list
+        _msg("m_real", texts=["x"], created=200),
+    ]
+    out, _ = _call(monkeypatch, {"data": entries},
+                   {"session_id": "ses_x"})
+    assert out["status"] == "ok"
+    assert out["count"] == 3
+    by_id = {m["id"]: m for m in out["messages"]}
+    assert by_id["m_no_content"]["text"] == ""
+    assert by_id["m_empty_list"]["text"] == ""
+    assert by_id["m_real"]["text"] == "x"
