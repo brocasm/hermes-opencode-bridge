@@ -9,6 +9,11 @@ INSTALLED_PLUGIN_DIR = Path.home() / ".hermes" / "plugins" / "hermes-opencode-br
 PLUGIN_DIR = REPO_PLUGIN_DIR if REPO_PLUGIN_DIR.is_dir() else INSTALLED_PLUGIN_DIR
 sys.path.insert(0, str(PLUGIN_DIR))
 
+# Repo-first imports so identity assertions below compare against the same
+# module objects plugin/__init__.py resolves (conftest.py does the same).
+import schemas  # noqa: E402
+import tools  # noqa: E402
+
 
 def test_plugin_yaml_exists():
     p = PLUGIN_DIR / "plugin.yaml"
@@ -31,10 +36,10 @@ def test_register_exposes_tool():
             calls.append(kwargs)
 
     mod.register(FakeCtx())
-    # D-02 locked tool-count contract: exactly 12 registered tools since
-    # phase 10-02 (cancel_watch + list_watches added; permission tools stay
-    # CLI-only, never registered). Phase 12's deploy gate asserts this count.
-    assert len(calls) == 12
+    # DOE-08/AC8 (phase 14) supersedes the phase-10 D-02 "12 tools" lock:
+    # read_session_messages is the 13th registered tool (permission tools
+    # stay CLI-only, never registered). The deploy gate asserts this count.
+    assert len(calls) == 13
     assert calls[0]["name"] == "health_check"
     assert callable(calls[0]["handler"])
     assert calls[1]["name"] == "list_sessions"
@@ -43,6 +48,12 @@ def test_register_exposes_tool():
     assert callable(calls[2]["handler"])
     assert calls[3]["name"] == "answer_form"
     assert callable(calls[3]["handler"])
+    # Phase 14-01 addition (DOE-01): the 13th registration wires the new
+    # schema + handler verbatim.
+    assert calls[12]["name"] == "read_session_messages"
+    assert callable(calls[12]["handler"])
+    assert calls[12]["handler"] is tools.read_session_messages
+    assert calls[12]["schema"] is schemas.READ_SESSION_MESSAGES_SCHEMA
 
 
 def test_register_exposes_subscribe_events():
