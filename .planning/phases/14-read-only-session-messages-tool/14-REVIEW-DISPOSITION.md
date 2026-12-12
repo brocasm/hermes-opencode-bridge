@@ -5,19 +5,19 @@ titles: json
 findings:
   - id: IN-01
     severity: info
-    disposition: open
+    disposition: fixed
     title: "Boolean flags are consumed truthiness-style without type validation"
   - id: IN-02
     severity: info
-    disposition: open
+    disposition: fixed
     title: "`_entry_sort_key` can raise TypeError on a non-string message id"
   - id: IN-03
     severity: info
-    disposition: open
+    disposition: fixed
     title: "Stale metrics in root README — line count and suite count (extended by the WR-02 fix)"
   - id: IN-04
     severity: info
-    disposition: open
+    disposition: fixed
     title: "New `limit` null-resolution behavior is undocumented on the schema/README surfaces"
   - id: WR-01
     severity: warning
@@ -27,7 +27,7 @@ findings:
     severity: warning
     disposition: fixed
     title: "`limit: null` is rejected while sibling optional params resolve `null` to defaults"
-open: 4
+open: 0
 total: 6
 recorded: 2026-12-12T14:45:21.199Z
 ---
@@ -36,12 +36,14 @@ recorded: 2026-12-12T14:45:21.199Z
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| IN-01 | info | open | - |
-| IN-02 | info | open | - |
-| IN-03 | info | open | - |
-| IN-04 | info | open | - |
+| IN-01 | info | fixed | c7d078c — strict isinstance-bool guards for last_text_only/include_tool_parts/full_text (defaults preserved, zero requests on non-bool) + named tests |
+| IN-02 | info | fixed | d4530d4 — str() coercion of message id in _entry_sort_key + named tie-break test |
+| IN-03 | info | fixed | 5e1eaf5 — root README metrics refreshed to measured values (tools.py 2230 lines, 373 passed / 16 skipped) |
+| IN-04 | info | fixed | 6c8a40b — limit explicit-null-resolves-to-default-5 documented on schemas.py + plugin/README.md |
 | WR-01 | warning | fixed | 14-REVIEW-FIX.iter2.md (not in the current review) |
 | WR-02 | warning | fixed | 14-REVIEW-FIX.iter2.md (not in the current review) |
+
+Zero-debt triage (PM decision, 2026-12-12): all four Info findings fixed post-verification; final suite 373 passed / 16 skipped / 0 failed; tool registration count 13; no deferred rows.
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
