@@ -1555,6 +1555,245 @@ def _last_assistant_text(session_id: str) -> str | None:
         return _extract_final_text(items if isinstance(items, list) else [])
 
 
+# --- read_session_messages (DOE-01..DOE-08) ---
+
+def _entry_created_ms(entry):
+    """Nested ``time.created`` epoch-ms of a message entry, or None.
+
+    Never fabricates a timestamp from position or arrival order (A1).
+    A bool is NOT a timestamp — bool subclasses int, so it is rejected
+    BEFORE the int check (Pitfall 5).
+    """
+    if not isinstance(entry, dict):
+        return None
+    time = entry.get("time")
+    if not isinstance(time, dict):
+        return None
+    created = time.get("created")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        return None
+    return created
+
+
+def _entry_text(entry):
+    """Verbatim text of a message entry: ``content[]`` text parts joined
+    with ``"\\n"`` in server order (D-01 — no strip, no truncation), falling
+    back to the top-level ``text`` string for user-shape entries (A4),
+    else ``""`` (no fabrication, NEG-3)."""
+    if not isinstance(entry, dict):
+        return ""
+    content = entry.get("content")
+    texts = [p["text"] for p in content
+             if isinstance(p, dict) and p.get("type") == "text"
+             and isinstance(p.get("text"), str)] if isinstance(content, list) else []
+    if texts:
+        return "\n".join(texts)
+    top = entry.get("text")
+    if isinstance(top, str):
+        return top
+    return ""
+
+
+def _entry_tool_parts(entry):
+    """Verbatim tool-part view of an entry: one ``{"name", "status"}`` dict
+    per ``content[]`` part with ``type == "tool"``, in server order (D-11).
+
+    ``name`` is read from the part top level; ``status`` from ``state`` when
+    ``state`` is a dict, else None (A2 — a top-level ``status`` on the part
+    is IGNORED). Only those two keys are copied — tool state bodies, text
+    and reasoning parts never enter this list (T-14-12). A tool-free (or
+    non-dict / content-less) entry yields ``[]`` — nothing fabricated
+    (NEG-3)."""
+    if not isinstance(entry, dict):
+        return []
+    content = entry.get("content")
+    if not isinstance(content, list):
+        return []
+    parts = []
+    for p in content:
+        if not isinstance(p, dict) or p.get("type") != "tool":
+            continue
+        state = p.get("state")
+        parts.append({"name": p.get("name"),
+                      "status": state.get("status")
+                      if isinstance(state, dict) else None})
+    return parts
+
+
+def _entry_sort_key(entry):
+    """(created, id) tuple consumed with reverse=True: created descending,
+    equal timestamps broken deterministically by message id descending
+    (D-10, A7). Missing timestamps sort as oldest (None -> 0). The id is
+    coerced to str (IN-02) so a numeric id mixed with string ids cannot
+    raise TypeError in the tuple comparison — the ordering stays total."""
+    return (_entry_created_ms(entry) or 0, str(entry.get("id") or ""))
+
+
+def _compact_text(text: str) -> str:
+    """Single-line-safe view (D-02, ``full_text: false``): collapse CR/LF,
+    tabs and whitespace runs to single spaces. Collapse-only — no slicing,
+    no length cap, never truncates (NEG-2)."""
+    return " ".join(text.split())
+
+
+# Closed role set (D-09): the full-mode predicate is data-driven off this
+# mapping. "all" (and the absent/None default) means assistant+user ONLY —
+# system/compaction/synthetic/skill/shell/switched rows never surface (A3).
+_ROLE_TYPES = {"assistant": ("assistant",),
+               "user": ("user",),
+               "all": ("assistant", "user")}
+
+
+def read_session_messages(params: dict | None = None, **kwargs) -> str:
+    """Read a session's messages newest-first via exactly one GET (D-04).
+
+    ``last_text_only: true`` returns the newest assistant text (14-02; no
+    finish gate). ``full_text: false`` returns a whitespace-collapsed,
+    single-line-safe view in both modes (14-02; never truncates).
+    ``role`` scopes the full-mode list to the closed set {assistant, user,
+    all} (14-03; validated before the fetch; ``last_text_only`` ignores it).
+    ``include_tool_parts: true`` decorates each full-mode message with a
+    verbatim ``tool_parts`` list of ``{name, status}`` objects (14-03;
+    status from the part's ``state`` or None, ``[]`` when tool-free; the
+    key is absent by default and ``last_text_only`` is unaffected).
+    Synthetic ``idle`` rows and non assistant/user entries are excluded
+    BEFORE sorting/slicing so ``limit`` counts real messages only (D-12,
+    Pitfall 6). Independent handler: the ``_extract_final_text`` /
+    ``_last_assistant_text`` helpers are NOT reused (NEG-4 — their finish
+    gate, per-part strip and ``reversed()`` iteration are the wrong
+    contract here).
+    """
+    params = params or {}
+    # 1-2. session_id — STRICT gate before ANY URL interpolation (D-06,
+    # T-10-17): invalid shape returns a structured error with ZERO requests.
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not session_id:
+        return json.dumps({"status": "error", "detail": "session_id is required"})
+    err = _validate_session_id(session_id)
+    if err:
+        return json.dumps({"status": "error", "detail": err})
+    # 3. limit — bool-is-int hazard checked FIRST (Pitfall 5); the named
+    # precision tests for every rejected type land in 14-03, this guard
+    # exists so the slice never crashes.
+    limit = params.get("limit", kwargs.get("limit", 5))
+    # An explicit JSON null resolves like the sibling optional params
+    # (role -> "all", full_text -> True): the documented default applies
+    # instead of a hard error. Only actual None hits this branch — True
+    # stays untouched and is still rejected by the bool-first guard below.
+    if limit is None:
+        limit = 5
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        return json.dumps({"status": "error",
+                           "detail": "limit must be a positive integer"})
+    # 4. role — closed set {assistant, user, all}, default "all" (D-09).
+    # Validated BEFORE the fetch so an unknown role issues zero requests
+    # (D-07, T-14-11). None maps to the default; the isinstance guard keeps
+    # an unhashable caller value off the membership test.
+    role = params.get("role", kwargs.get("role", "all"))
+    if role is None:
+        role = "all"
+    if not isinstance(role, str) or role not in _ROLE_TYPES:
+        return json.dumps({"status": "error",
+                           "detail": "role must be assistant, user, or all"})
+    last_text_only = params.get("last_text_only",
+                                kwargs.get("last_text_only", False))
+    include_tool_parts = params.get("include_tool_parts",
+                                    kwargs.get("include_tool_parts", False))
+    full_text = params.get("full_text", kwargs.get("full_text", True))
+    # None resolves like the documented default for each flag — only a
+    # literal false selects compaction (D-02). Absent/None behavior is
+    # unchanged by the strict guard below.
+    if last_text_only is None:
+        last_text_only = False
+    if include_tool_parts is None:
+        include_tool_parts = False
+    if full_text is None:
+        full_text = True
+    # 4b. Boolean flags — STRICT bool validation (IN-01), consistent with
+    # the limit/role boundary above: the schema declares all three as
+    # boolean, so a present non-bool (e.g. string "false" or int 0/1 —
+    # truthiness would silently flip the mode) is a structured error with
+    # ZERO requests, validated BEFORE the fetch like role.
+    if not isinstance(last_text_only, bool):
+        return json.dumps({"status": "error",
+                           "detail": "last_text_only must be a boolean"})
+    if not isinstance(include_tool_parts, bool):
+        return json.dumps({"status": "error",
+                           "detail": "include_tool_parts must be a boolean"})
+    if not isinstance(full_text, bool):
+        return json.dumps({"status": "error",
+                           "detail": "full_text must be a boolean"})
+    try:
+        # 5. Exactly ONE GET, no query string, no retry, no polling
+        # (D-05, NEG-7).
+        with _client.build_client() as c:
+            resp = c.get(f"/session/{session_id}/message")
+            resp.raise_for_status()
+            payload = resp.json()
+        # 6. Envelope unwrap (mirrors the _last_assistant_text expression
+        # shape; NOT a reuse of the helper).
+        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return json.dumps({"status": "error",
+                               "detail": "unexpected messages payload"})
+        # 6b. last_text_only view (14-02, D-03/D-04/D-07): newest ASSISTANT
+        # entry carrying >=1 text part, chosen by (time.created, id)
+        # descending — NOT "the last server entry" (server order is not
+        # guaranteed newest-first, Pitfall 4). No finish gate; tool- or
+        # reasoning-only entries are ineligible by construction; idle rows
+        # are excluded (the assistant-only predicate subsumes D-12 here).
+        # Independent of _extract_final_text / _last_assistant_text (NEG-4).
+        if last_text_only:
+            candidates = [e for e in items
+                          if isinstance(e, dict)
+                          and e.get("type") == "assistant"
+                          and _entry_text(e) != ""]
+            if not candidates:
+                # Structured empty — exactly two keys, nothing fabricated
+                # (D-07/NEG-3).
+                return json.dumps({"status": "empty",
+                                   "session_id": session_id})
+            best = max(candidates, key=_entry_sort_key)
+            text = _entry_text(best)
+            if not full_text:
+                text = _compact_text(text)
+            return json.dumps({"status": "ok", "session_id": session_id,
+                               "text": text,
+                               "created": _entry_created_ms(best),
+                               "message_id": best.get("id")})
+        # 7. Filter BEFORE sort/slice (Pitfall 6): skip non-dict entries,
+        # synthetic idle rows FIRST (defence-in-depth, D-12), then any type
+        # outside the resolved role's set (D-09/A3 — data-driven off
+        # _ROLE_TYPES; "all" = assistant+user only).
+        entries = [e for e in items
+                   if isinstance(e, dict)
+                   and e.get("type") != "idle"
+                   and e.get("type") in _ROLE_TYPES[role]]
+        # 8. Newest-first client-side sort (D-10), then client-side slice
+        # (D-08) — no padding when limit exceeds the available count.
+        entries.sort(key=_entry_sort_key, reverse=True)
+        entries = entries[:limit]
+        messages = []
+        for e in entries:
+            text = _entry_text(e)
+            if not full_text:
+                text = _compact_text(text)
+            message = {"id": e.get("id"), "role": e.get("type"),
+                       "created": _entry_created_ms(e), "text": text}
+            # D-11: tool_parts attaches ONLY under a truthy
+            # include_tool_parts — when false the key stays absent entirely
+            # (never None, never []).
+            if include_tool_parts:
+                message["tool_parts"] = _entry_tool_parts(e)
+            messages.append(message)
+        return json.dumps({"status": "ok", "session_id": session_id,
+                           "messages": messages, "count": len(messages)})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
 def _oneshot_wait(argv: list[str], timeout_s: float) -> tuple[int | None, str]:
     """Run a blocking `herdr agent wait` and classify its outcome.
 

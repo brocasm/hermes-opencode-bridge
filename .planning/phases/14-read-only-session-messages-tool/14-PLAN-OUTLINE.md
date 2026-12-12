@@ -1,0 +1,63 @@
+# Phase 14: Read-Only Session Messages Tool — Plan Outline
+
+**Phase:** 14-read-only-session-messages-tool
+**Created:** 2026-12-12
+**Mode:** standard · MVP_MODE true (vertical slices, no `type="tracer"` — TRACER_MODE false) · granularity fine
+**Sources:** 14-SPEC.md (DOE-01..DOE-08 = AC1..AC8, NEG-1..NEG-7, Edge Coverage), 14-CONTEXT.md (D-01..D-12 locked), 14-RESEARCH.md (Patterns 1-5, Pitfalls 1-12, Validation Architecture), 14-PATTERNS.md (8/8 files mapped), 14-VALIDATION.md (Wave 0 = new test file).
+
+## Plan Set
+
+| Plan ID | Objective | Wave | Depends On | Requirements |
+|---------|-----------|------|------------|--------------|
+| 14-01 | **Working end-to-end slice: a registered `read_session_messages` tool returns a newest-first message list.** Adds `READ_SESSION_MESSAGES_SCHEMA` (flat-dict, `session_id` required + `limit`/`role`/`last_text_only`/`include_tool_parts`/`full_text` with DOE-01 defaults), the 13th `ctx.register_tool` call, and the handler's full-mode path: strict `^ses_[A-Za-z0-9_-]+$` gate before interpolation (zero requests on failure), exactly one `c.get(f"/session/{id}/message")` with NO query params, envelope unwrap, synthetic `type=="idle"` drop, client-side `(time.created, id)` desc stable sort, client-side `limit` slice (default 5), `{"status":"ok","session_id","messages","count"}` shape incl. empty-session `[]`. Ships the Wave-0 harness: new `tests/test_read_session_messages.py` with a fixture richer than `_message_entry` (`time.created`, tool parts with `state`, idle row, user top-level `text`, multi-part, >1000-char) and a `tools._client.build_client` FakeClient recording `get_paths`/`posts`/attempt count with a `/message` suffix branch before the generic fallback. Updates `tests/test_install.py:37` count 12→13 plus the 13th-name assertion. | 1 | — (first plan) | DOE-01, DOE-03, DOE-05, DOE-06, DOE-07 |
+| 14-02 | **`last_text_only` mode + `full_text` semantics.** Newest ASSISTANT message carrying ≥1 text part, searched in server order with NO `finish` gate, skipping synthetic `idle` and user/tool-only entries (the "last message need not be assistant" trap); returns AC2's exact field set `session_id`/`text`/`created` (from nested `time.created`)/`message_id`, text verbatim and untruncated; no assistant text → `{"status":"empty","session_id"}` with no fabricated `text`/`created`/`message_id`. Adds `full_text` behavior: `true` (default) code-point-verbatim (no strip/normalize, >1000 chars proven code-point-exact), `false` single-line-safe compaction (CR/LF + whitespace runs → single spaces, NEVER truncation). Pins D-01's `"\n"` multi-text-part separator with the held-out edge test. Named tests for both modes + regression that `_extract_final_text`/`oneshot_session` behavior is untouched. | 2 | 14-01 | DOE-02, DOE-03, DOE-07 |
+| 14-03 | **`include_tool_parts` + `role` filtering + parameter precision.** `include_tool_parts: true` adds per-message `tool_parts: [{"name", "status"}]` extracted as `name` from the part and `status` from `state.status` when `state` is a dict (never a top-level `status`), verbatim and in server order; default `false` omits the key entirely; a tool-free message yields `[]` without crashing. `role` filter `assistant` \| `user` \| `all` applied over message `type`, with defensive text read for user entries (top-level `text` string OR `content[]` parts); `last_text_only` ignores `role`. Parameter-precision errors: `limit` checked as `bool` FIRST then `int` then `> 0` (`True`/`5.0`/`"5"`/`0`/`-1` all structured errors), unknown `role` → structured error, `limit` > available → all available with no padding. All within the existing two-branch exception envelope (no crash, AC5/NEG-3). | 3 | 14-02 | DOE-04, DOE-01, DOE-03, DOE-07 |
+| 14-04 | **Docs + repo-boundary gate (count 13 everywhere).** `plugin/README.md`: `:7` count 12→13, Tools overview bullet for the new tool, a `## read_session_messages` section (signature, `### Parameters`, `### Behavior` JSON contract) stating both documented limitations (sees only the server's default first page; in-inbox messages are not included) and both `full_text` modes, `:223` baseline grep "must be **13**". `plugin/COVERAGE.md`: extend (never replace) the `:15` message-route row to name the tool surface (one GET, no query params, client-side newest-first sort, idle excluded, verbatim text, never writes). Root `README.md`: `:7` and `:75` tool counts 12→13. Final phase gate: registration grep reads 13 in the tracked tree, full offline suite at/above the measured floor, `git diff` proves no implementation file outside the bridge repo (NEG-5), and no message content is persisted/logged anywhere (NEG-6 review check). No installed-tree hand edit — repo → rsync is the documented flow and reload stays the human step. | 4 | 14-03 | DOE-08, DOE-01 |
+
+**Plan count: 4.** Wave assignment is serial by construction: 14-01→14-03 all touch the same two files (`plugin/tools.py`, `tests/test_read_session_messages.py`), so file-overlap forces sequential waves; 14-04's doc surfaces depend on the shipped contract (count 13 + final tool surface).
+
+## Decomposition Rationale (vertical slices, MVP mode)
+
+- **No layer-cake.** 14-01 ships a *callable, registered tool* that answers "give me this session's messages" — not "the schema" or "the plumbing". Each later plan adds a real capability a caller can exercise that could not be exercised before: `last_text_only` (14-02), tool parts + role filter (14-03).
+- **Wave 0 lives inside 14-01**, not as a standalone test-scaffold plan — the richer fixture and FakeClient recorder only exist to serve the first working slice (14-VALIDATION.md Wave 0 requirement).
+- **Docs last**, because DOE-08's gate (count 13) is only true after 14-01 and the documented limitations/behaviour text must match what actually shipped.
+- **TDD discipline** per 10-09/10-11/13 precedent: each task carries its own RED→GREEN commits with evidence under `.gsd/tdd-evidence/14-NN/`; atomic commits via `gsd_run query commit "<msg>" --files <paths>`. `.planning/config.json` is never staged.
+
+## Requirements Coverage Audit
+
+- **GOAL** (ROADMAP Phase 14): "pilot can retrieve OpenCode session messages on demand through a discoverable read-only bridge tool" → 14-01 (discoverable + registered + retrieval), 14-02/14-03 (the on-demand views), 14-04 (published as a catalogue surface).
+- **REQ** DOE-01..DOE-08: DOE-01 → 14-01 (+03 param precision, +04 docs); DOE-02 → 14-02; DOE-03 → 14-01 (ordering/idle/empty) + 14-02 (concatenation separator) + 14-03 (role scope); DOE-04 → 14-03; DOE-05 → 14-01; DOE-06 → 14-01; DOE-07 → 14-01/02/03; DOE-08 → 14-04. **All 8 IDs appear in at least one plan.**
+- **RESEARCH**: Patterns 1-5 (tool shell, validate-first, single-GET unwrap, FakeClient seam, registration) → 14-01; Pitfalls 1/5/6/8/9/11 → 14-01 (fixture, bool-limit, idle-before-slice, interpreter, floor, doc surfaces); Pitfalls 2/3/12 → 14-03; Pitfall 7/10 (stated limitations) → 14-04. No research constraint left unplanned.
+- **CONTEXT** D-01..D-12: D-01 (separator) → 14-02; D-02 (`full_text`) → 14-02; D-03/D-04 (`last_text_only`, independent handler) → 14-02 (+ 14-01 for the handler shell); D-05 (single GET, no query params) → 14-01; D-06 (strict gate) → 14-01; D-07 (error/empty shapes) → 14-01 + 14-02 + 14-03; D-08 (`limit`) → 14-01 (slice) + 14-03 (precision); D-09 (`role`) → 14-03; D-10 (ordering) → 14-01; D-11 (`tool_parts`) → 14-03; D-12 (idle exclusion) → 14-01. **12/12 covered.** Deferred ideas (idle-inclusion flag, search/stream/write, README baseline-line refresh, generic dispatcher) appear in **no** plan.
+
+## Surfaced Assumptions (must be written into the plans, not silently dropped)
+
+- **R5 (SPEC "unclassified", unresolved)** — treat as planner assumption: the DOE-05/AC5 structured-error criterion itself stands (invalid-shape id → error with zero requests; unknown-but-valid-shape id → server non-2xx → structured error). No extra probe behavior is invented.
+- **R7 (unresolved)** — AC7 stands: suite at/above floor with named tests for ordering, concatenation, `last_text_only`, tool parts, errors, and `oneshot_session` unchanged.
+- **R8 (unresolved)** — AC8 stands: README/COVERAGE/catalog updated, nothing implemented outside the bridge repo.
+- **A3 — `role: "all"` scope (record as a plan-level decision):** `all` = message `type ∈ {assistant, user}` only; `system`/`compaction`/`synthetic`/`skill`/`shell`/`switched` are excluded in every mode; the explicit `idle` skip is kept as defence-in-depth. Pinned by a named test (fixture with idle + system + assistant + user rows → `all` returns exactly the assistant+user rows).
+- **A1 — `created`:** maps from `entry["time"]["created"]` (epoch-ms, nested); missing/non-numeric → `None`, never fabricated.
+- **A2 — tool-part status:** `name` is top-level on the part; status is read from `state.status` when `state` is a dict, else `None`. Live v2.4.5 confirmation is optional (VALIDATION.md Manual-Only row) and never gates the phase.
+- **A4 — user text shape:** user entries carry a top-level `text` string; the handler reads `content[]` text parts OR top-level `text` defensively.
+- **A7 — tie-break:** equal `time.created` → message id descending (D-10 allows adjustment; the named test locks whatever ships).
+- **Test placement:** new `tests/test_read_session_messages.py`; the registration-count assertion lives in the existing `tests/test_install.py:37` (`assert len(calls) == 12` → `13`, plus `calls[12]["name"] == "read_session_messages"`).
+- **`full_text` is a behaviour, not a filter:** both modes never truncate; `false` only collapses whitespace. NEG-2's code-point equality applies to the default `full_text=true` path.
+
+## Grounding (for the plan-writing step)
+
+- Interpreter/CWD: `cd /root/workspace/hermes-opencode-bridge-wt-phase14 && env -u PYTHONPATH /root/workspace/hermes-opencode-bridge/.venv/bin/python -m pytest …` — the worktree has **no** `.venv` (Pitfall 8); never `/usr/bin/python3` (pydantic ABI mismatch).
+- Baseline measured at HEAD: **332 passed / 16 skipped** (`tests/ -x`); floor grows only.
+- Quick run: `… -m pytest tests/test_read_session_messages.py -x -q`; full: `… -m pytest tests/ -x -q`.
+- Tool-count gate: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` → reads **12** at HEAD, must read **13** after 14-01 ([HEAD=12 EXPECT=13]).
+- Every path in the plans must be git-tracked source (`plugin/tools.py`, `plugin/schemas.py`, `plugin/__init__.py`, `plugin/README.md`, `plugin/COVERAGE.md`, `README.md`, `tests/test_read_session_messages.py`, `tests/test_install.py`); the installed tree is deployment-only and never an edit target.
+- Root `README.md` publishes the count twice (`:7`, `:75`) — 14-04 covers both.
+
+## Open items to resolve at plan-writing time
+
+- **API-coverage checkpoint:** run the deterministic APICO detector over the phase scope. Expected verdict is "external API already integrated" (the OpenCode HTTP API is the plugin's existing surface; this phase adds one read-only GET on a route already consumed internally) → record the reasoned declaration in `${PHASE_DIR}/COVERAGE.md` and validate with `gsd_run check api-coverage.verify-pre`.
+- **Assumption-delta scan:** run `gsd_run query assumption-delta scan "14" --json`; if detected, record the promote-vs-add-alongside decision in plan frontmatter.
+- **Threat register:** continue numbering from the phase's own plans — start at `T-14-01` (no earlier phase-14 plans exist) and keep `T-14-SC` reserved. Threats to carry: session_id path injection (mitigated by the reused strict gate), accidental write verbs (zero-POST test), error-path info leakage (bounded `detail`, never message content), message-content persistence (NEG-6 review), retry/polling (NEG-7 count), truncation/fabrication (NEG-2/NEG-3), reasoning exposure (parameter lock).
+- **must_haves lifting from SPEC:** every `verification: explicit` edge → a `must_haves.truths` plain string; the single `verification: backstop` edge (R3 concatenation separator) → an object item `{ statement: "multi-text-part messages concatenate with a pinned separator", verification: backstop }`; all seven NEG-1..NEG-7 → the `must_haves.prohibitions` sibling block (statement + status + verification), never `truths`.
+- **"Artifacts this phase produces"** section is mandatory in every PLAN.md: `read_session_messages` handler, `READ_SESSION_MESSAGES_SCHEMA`, the 13th registration entry, module-private helpers (text extraction / sort key / idle+role filter) if introduced, `tests/test_read_session_messages.py` + its fixture builder, and the updated doc contracts.
+
+## OUTLINE COMPLETE

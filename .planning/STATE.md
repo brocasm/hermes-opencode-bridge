@@ -5,16 +5,16 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: Phase 13 complete, ready to verify Phase 10
-last_updated: "2026-12-12T09:00:09.129Z"
+stopped_at: Phase 14 complete, ready to verify Phase 10
+last_updated: "2026-12-12T14:49:39.234Z"
 last_activity: 2026-12-12
-last_activity_desc: "Phase 13 shipped as PR #12"
-state_head: 07ae2d12c8fdb7761f4454941496fca692a60824
+last_activity_desc: Phase 14 complete, transitioned to Phase 10
+state_head: e606eab92b57b7eb8aa96d6f07111cb3644a03d2
 progress:
-  total_phases: 5
+  total_phases: 6
   completed_phases: 8
-  total_plans: 20
-  completed_plans: 20
+  total_plans: 24
+  completed_plans: 24
   percent: 100
 ---
 
@@ -32,14 +32,14 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 Phase: 10 — Watch Lifecycle Ops
 Plan: 11
 Status: Phase complete — ready for verification
-Last activity: 2026-12-12 -- Completed quick task 261212-czy: Phase-13 review disposition — 4 fixed (WR-01 b4935ed, IN-01 b5fcc29, IN-02 a6d1de4, IN-03 813737a), 2 deferred (IN-04/IN-05), 0 open, suite 332/16
+Last activity: 2026-12-12 — Phase 14 complete, transitioned to Phase 10
 Note: Re-verification GREEN offline (2026-12-09T21:52:53Z, verdict human_needed 7/7, gaps_remaining [], regressions []) — phase gate NOT closed: status routes to /gsd-verify-work 10 (human UAT, then re-run verify until passed). Five human items (never automated, never claimed done): (1) installed-tree sync + `hermes gateway restart` from a shell OUTSIDE the gateway process (E-30) + `hermes gateway status`; (2) A1 safe-class field observation → pin SAFE_CLASS_PINNED=True with the observed allowlist (currently False at watcher.py L1006 — legitimate deny-all, GATE-01 auto-answer inert); (3) WAKE-09 live recovery re-probe (A2: 0 replayable entries observed at execution-time probe); (4) E-27/E-29 live gate-criterion re-observation after reload (mechanism CLOSED offline, named acceptance tests green); (5) live opt-in suites post-reload (16 skips → passes; TEST-03/Phase-12 scope). #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete (WAKE-07/GATE-01 = the two gap IDs; WAKE-08/09/10/11 were verified at 5/7 prior and their "Gaps Found" rows were stale from the blanket revert — verifier Requirements Coverage: all six ✓ SATISFIED). Carried-over review findings (old WR-01..03, IN-01..05; new IN-01/02/04 DEFERRED, IN-03 ACCEPTED) dispositioned in 10-REVIEW-DISPOSITION.md — follow-up review/fix lane decision needed before phase close (no gate impact). History: gap-closure waves 1-3 executed 2026-12-09 (10-09 corroboration, 10-10 arm-boundary suppression, 10-11 CLI argv repair); 10-10 carries a recorded TDD process deviation (bundled test+feat commits, no `.gsd/tdd-evidence/10-10/`); 10-11 held the TDD discipline (evidence `.gsd/tdd-evidence/10-11/`, one Rule-3 deviation).
 CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect was in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot's phase-gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Mechanism CLOSED offline — wake-time corroboration (10-09) + arm-boundary suppression (10-10; named two-clause acceptance test; commits `6cb9713`/`dc5f15e`/`bc3257f`) + review regressions CR-01/WR-01..04 fixed @ dd71f68; re-verification confirms Truth 1 ✓ VERIFIED. LIVE re-observation remains human item 4 after `hermes gateway restart` — never claim live. Interim supervision per the pilot: SSE `--until done` on the active child + `STATE.md` inotify + liveness probe; no `blocked` tree watch armed on the root.
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 17
+- Total plans completed: 21
 - Average duration: —
 - Total execution time: 0.0 hours
 
@@ -57,6 +57,7 @@ CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test
 | 8 | 1 | - | - |
 | 09 | 5 | - | - |
 | 13 | 4 | - | - |
+| 14 | 4 | - | - |
 **Per-Plan Metrics:**
 
 | Plan | Duration | Tasks | Files |
@@ -156,6 +157,8 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-11 closeout — TDD discipline held per 10-09 precedent (separate RED→GREEN commits per task; evidence `.gsd/tdd-evidence/10-11/`, RED records validated RED_EVIDENCE_OK); one Rule-3 deviation (WR-05 replacement pulled forward into T2 GREEN — the dispatch fix made the source-substring assertion unsatisfiable by construction and the suite had to stay green at the task boundary); execution baseline 269 → 281 passed / 16 skipped (floors grew only, +12 = exactly the new tests); tool count 12; `watcher.py`/`__init__.py`/`schemas.py` clean; REQUIREMENTS.md untouched (GATE-01/WAKE-07 stay pending until green re-verification); live re-observation (E-21/E-27 after gateway reload) remains a human/UAT item
 - [Phase 10]: re-verification verdict **human_needed** (7/7 must-haves, 0 behavior-unverified; gaps_remaining [], regressions []) — report 10-VERIFICATION.md (verified 2026-12-09T21:52:53Z). Both gaps CLOSED with independent evidence: SC1/WAKE-07 (wake-time two-route corroboration 10-09 + tree-mode arm-boundary suppression 10-10 + named acceptance tests E-27/E-29; review regressions CR-01/WR-01..04 fixed TDD @ dd71f68, suite floor 281→286 = exactly +5 regression tests) and SC5/GATE-01 (__main__ argv[2:] dispatch 10-11; verifier re-reproduced both subcommands at the real entry: exit 3 + one parseable JSON line, pre-fix exit 2 + empty stdout; 12 subprocess tests; WR-05 source-scan replaced by behavioural proof). Phase-09 regression gate 133/9 green; tool count 12; debt-marker scan clean; installed tree differs (4 files) — sync/reload = human item 1
 - [Phase 10]: #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete in REQUIREMENTS.md (table rows + list checkboxes). Scope decision: the checkpoint scoped the flip to the two gap IDs (WAKE-07/GATE-01), but the blanket revert hit all six and this re-verification covers all six (7 truths ↔ WAKE-07..11 + GATE-01; verifier Requirements Coverage: all ✓ SATISFIED); the WAKE-08/09/10/11 rows were stale "Gaps Found" from the revert despite prior-round verification. Live-service observations remain human-gated behind the gateway reload (TEST-03/Phase-12 scope)
+- [Phase 14]: 14-CONTEXT locked (25a12ad): `read_session_messages` tool (12→13), single `GET /session/{id}/message` per call, strict `_validate_session_id` gate before interpolation, verbatim text (`full_text` default true; false = single-line-safe view, never truncation), `"\n"` multi-part separator pinned by held-out test, newest-ASSISTANT selection with NO finish gate (SPEC governs, differs from `_extract_final_text`), synthetic `idle` always excluded, `role` default `all`, client-side `limit` slice (default 5, integer-only), structured `{"status": error|empty|ok}` shapes per existing convention — D-01..D-12; tool-count lock 12 superseded to 13 by DOE-08
+- [Phase 14]: planning complete (chunked serial, file-overlap forced waves 1→4) — outline 14-01 (tool + Wave-0 harness + count 12→13), 14-02 (last_text_only + full_text + "\n" separator backstop), 14-03 (include_tool_parts + role + param precision), 14-04 (docs four-wide + repo-boundary gate); checker converged iteration 2/3 (0B/0W/0I — iteration 1: 3 warnings = validation records on 31 commands, 14-04 count-free parenthetical + merge-base gate rebased onto BASE=ec044b3, research RESOLVED markers — fixed in 8d5e5b2); gates: requirements coverage 8/8 DOE, decision coverage 12/12, verify-command-paths + verify-failure-directions clean (31 targets); suite floor arithmetic 332→348→355→359→364→369/16 skipped; step-13b deviation: STATE.md edited directly (NO `gsd_run query state.*` writes)
 - [Phase 10]: phase gate — offline verification green but verdict human_needed → phase NOT marked complete (ROADMAP Phase-10 checkbox stays "[ ]"; milestone table via `roadmap update-plan-progress 10`: plan_count 11 / summary_count 11 / status In Progress — command reported no changes needed). Next workflow: /gsd-verify-work 10 (human UAT, then re-run verify until passed). Security routing note stands (`security_enforcement=true` + no `10-SECURITY.md` → optional `/gsd-secure-phase 10` before close; the pre-verification hook check resolved skip). Follow-up review/fix lane for carried findings needs a user decision before phase close
 
 ### Pending Todos
@@ -188,6 +191,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T21:59:23.000Z
-Stopped at: Phase 13 complete, ready to verify Phase 10
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-VERIFICATION.md
+Last session: 2026-12-12T14:30:00.000Z
+Stopped at: Phase 14 complete, ready to verify Phase 10
+Resume file: .planning/phases/14-read-only-session-messages-tool/14-01-PLAN.md

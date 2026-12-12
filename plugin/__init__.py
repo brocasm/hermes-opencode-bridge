@@ -79,3 +79,9 @@ def register(ctx):
         schema=schemas.PILOT_WORKFLOW_SCHEMA,
         handler=tools.pilot_workflow,
     )
+    ctx.register_tool(
+        name="read_session_messages",
+        toolset="hermes_opencode_bridge",
+        schema=schemas.READ_SESSION_MESSAGES_SCHEMA,
+        handler=tools.read_session_messages,
+    )

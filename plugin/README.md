@@ -4,7 +4,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 
 ## Layout
 - `plugin.yaml` — manifest (name, version, description)
-- `__init__.py` — `register(ctx)` registering 12 tools
+- `__init__.py` — `register(ctx)` registering 13 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
 - `watcher.py` — OpenCode-native SSE wake waiter with API fallback; the gateway runs it as a background terminal with notify-on-complete — it is not a spawned child process
@@ -36,6 +36,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `close_session` — close a finished bridge agent tab (OpenCode session untouched).
 - `oneshot_session` — launch, wait, extract final answer, close tab.
 - `pilot_workflow` — verify a GSD workflow launched / delegate if stuck.
+- `read_session_messages` — read a session's messages (transcript) on demand, newest-first and read-only: one GET, synthetic `idle` excluded, text verbatim; optional `last_text_only`, `role` filter and `include_tool_parts`.
 
 ## Threat note
 - service.json on disk is trusted (local file trust); password is never embedded in the plugin or repo.
@@ -186,7 +187,7 @@ Between the arm-time check and the SSE subscription the waiter does a best-effor
 ### Cancelling and listing watches
 - `cancel_watch` — marks the registry entry `cancelled` synchronously, then signals ONLY a liveness-probe-confirmed live pid; a dead or recycled pid is never signalled (`alive: false, signalled: false`).
 - `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
-- CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **twelve**.
+- CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **thirteen**.
 
 The permission CLI publishes a TOTAL exit contract: exit code 0 with exactly one parseable JSON line on success; exit code 3 with exactly one JSON line on ANY error — invalid ids, HTTP rejection, unreachable service, argparse usage errors included (never a usage dump, never exit 2). `always`/`reject` are PO-only decisions; the CLI is never a registered tool.
 
@@ -215,12 +216,12 @@ On a `blocked` wake, check the payload's `form_confirmed` first: `true` means a 
 
 The wake contract is a **deployment** property: a live result from a stale install is meaningless (research Pitfall 6). The install root is a deployment target and is **never edited directly** — the flow is always repo → sync → reload → verify.
 
-1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **242 passed, 16 skipped** (the 16 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
+1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **369 passed, 16 skipped** (the 16 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
 2. **Live watcher suite** (opt-in): `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_watcher.py -x` — the live enum drift guard (`test_live_enum_contains_table`) runs against the real v2.4.5 server resolved from the state file on **port 49374** (never the 4096 fallback). A skipped live node is a gate failure, not a pass.
 3. **Deployment gate** — one-way sync, then prove the copy:
    - `rsync -a --exclude '__pycache__' plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/"` (tracked repo is the source; the install tree is never the source of truth).
    - `diff -rq plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/" -x __pycache__` must print nothing.
-   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **12** in both the tracked and the installed `__init__.py` (phase 10 adds `cancel_watch` + `list_watches`; the `watch` / `answer-permission` / `list-permissions` CLI subcommands live in `tools.py` beside each other and are never registered).
+   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **13** in both the tracked and the installed `__init__.py` (phase 14 adds `read_session_messages` — DOE-08/AC8 supersedes the phase-10 tool-count lock; the `watch` / `answer-permission` / `list-permissions` CLI subcommands stay unregistered).
    - Reload (MANUAL human step — never automated by the plugin): `hermes gateway restart` (or a fresh Hermes session), confirmed with `hermes gateway status` — required before any *manual* live orchestration through the agent's tool list and before any live suite is trusted. The pytest runs below use their own interpreters. Notify caveat: `notify_on_complete` fires on ANY exit, so a cancelled or replaced waiter may still deliver a gateway notification — it carries status `cancelled` with `rearm: "drop"` and a no-action `next_action`, and `cancel_watch` already recorded the cancellation synchronously, so a stray notification has no live watch behind it.
 4. **Live watcher round-trip** (opt-in): `HERMES_WATCH_OPENCODE_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_watch_opencode_live_smoke -x` — api-mode launch → `watch_session` arm → run the returned waiter command → exit 0 on a real session reaching done. This is the real-installation proof of the wake chain.
 5. **End-to-end smoke** (opt-in): `HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -x` — a real launch plus an ask-user form against the **installed** copy. It polls `list_pending_forms` directly (never `watch_session`), so it proves the launch/form path and the gateway pairing, not the watcher wake chain (step 4 does that). A skipped smoke is a failure — fix the environment, never record a skip as success.
@@ -281,3 +282,25 @@ Filters events via `subscribe_events` (types: `session.status`, `session.executi
 ### Caveats
 - Live opencode launch flag (`--model`, `--reasoning-effort`, `--prompt` passthrough) is NOT fully verified — herdr/opencode launch not yet smoke-tested end-to-end.
 - Live smoke: `HERMES_PILOT_SMOKE=1 python3 -m pytest tests/test_pilot_workflow.py -q -k live` (opt-in).
+
+## read_session_messages
+
+`read_session_messages(session_id, limit?, role?, last_text_only?, include_tool_parts?, full_text?)` — read-only retrieval of one session's messages (transcript); registered as tool `read_session_messages`. Replaces throwaway digest scripts for hand-off: pull a session's newest messages in ONE call, with no side effects. `oneshot_session` and the watcher wake contracts are untouched — this tool shares no state with them.
+
+### Parameters
+- `session_id` (string, required): OpenCode session id. A strict shape gate `^ses_[A-Za-z0-9_-]+$` runs BEFORE any request — an invalid shape returns `{"status":"error","detail":...}` with zero requests issued (a herdr workspace id like `w14` is not a session id).
+- `limit` (integer, default 5): client-side slice of the returned messages. Must be a positive integer — bool, float, string or ≤0 return a structured error (zero requests); an explicit null resolves to the default 5.
+- `role` (string, default `"all"`): one of `assistant` | `user` | `all`. `last_text_only` ignores it. Unknown value → structured error, zero requests.
+- `last_text_only` (boolean, default false): return only the newest assistant text (see Behavior).
+- `include_tool_parts` (boolean, default false): add a per-message `tool_parts` list in full mode (see Behavior).
+- `full_text` (boolean, default true): verbatim vs single-line-safe view (see Behavior).
+
+### Behavior
+- Exactly one `GET /session/{id}/message` per call — no query parameters, no pagination, no retry, no polling; the bridge client supplies runtime `service.json` Basic auth. The tool is GET-only: it never aborts, closes, prompts, replies to forms or answers permission replies.
+- **Full mode** (`last_text_only: false`, default) returns `{"status":"ok","session_id","messages":[{"id","role","created","text"}],"count"}` — messages newest-first, ordered by `(time.created, id)` descending and stable by message id on equal timestamps. `created` is the entry's nested `time.created` (epoch ms) or `null` when absent — never fabricated. Synthetic `type=="idle"` entries and every non assistant/user type are excluded in all modes. Text parts of one message are concatenated in server order with a single `"\n"` separator, verbatim (no strip, no normalization). An empty session returns `messages: []` and `count: 0`.
+- `include_tool_parts: true` adds a per-message `tool_parts` list of `{"name","status"}` objects in server order (`name` from the part; `status` from `state.status` when `state` is an object, else `null`); a message with no tool parts yields `[]`. The key is absent entirely when the flag is false (default).
+- `role: "assistant"` returns only assistant messages, `role: "user"` only user messages, `role: "all"` (default) returns exactly the assistant and user rows.
+- `last_text_only: true` returns `{"status":"ok","session_id","text","created","message_id"}` for the newest assistant message carrying text — exactly those five keys, text verbatim and untruncated (over 1000 characters when applicable), `created` from nested `time.created`, `message_id` the entry id. It is the newest assistant text even when the session's last message is a user message, an idle row or a tool-only assistant turn. When no assistant text exists it returns exactly `{"status":"empty","session_id"}` — no fabricated `text`/`created`/`message_id`.
+- `full_text: true` (default) returns text code-point verbatim — no strip, no whitespace normalization, never truncated. `full_text: false` returns a single-line-safe view with CR, LF, tabs and whitespace runs collapsed to single spaces — never truncated (every word is preserved).
+- **Documented limitations** (both, stated explicitly): (a) the single GET reads only the server's default first page — the route paginates, and this tool deliberately never paginates or issues a second GET, so a very long session may have messages beyond the returned page; (b) messages still in the inbox (not yet committed to the session store) are not included.
+- Errors: `{"status":"error","detail":…}` for an invalid session id, invalid parameters, or a non-2xx server response; never a crash, never a side effect. Error details carry transport/validation text only, never message content.

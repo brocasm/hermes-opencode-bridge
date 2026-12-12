@@ -159,3 +159,17 @@ PILOT_WORKFLOW_SCHEMA = {
     "required": ["workflow_name"],
     "description": "Pilot a GSD workflow launched via herdr: verify it launched or delegate a new session if stuck",
 }
+
+READ_SESSION_MESSAGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "session_id": {"type": "string", "description": "OpenCode session id of the ses_... form (strict shape gate runs before any request; a herdr workspace/tab/pane id is not one)"},
+        "limit": {"type": "integer", "default": 5, "description": "Number of newest messages returned; applied client-side after filtering (positive integer only; an explicit null resolves to the default 5)"},
+        "role": {"type": "string", "default": "all", "description": "One of assistant | user | all — scopes full-mode results; last_text_only ignores it; unknown value is a structured error"},
+        "last_text_only": {"type": "boolean", "default": False, "description": "true = return only the newest assistant text ({status, session_id, text, created, message_id}; structured {status: empty} when none)"},
+        "include_tool_parts": {"type": "boolean", "default": False, "description": "true = decorate each full-mode message with tool_parts [{name, status}] (status from state.status, [] when tool-free); key absent when false"},
+        "full_text": {"type": "boolean", "default": True, "description": "true = verbatim code points; false = whitespace-collapsed single-line-safe view (never truncated)"},
+    },
+    "required": ["session_id"],
+    "description": "read_session_messages — read-only: retrieve a session's messages (transcript / history) via exactly one GET /session/{id}/message. Returns messages newest-first, synthetic idle rows and non assistant/user entries excluded, text parts verbatim. Modes: last_text_only=true returns only the newest assistant text ({status, session_id, text, created, message_id}, or {status: empty} when none); full mode (default) returns the newest-first list scoped by role and optionally decorated with per-message tool_parts via include_tool_parts=true; full_text=false yields a whitespace-collapsed single-line-safe view (never truncated). Read-only and GET-only: never writes, never prompts, never answers forms. Limitations: only the server's default first page is read; messages still held outside that page (e.g. not yet committed to the session store) are not included.",
+}
