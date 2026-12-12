@@ -134,7 +134,7 @@ Plans:
 - [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
 - [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
 - [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
-- [ ] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (not started)
+- [x] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (not started) (completed 2026-12-12)
 
 ## Phase Details
 
@@ -256,4 +256,4 @@ Plans:
 | 10. Watch Lifecycle Ops | 11/11 | In Progress | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
-| 13. Wake Classification Correctness | 0/0 | Not started | — |
+| 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |

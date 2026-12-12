@@ -4,18 +4,18 @@ milestone: v1.1
 milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
-status: executing
-stopped_at: "Phase-10 re-verification complete — verdict human_needed (7/7 must-haves verified, both gaps CLOSED: SC1/WAKE-07 + SC5/GATE-01); requirement rows WAKE-07..11 + GATE-01 flipped back to Complete (#2388 revert condition met); next: /gsd-verify-work 10 (human UAT — 5 items, gateway reload first)"
-last_updated: "2026-12-11T23:04:44.928Z"
-last_activity: 2026-12-09
-last_activity_desc: "phase-10 re-verification GREEN (human_needed, 7/7) — gaps closed by 10-09/10-10/10-11 + review fixes CR-01/WR-01..04 @ dd71f68; suite 286/16 verbatim + regression gate 133/9 green; WAKE-07..11 + GATE-01 rows flipped to Complete; next: /gsd-verify-work 10 + follow-up review lane for carried findings"
-state_head: 648291a34b9902b573e3ff45f92fa1784ae52493
+status: verifying
+stopped_at: Phase 13 complete, ready to verify Phase 10
+last_updated: "2026-12-12T00:32:54.391Z"
+last_activity: 2026-12-12
+last_activity_desc: Phase 13 complete, transitioned to Phase 10
+state_head: 52f23fb265c8cb118b3b3baac11eae3d2f5ae7f3
 progress:
-  total_phases: 4
-  completed_phases: 1
-  total_plans: 13
-  completed_plans: 5
-  percent: 25
+  total_phases: 5
+  completed_phases: 8
+  total_plans: 20
+  completed_plans: 20
+  percent: 100
 ---
 
 # Project State
@@ -29,17 +29,17 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 
 ## Current Position
 
-Phase: 10 (Watch Lifecycle Ops) — RE-VERIFICATION GREEN · verdict human_needed (7/7 must-haves verified, gaps_remaining [], regressions []) · both prior gaps CLOSED (SC1/WAKE-07, SC5/GATE-01) · WAKE-07..11 + GATE-01 requirement rows flipped back to Complete · next: /gsd-verify-work 10 (human UAT, 5 items)
-Plan: 11 total — all 11 executed (10-01..10-08 waves 1-8; 10-09..10-11 gap-closure waves, RED→GREEN per task). Reports: 10-VERIFICATION.md re-verified 2026-12-09T21:52:53Z (human_needed 7/7) + 10-REVIEW.md / 10-REVIEW-FIX.md / 10-REVIEW-DISPOSITION.md (CR-01/WR-01..04 fixed @ dd71f68, committed 5b94366). Next: /gsd-verify-work 10 — human UAT, then re-run verify until status passed; the phase-completion checkbox waits for that.
-Status: Re-verification verdict **human_needed** — 7/7 observable truths VERIFIED (0 behavior-unverified), both gaps closed with independent evidence: SC1/WAKE-07 = wake-time two-route corroboration (10-09) + tree-mode arm-boundary suppression (10-10) + named acceptance tests (E-27/E-29 criteria) + review regressions CR-01/WR-01..04 fixed TDD @ dd71f68 (suite floor 281→286 = exactly +5); SC5/GATE-01 = __main__ argv[2:] dispatch repair (10-11) + verifier re-reproduction at the real entry (exit 3 + one parseable JSON line; pre-fix exit 2 + empty stdout) + 12 subprocess tests + verbatim README/guidance execution. Suite verbatim 286 passed/16 skipped; phase-09 regression gate 133/9 green; tool count 12; debt-marker scan clean. Installed tree DIFFERS from repo (4 files: watcher.py, tools.py, README.md, COVERAGE.md) — sync + gateway reload = human item 1 (Phase-12/TEST-03 scope for the sync gate).
-Last activity: 2026-12-12 — Completed quick task 261211-wtn: Fix issue #7 smoke test cleanup (tab-close scoped to smoke agent via tools.close_session instead of workspace close); commits b690640 (RED) + 648291a (GREEN); suite 327 passed / 16 skipped
+Phase: 10 — Watch Lifecycle Ops
+Plan: 11
+Status: Phase complete — ready for verification
+Last activity: 2026-12-12 — Phase 13 complete, transitioned to Phase 10
 Note: Re-verification GREEN offline (2026-12-09T21:52:53Z, verdict human_needed 7/7, gaps_remaining [], regressions []) — phase gate NOT closed: status routes to /gsd-verify-work 10 (human UAT, then re-run verify until passed). Five human items (never automated, never claimed done): (1) installed-tree sync + `hermes gateway restart` from a shell OUTSIDE the gateway process (E-30) + `hermes gateway status`; (2) A1 safe-class field observation → pin SAFE_CLASS_PINNED=True with the observed allowlist (currently False at watcher.py L1006 — legitimate deny-all, GATE-01 auto-answer inert); (3) WAKE-09 live recovery re-probe (A2: 0 replayable entries observed at execution-time probe); (4) E-27/E-29 live gate-criterion re-observation after reload (mechanism CLOSED offline, named acceptance tests green); (5) live opt-in suites post-reload (16 skips → passes; TEST-03/Phase-12 scope). #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete (WAKE-07/GATE-01 = the two gap IDs; WAKE-08/09/10/11 were verified at 5/7 prior and their "Gaps Found" rows were stale from the blanket revert — verifier Requirements Coverage: all six ✓ SATISFIED). Carried-over review findings (old WR-01..03, IN-01..05; new IN-01/02/04 DEFERRED, IN-03 ACCEPTED) dispositioned in 10-REVIEW-DISPOSITION.md — follow-up review/fix lane decision needed before phase close (no gate impact). History: gap-closure waves 1-3 executed 2026-12-09 (10-09 corroboration, 10-10 arm-boundary suppression, 10-11 CLI argv repair); 10-10 carries a recorded TDD process deviation (bundled test+feat commits, no `.gsd/tdd-evidence/10-10/`); 10-11 held the TDD discipline (evidence `.gsd/tdd-evidence/10-11/`, one Rule-3 deviation).
 CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect was in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot's phase-gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Mechanism CLOSED offline — wake-time corroboration (10-09) + arm-boundary suppression (10-10; named two-clause acceptance test; commits `6cb9713`/`dc5f15e`/`bc3257f`) + review regressions CR-01/WR-01..04 fixed @ dd71f68; re-verification confirms Truth 1 ✓ VERIFIED. LIVE re-observation remains human item 4 after `hermes gateway restart` — never claim live. Interim supervision per the pilot: SSE `--until done` on the active child + `STATE.md` inotify + liveness probe; no `blocked` tree watch armed on the root.
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 13
+- Total plans completed: 17
 - Average duration: —
 - Total execution time: 0.0 hours
 
@@ -56,6 +56,7 @@ CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test
 | 7 | 1 | - | - |
 | 8 | 1 | - | - |
 | 09 | 5 | - | - |
+| 13 | 4 | - | - |
 **Per-Plan Metrics:**
 
 | Plan | Duration | Tasks | Files |
@@ -186,5 +187,5 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 ## Session Continuity
 
 Last session: 2026-12-09T21:59:23.000Z
-Stopped at: Phase-10 re-verification complete (human_needed 7/7, both gaps closed) — requirement rows WAKE-07..11 + GATE-01 flipped back to Complete; next: /gsd-verify-work 10 (human UAT: gateway reload first, then A1 pin / A2 recovery / E-27-E-29 live / opt-in suites)
+Stopped at: Phase 13 complete, ready to verify Phase 10
 Resume file: .planning/phases/10-watch-lifecycle-ops/10-VERIFICATION.md
