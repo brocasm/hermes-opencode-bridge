@@ -12,7 +12,7 @@
 | session get (`GET /session/{id}`) | INTEGRATE | |
 | session create (`POST /session`) | INTEGRATE | |
 | session prompt (`POST /session/{id}/prompt`) | INTEGRATE | |
-| session messages (`GET /session/{id}/message`) | INTEGRATE | parent-supervising wake enrichment (WAKE-12/13-03): reads the parent's newest assistant `type:text` parts with `?order=desc` to populate `parent_last_message` + `parent_last_message_id` — bounded to 600 code points with CR/LF stripped, synthetic `idle` entries and `reasoning` parts skipped, omission-only on failure (never a retry, never a fabricated value) |
+| session messages (`GET /session/{id}/message`) | INTEGRATE | parent-supervising wake enrichment (WAKE-12/13-03): reads the parent's newest assistant `type:text` parts with `?order=desc` to populate `parent_last_message` + `parent_last_message_id` — bounded to 600 code points with CR/LF stripped, synthetic `idle` entries and `reasoning` parts skipped, omission-only on failure (never a retry, never a fabricated value). Also `read_session_messages` (phase 14, DOE-01..DOE-08): exactly one GET with no query params, client-side newest-first sort by (time.created, id), synthetic idle and non assistant/user types excluded, text verbatim with opt-in `tool_parts` ({name, status} from `state.status`) and `role` filtering, and `last_text_only` returning the newest assistant text untruncated (structured empty when none) — GET-only, never writes, no pagination, no retry. |
 | pending form list (`GET /session/{id}/form`) | INTEGRATE | |
 | form reply (`POST /session/{id}/form/{form_id}/reply`) | INTEGRATE | |
 | session command (`POST /session/{id}/command`) | OPT-OUT | not needed yet — slash commands are never sent as prompt text; a later phase may adopt it |
