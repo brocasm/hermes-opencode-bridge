@@ -60,7 +60,7 @@
 - [x] **DOE-01** — `read_session_messages` tool exposed in the bridge catalog: `session_id` required, `limit` default 5, `role` assistant/user/all, `last_text_only` default false, `include_tool_parts` default false, `full_text` default true; GET-only.
 - [ ] **DOE-02** — `last_text_only: true` returns the final assistant text untruncated with `session_id`/`text`/`created`/`message_id`.
 - [x] **DOE-03** — Full mode returns messages newest-first, synthetic `idle` entries excluded by default, text parts concatenated.
-- [ ] **DOE-04** — `include_tool_parts: true` returns tool names and statuses; default omits them.
+- [x] **DOE-04** — `include_tool_parts: true` returns tool names and statuses; default omits them.
 - [x] **DOE-05** — Unknown/invalid `session_id` returns a structured error, no crash, no side effect.
 - [x] **DOE-06** — Only `GET /session/{id}/message` is used; no abort/close/prompt/form/permission reply.
 - [x] **DOE-07** — Offline suite green + named tests for ordering, concatenation, last_text_only, tool parts and errors; `oneshot_session` contract unchanged.
@@ -134,7 +134,7 @@ v1.1 exclusions (anti-features, locked):
 | DOE-01 | Phase 14 | Complete |
 | DOE-02 | Phase 14 | Pending |
 | DOE-03 | Phase 14 | Complete |
-| DOE-04 | Phase 14 | Pending |
+| DOE-04 | Phase 14 | Complete |
 | DOE-05 | Phase 14 | Complete |
 | DOE-06 | Phase 14 | Complete |
 | DOE-07 | Phase 14 | Complete |
