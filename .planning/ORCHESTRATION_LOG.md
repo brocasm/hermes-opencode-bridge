@@ -130,5 +130,12 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Transmission** : form bridge `frm_266a9abb3001H0hzA2K8Jd92AP` sur le root `ses_d99cc0228ffevjjvJnKXTmCbZP` répondu via `answer_form` → `replied: true`, `rearm: re-arm-fresh` ; `list_pending_forms` → `count: 0` ; root reparti `working` (`state_change_seq: 268`), question tool `completed`. Aucune auto-approbation PM : la décision vient bien du PO.
 - **État 13-02 avant décision** : tâches 1–2 committées et vertes (suite 309/16 ≥ plancher 286/16, 12-tool guard OK, exit matrix vert), seule `test_parent_supervising_payload_budget_concise` restait à écrire. Propriétaire suivant : PM suit la reprise de l'exécuteur → vérifie tâche 3 + SUMMARY → laisse le root enchaîner 13-03/13-04.
 
+### Ship Phase 13 — bascule probe settled-only (2026-12-12)
+
+- **Pipeline 1B+2B avance** : sécurité `1ef02b1` (`13-SECURITY.md`, threats_open 0), code review `9192ace` + disposition `da47071`. Root ship `ses_d989e8688ffeFFum1GQTbi44Ms` est `done` (seq 734) mais a délégué la verification au verifier `ses_d98715c00ffej44WjxO4XWXQX6` (`outcome: null`) — root non ré-armé (`rearm: drop` respecté), watcher déplacé sur le verifier.
+- **Défaut bridge #8 — 3 faux gates permission sur le même verifier** : `per_267963ef6001iMEqfcLQtaRc81`, `per_26797e94b0016CwJ69QqTJ9P2W` et un 3e ; chaque wake `blocked/permission` avec `auto_answered: false`, mais `list-permissions` → `count: 0` et `list_pending_forms` → `count: 0` à chaque fois : déjà auto-résolus par OpenCode. Aucun gate répondu ni rejeté, aucun `always`, aucun `answer_form`. Un faux gate avait aussi été écarté sur le root (`per_26786625a0012AHb00mHFCxKLR`).
+- **Bascule prescrite par le skill** : arrêt des ré-armements watcher sur ce verifier (seuil 2 faux gates consécutifs dépassé) → **un seul probe en lecture seule** `wait_session_settled.py ses_d98715c00ffej44WjxO4XWXQX6 5 1800 settled-only` (`proc_8bf8476b0710`, pid 1006655) qui ignore gates/forms et attend `idle > busy` ou terminal. Aucun second watcher ajouté. Le probe sera tué après vérification.
+- **État gate** : `13-VERIFICATION.md` toujours absent, ROADMAP phase 13 encore `not started`. Rien poussé ni mergé. Propriétaire : verifier pour le verdict, puis orchestrateur pour bookkeeping + preflight ship, PO pour le gate final.
+
 
 
