@@ -1204,11 +1204,16 @@ def _stale_state(client, session_id, stale_after_ms, session=None):
 
 
 def _match_outcome(session, matched):
-    """Session outcome for a done match; known outcomes only, else None."""
+    """Session outcome for a done match; known outcomes only, else None.
+
+    The accepted vocabulary is the shared ``session_state.TERMINAL_OUTCOMES``
+    (IN-01) — one source of truth; a drift in the constant would silently
+    change the done-match outcome.
+    """
     if matched != "done" or not isinstance(session, dict):
         return None
     outcome = session.get("outcome")
-    return outcome if outcome in ("succeeded", "failed", "interrupted") else None
+    return outcome if outcome in _session_state.TERMINAL_OUTCOMES else None
 
 
 _FORM_CHECK_ATTEMPTS = 2
