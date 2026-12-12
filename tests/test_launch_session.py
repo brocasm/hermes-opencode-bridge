@@ -443,8 +443,9 @@ def _capture_popen(monkeypatch):
 
 
 def test_watch_session_arms_opencode_waiter_by_default(monkeypatch):
-    """Default watch_mode is opencode: detached `python <plugin>/tools.py
-    watch` subprocess on the session id — no herdr involved anywhere."""
+    """Default watch_mode is opencode: the tool returns the gateway-runnable
+    `python <plugin>/tools.py watch` command and spawns NOTHING (pid None,
+    AF-4 / Pitfall 3) — no herdr involved anywhere."""
     captured = _capture_popen(monkeypatch)
     # IN-05: explicit session_id gets a best-effort existence probe; an
     # inconclusive probe (transient/unreachable) must fail-open and arm.
@@ -453,19 +454,19 @@ def test_watch_session_arms_opencode_waiter_by_default(monkeypatch):
     assert out["status"] == "armed", out
     assert out["watch_mode"] == "opencode"
     assert out["session_id"] == "ses_abc123"
-    assert out["handle"] == "wait-424242"
-    assert out["pid"] == 424242
+    assert out["handle"] == "watch-ses_abc123"
+    assert out["pid"] is None
+    assert "notify_on_complete" in out["wake_requires"]
     assert out["until"] == ["done", "blocked"]
-    argv = captured["argv"]
+    argv = out["command"]
     assert argv[1].endswith("tools.py") and argv[2] == "watch"
     assert "--session-id" in argv and argv[argv.index("--session-id") + 1] == "ses_abc123"
     assert "--until" in argv and argv[argv.index("--until") + 1] == "done,blocked"
     assert "--timeout-ms" in argv and argv[argv.index("--timeout-ms") + 1] == "1800000"
     assert "herdr" not in argv
-    # detached + fully detached stdio: survives the tool call, never blocks the kernel
-    assert captured["kwargs"].get("start_new_session") is True
-    assert captured["kwargs"].get("stdout") is subprocess.DEVNULL
-    assert captured["kwargs"].get("stderr") is subprocess.DEVNULL
+    # opencode mode spawns no duplicate detached waiter: the gateway-run
+    # command is the single wake-capable runtime.
+    assert "argv" not in captured
 
 
 def test_watch_session_agent_name_resolved_via_opencode_list(monkeypatch):
@@ -481,11 +482,13 @@ def test_watch_session_agent_name_resolved_via_opencode_list(monkeypatch):
                                           "timeout_ms": 5000}))
     assert out["status"] == "armed", out
     assert out["session_id"] == "ses_match"
-    argv = captured["argv"]
+    assert out["pid"] is None
+    argv = out["command"]
     assert argv[argv.index("--session-id") + 1] == "ses_match"
     assert argv[argv.index("--until") + 1] == "blocked"
     assert argv[argv.index("--timeout-ms") + 1] == "5000"
     assert "herdr" not in argv
+    assert "argv" not in captured  # opencode mode spawns nothing
 
 
 def test_watch_session_herdr_mode_repeat_until(monkeypatch):

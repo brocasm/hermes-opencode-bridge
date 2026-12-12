@@ -1,8 +1,10 @@
 """Tool handlers for hermes-opencode-bridge."""
+import argparse
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -13,9 +15,11 @@ import httpx
 try:
     from . import client as _client
     from . import config as _config
+    from . import session_state as _session_state
 except ImportError:
     import client as _client
     import config as _config
+    import session_state as _session_state
 
 
 # --- Identifier validation (WR-01) -----------------------------------------
@@ -50,6 +54,20 @@ def _validate_generic_id(value, name: str = "id") -> str | None:
     """Generic safe-segment guard for internal ids (no path steering chars)."""
     if not isinstance(value, str) or not _GENERIC_ID_RE.match(value):
         return f"{name} {value!r} has invalid format"
+    return None
+
+
+# GATE-01 (10-06): a permission request id is interpolated into the reply URL
+# path. Mirror the watcher's ^per pattern, tightened to a path-safe charset (no
+# "/", "..", whitespace, query or fragment) so a bad id can never steer a
+# GET/POST to an unintended endpoint (T-10-29).
+_PERMISSION_ID_RE = re.compile(r"^per[A-Za-z0-9_-]*$")
+
+
+def _validate_request_id(value) -> str | None:
+    """Return an error detail if `value` is not a well-formed permission id."""
+    if not isinstance(value, str) or not _PERMISSION_ID_RE.match(value):
+        return f"request_id {value!r} has invalid format (expected per_<id>)"
     return None
 
 
@@ -167,10 +185,12 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
     recommendation = params.get("recommendation") or kwargs.get("recommendation") or ""
     reason = params.get("reason") or kwargs.get("reason") or ""
     if not session_id or not form_id:
-        return json.dumps({"status": "error", "detail": "session_id and form_id are required"})
+        return json.dumps({"status": "error", "detail": "session_id and form_id are required",
+                           **_answer_guidance("error")})
     err = _validate_session_id(session_id) or _validate_form_id(form_id)
     if err:
-        return json.dumps({"status": "error", "detail": err})
+        return json.dumps({"status": "error", "detail": err,
+                           **_answer_guidance("error")})
     if escalate or not answers:
         return json.dumps({
             "status": "escalate",
@@ -178,23 +198,29 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
             "form_id": form_id,
             "recommendation": recommendation,
             "reason": reason or "low confidence — orchestrator must decide",
+            **_answer_guidance("escalate"),
         })
     try:
         with _client.build_client() as c:
             resp = c.post(f"/session/{session_id}/form/{form_id}/reply", json={"answer": answers})
             resp.raise_for_status()
-            return json.dumps({"status": "ok", "session_id": session_id, "form_id": form_id, "replied": True})
+            return json.dumps({"status": "ok", "session_id": session_id, "form_id": form_id,
+                               "replied": True, **_answer_guidance("ok")})
     except httpx.HTTPStatusError as e:
         detail = ""
         try:
             detail = e.response.text[:200]
         except Exception:
             detail = str(e)
-        return json.dumps({"status": "error", "detail": f"rejected: {detail}", "http_status": e.response.status_code})
+        return json.dumps({"status": "error", "detail": f"rejected: {detail}",
+                           "http_status": e.response.status_code,
+                           **_answer_guidance("error")})
     except httpx.HTTPError as e:
-        return json.dumps({"status": "error", "detail": str(e)})
+        return json.dumps({"status": "error", "detail": str(e),
+                           **_answer_guidance("error")})
     except Exception as e:
-        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}",
+                           **_answer_guidance("error")})
 
 
 def subscribe_events(params: dict | None = None, **kwargs) -> str:
@@ -216,12 +242,17 @@ def subscribe_events(params: dict | None = None, **kwargs) -> str:
     except Exception:
         max_wait = 5.0
     event_types = params.get("event_types") or kwargs.get("event_types")
-    query = {}
+    query = None
     if event_types:
         if not isinstance(event_types, list) or not all(isinstance(t, str) for t in event_types):
             return json.dumps({"status": "error",
                                "detail": "event_types must be a list of strings"})
-        query["types"] = ",".join(event_types)
+        # Repeated params, NEVER comma-joined: OpenCode v2.4.5 rejects a
+        # comma-joined types value with HTTP 400 (09-RESEARCH.md Pitfall 7 /
+        # Live-Enum #3-#4). httpx serialises the two-tuple list as repeated
+        # ?types=<t>&types=<t> pairs; no single value can smuggle a filter
+        # list (T-9-09).
+        query = [("types", t) for t in event_types]
 
     events = []
     try:
@@ -334,9 +365,56 @@ def _session_id_from_agent(agent: dict) -> str | None:
 
 # herdr agent wait --until accepts a single status per flag; repeat the flag
 # per status (herdr 0.9.5: `--until done blocked` fails with "unknown option:
-# blocked"). Possible values per `herdr agent wait --help`:
-_WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown")
+# blocked"). Possible values per `herdr agent wait --help`: idle, working,
+# blocked, done, unknown. `stale` (WAKE-11 / 10-05) is OpenCode-mode ONLY — the
+# herdr `agent wait` vocabulary has no liveness status, so watch_session rejects
+# it in herdr mode before any probe (deterministic, no herdr needed on host).
+_WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown", "stale")
 _WATCH_DEFAULT_STATUSES = ["done", "blocked"]
+
+# WAKE-04 armed-return guidance (D-03): plugin-authored constants ONLY —
+# server-derived text is never interpolated into rearm/next_action (T-9-08).
+# The wake payload's own rearm is authoritative (it overrides this hint):
+# drop means do NOT re-arm; re-arm-fresh means answer the pending form
+# first (list_pending_forms -> answer_form), then arm a fresh watch.
+_ARMED_REARM_DEFAULT = "re-arm-fresh"
+_ARMED_REARM_LOOP = "drop"
+_NEXT_ACTION_ARMED_DEFAULT = (
+    "Watch armed: it will wake once on a match. When it fires, obey the wake "
+    "payload's rearm — 'drop' means the session is finished or the watch "
+    "expired and the watcher must not be re-armed; 're-arm-fresh' means "
+    "answer the pending form first (list_pending_forms, then answer_form) "
+    "and only then arm a fresh watch."
+)
+_NEXT_ACTION_ARMED_LOOP = (
+    "Watch armed in loop mode: it ends the whole blocked-to-done arc with "
+    "one wake at done, so no re-arm is expected. On a mid-arc expiry "
+    "inspect the session and decide explicitly before arming anything."
+)
+
+# WAKE-04 answer_form guidance (D-03): every answer_form return carries the
+# rearm/next_action pair, so the orchestrator is told what to do next without
+# parsing status text (T-9-08). Plugin-authored constants only. AF-7: the
+# escalate guidance must never invite answering on the user's behalf, nor a
+# re-arm while the form is still pending (it would wake immediately blocked).
+_ANSWER_GUIDANCE = {
+    "ok": ("re-arm-fresh",
+          "Form answered. Re-arm with a fresh watch_session to catch done, "
+          "or read the result via list_sessions if the agent already finished."),
+    "escalate": ("drop",
+                 "Escalated to the user: do not auto-answer (AF-7) and do not "
+                 "re-arm until the user decides — re-arming a still-pending "
+                 "form wakes immediately on blocked."),
+    "error": ("drop",
+              "The reply was not accepted. Inspect the form and the session, "
+              "then decide explicitly before arming a fresh watch."),
+}
+
+
+def _answer_guidance(kind):
+    """The (rearm, next_action) pair for an answer_form return (WAKE-04)."""
+    rearm, next_action = _ANSWER_GUIDANCE[kind]
+    return {"rearm": rearm, "next_action": next_action}
 
 
 def _watch_resolve_session_id(agent_name, session_id):
@@ -396,7 +474,11 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     ``launch_session`` with this tool:
 
     1. ``launch_session(...)`` → ``{agent_name, session_id}``
-    2. ``watch_session({session_id})`` → ``{handle, pid, command, watch_mode}``
+    2. ``watch_session({session_id})`` → ``{handle, command, watch_mode,
+       wake_requires, rearm, next_action}`` — no process is spawned here,
+       ``pid`` is None. The armed return carries the re-arm guidance
+       (``rearm`` + ``next_action``); the wake payload's own ``rearm`` is
+       authoritative: ``drop`` means do NOT re-arm.
     3. Run ``command`` as a background process with notify-on-complete (the
        Hermes gateway mechanism) → Hermes wakes when the waiter exits.
     4. On a ``blocked`` wake the agent is usually waiting on an ask-user
@@ -405,16 +487,36 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
        ``list_sessions`` / the session messages — or use
        ``oneshot_session`` when the answer is wanted in one tool call.
 
-    OpenCode-native by default and token-free while waiting: a detached
-    ``python <plugin>/tools.py watch`` subprocess (plugin/watcher.py)
+    OpenCode-native by default and token-free while waiting: the gateway
+    runs the returned ``command`` (``python <plugin>/tools.py watch``,
+    plugin/watcher.py) as a background terminal with notify-on-complete; it
     consumes the OpenCode SSE stream (``GET /event``, filtered to the
-    session) and only
-    falls back to API polling if the stream drops — zero LLM tokens either
-    way; the LLM runs only at the wake. herdr is a *launch* workaround
+    session) and only falls back to API polling if the stream drops — zero
+    LLM tokens either way; the LLM runs only at the wake. herdr is a *launch* workaround
     (OpenCode #6573 shell-tool freeze); the watcher does not depend on it.
     Pass ``watch_mode="herdr"`` for the legacy ``herdr agent wait`` waiter
     (requires an agent_name; herdr only). There is no cancel tool — the
     waiter self-terminates on an ``until`` match, timeout, or error.
+
+    ``loop_through_blocked=True`` (per-call opt-in, default OFF — D-02) arms
+    the bounded-loop arc (WAKE-05): a blocked match is a waypoint, not a wake;
+    the watcher waits for form resolution (in-stream events, API form poll as
+    fallback) and exits 0 exactly once at done — one wake for the whole arc,
+    never at blocked. ``timeout_ms`` is then the total lifetime of the whole
+    blocked->done arc (D-05); a mid-arc expiry exits 2 with the arc state and
+    ``rearm: "drop"`` (D-06) — inspect the state before deciding, never
+    auto-rearm. OpenCode mode only — herdr rejects the flag (exact detail).
+
+    ``tree=True`` (per-call opt-in, default OFF — WAKE-10) widens the watch to
+    the session's parentID descendant closure, resolved from ONE ``GET
+    /session`` scan at arm time (there is no children route): a sub-agent's
+    done/blocked event wakes THIS watch exactly once while the payload's
+    ``session_id`` stays the root, and the wake carries an additive ``tree``
+    coverage object (``root``/``resolved``/``coverage``/``fired_session_id``)
+    on every exit. ``coverage`` is ``"full"`` when the last scan parsed and
+    ``"degraded"`` when it failed — never a silent empty tree. A ``session
+    .created`` event re-resolves the descendant set in place. OpenCode mode
+    only — herdr rejects the flag (exact detail).
     """
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -447,6 +549,35 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     # de-duplicate, preserve order
     until = list(dict.fromkeys(until))
 
+    # WAKE-11 / D-07 (10-05): stale_after_ms is the liveness threshold (ms) used
+    # only when `stale` is in `until`. Parse + validate FIRST (before the
+    # loop-mode done guarantee and any argv/client work): a bool, a non-int, or
+    # a value outside 1000..86400000 is rejected with status error naming the
+    # field and NO argv and NO client (WR-01). None -> the 1800000 (30 min) default.
+    raw_stale = params.get("stale_after_ms", kwargs.get("stale_after_ms"))
+    if raw_stale is None:
+        stale_after_ms = 1800000
+    elif (isinstance(raw_stale, int) and not isinstance(raw_stale, bool)
+          and 1000 <= raw_stale <= 86400000):
+        stale_after_ms = raw_stale
+    else:
+        return json.dumps({"status": "error",
+                           "detail": "stale_after_ms must be an integer between 1000 and 86400000"})
+
+    # WAKE-05 / D-02: loop_through_blocked is a PER-CALL opt-in (default OFF) —
+    # no persistent config, no module-level state; each watch carries its own
+    # decision. Loop mode always ends at done: guarantee done in until.
+    loop_through_blocked = bool(params.get("loop_through_blocked",
+                                           kwargs.get("loop_through_blocked", False)))
+    if loop_through_blocked and "done" not in until:
+        until = until + ["done"]
+
+    # WAKE-10 / D-02: tree mode is a PER-CALL opt-in (default OFF) — no
+    # persistent config, no module-level state. It widens the membership set
+    # to the root's parentID descendant closure; the wake contract is
+    # unchanged and an additive `tree` coverage object rides on every exit.
+    tree = bool(params.get("tree", kwargs.get("tree", False)))
+
     try:
         timeout_ms = int(params.get("timeout_ms", kwargs.get("timeout_ms", 1800000)) or 1800000)
         timeout_ms = max(1000, min(86400000, timeout_ms))
@@ -454,6 +585,35 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         timeout_ms = 1800000
 
     if watch_mode == "herdr":
+        # WAKE-11 (10-05): `stale` is an OpenCode-native liveness signal (the
+        # watcher polls GET /session time.updated age); the herdr `agent wait`
+        # vocabulary has no such status. Reject as the FIRST statement of the
+        # herdr branch — before the loop-mode rejection and the agent_name/PATH
+        # probes — so the rejection is deterministic and unit-testable with no
+        # herdr on the host (W-1).
+        if "stale" in until:
+            return json.dumps({"status": "error",
+                               "detail": "until 'stale' is only supported in watch_mode='opencode'"})
+        # WAKE-05: the loop arc is OpenCode-native (resolution events + form
+        # poll). Reject the flag as the FIRST statement of the herdr branch —
+        # before the agent_name/PATH/reachability probes — so the rejection is
+        # deterministic and unit-testable on a host with no herdr (W-1).
+        if loop_through_blocked:
+            return json.dumps({"status": "error",
+                               "detail": "loop_through_blocked is only supported in watch_mode='opencode'"})
+        # D-01: watch_id is a registry key for the OpenCode-native watcher
+        # only — reject a supplied id before building any herdr command
+        # (deterministic; unit-testable without herdr on the host, W-1).
+        if params.get("watch_id", kwargs.get("watch_id")):
+            return json.dumps({"status": "error",
+                               "detail": "watch_id is supported in watch_mode 'opencode' only"})
+        # WAKE-10: the tree closure is resolved from the OpenCode session list
+        # (GET /session) — herdr `agent wait` has no such mechanism. Reject as
+        # part of the same deterministic first-statements block, before any
+        # agent_name/PATH/reachability probe (W-1).
+        if tree:
+            return json.dumps({"status": "error",
+                               "detail": "tree is only supported in watch_mode='opencode'"})
         if not agent_name:
             return json.dumps({"status": "error",
                                "detail": "watch_mode='herdr' requires agent_name "
@@ -467,6 +627,33 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         for status in until:
             argv += ["--until", status]
         argv += ["--timeout", str(timeout_ms)]
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError as e:
+            return json.dumps({"status": "error", "detail": f"failed to arm wake waiter: {e}"})
+        return json.dumps({
+            "status": "armed",
+            "agent_name": agent_name,
+            "session_id": session_id,
+            "watch_mode": watch_mode,
+            "until": until,
+            "timeout_ms": timeout_ms,
+            # WAKE-04 armed guidance (herdr mode has no loop): the wake
+            # payload's rearm is authoritative; next_action names both
+            # outcomes (drop = do not re-arm; re-arm-fresh = answer the
+            # pending form first, then re-arm).
+            "rearm": _ARMED_REARM_DEFAULT,
+            "next_action": _NEXT_ACTION_ARMED_DEFAULT,
+            "handle": f"wait-{proc.pid}",
+            "watch_id": None,
+            "pid": proc.pid,
+            "command": argv,
+            "note": ("background waiter armed (token-free while waiting); pair with "
+                     "notify-on-complete so the gateway wakes Hermes when it exits "
+                     "(done/blocked, timeout, or error)"),
+        })
     else:
         explicit_session_id = session_id if (session_id and not agent_name) else None
         if session_id:
@@ -490,35 +677,162 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             if probe == "not_found":
                 return json.dumps({"status": "error",
                                    "detail": f"session {explicit_session_id!r} not found (not arming watcher)"})
+        # D-01 registry key (WAKE-07): absent/empty → watch-<session_id>; a
+        # supplied id is validated with the module-local generic guard before
+        # it is ever interpolated into argv or a registry filename (WR-01).
+        watch_id = params.get("watch_id", kwargs.get("watch_id"))
+        if not watch_id:
+            watch_id = f"watch-{session_id}"
+        else:
+            watch_id_err = _validate_generic_id(watch_id, "watch_id")
+            if watch_id_err:
+                return json.dumps({"status": "error", "detail": watch_id_err})
         # Run the waiter by FILE PATH, not `-m tools`: the armed command must
         # work from any cwd (the gateway runs it outside the plugin dir),
         # where `tools` is not importable. Executing tools.py directly puts
         # the plugin dir on sys.path[0] so `import watcher` resolves.
+        # Flag order is contractual: --tree sits between --watch-id and
+        # --until so a reader can see the arm's mode before its conditions.
         argv = [sys.executable, str(Path(__file__).resolve()), "watch",
                 "--session-id", session_id,
-                "--until", ",".join(until),
-                "--timeout-ms", str(timeout_ms)]
+                "--watch-id", watch_id]
+        if tree:
+            argv.append("--tree")
+        argv += ["--until", ",".join(until),
+                 "--timeout-ms", str(timeout_ms)]
+        # WAKE-11 (10-05): --stale-after-ms rides ONLY when `stale` is in until,
+        # so every non-stale arm keeps its previous argv byte-for-byte.
+        if "stale" in until:
+            argv += ["--stale-after-ms", str(stale_after_ms)]
+        if loop_through_blocked:
+            argv.append("--loop-through-blocked")
+        # AF-4 / Pitfall 3: opencode mode spawns NOTHING here — the gateway
+        # background terminal running `command` is the single wake-capable
+        # runtime (a duplicate detached waiter caused a production incident
+        # on 2026-12-06).
+        return json.dumps({
+            "status": "armed",
+            "agent_name": agent_name,
+            "session_id": session_id,
+            "watch_mode": watch_mode,
+            "until": until,
+            "timeout_ms": timeout_ms,
+            # WAKE-04 armed guidance: loop mode ends the whole arc with one
+            # wake (drop); the default arm wakes once on a match and the wake
+            # payload's rearm is authoritative (next_action names both).
+            "rearm": _ARMED_REARM_LOOP if loop_through_blocked else _ARMED_REARM_DEFAULT,
+            "next_action": (_NEXT_ACTION_ARMED_LOOP if loop_through_blocked
+                            else _NEXT_ACTION_ARMED_DEFAULT),
+            "loop_through_blocked": loop_through_blocked,
+            "tree": tree,
+            # WAKE-11 (10-05) additive echo: the threaded liveness threshold when
+            # `stale` is in until, otherwise None so a non-stale arm's contract
+            # stays byte-identical (handle/pid/wake_requires unchanged).
+            "stale_after_ms": stale_after_ms if "stale" in until else None,
+            "watch_id": watch_id,
+            "handle": f"watch-{session_id}",
+            "pid": None,
+            "command": argv,
+            "wake_requires": "terminal(background=true, notify_on_complete=true)",
+            "note": ("background waiter armed (token-free while waiting); pair with "
+                     "notify-on-complete so the gateway wakes Hermes when it exits "
+                     "(done/blocked, timeout, or error)"),
+        })
 
+
+# Plugin-authored guidance constant for cancel_watch (T-9-02 style: plugin-owned
+# text only, never server-provided). A cancelled wake is a labeled non-event.
+_CANCEL_WATCH_NOTE = ("Cancelled watch: the waiter exits as a labeled non-event "
+                      "(status 'cancelled', rearm 'drop') — no done wake. "
+                      "Re-arm only if a wait is still needed.")
+
+
+def cancel_watch(params: dict | None = None, **kwargs) -> str:
+    """Cancel a watch waiter: mark `cancelled` FIRST, then probe-then-SIGTERM.
+
+    WAKE-07/08 (D-08): the registry mark is synchronous and lands BEFORE any
+    signal, so a live waiter observes `cancelled` at its next displacement
+    check and exits 2 as a labeled non-event instead of a misleading wake.
+    The pid is only signalled after the os.kill(pid, 0) liveness probe
+    succeeds — a recycled pid must never receive a signal (prohibition).
+    Never raises to the caller.
+    """
+    params = params or {}
+    watch_id = params.get("watch_id") or kwargs.get("watch_id")
+    if not watch_id:
+        return json.dumps({"status": "error", "detail": "watch_id is required"})
+    err = _validate_generic_id(watch_id, "watch_id")
+    if err:
+        return json.dumps({"status": "error", "detail": err})
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except OSError as e:
-        return json.dumps({"status": "error", "detail": f"failed to arm wake waiter: {e}"})
-    return json.dumps({
-        "status": "armed",
-        "agent_name": agent_name,
-        "session_id": session_id,
-        "watch_mode": watch_mode,
-        "until": until,
-        "timeout_ms": timeout_ms,
-        "handle": f"wait-{proc.pid}",
-        "pid": proc.pid,
-        "command": argv,
-        "note": ("background waiter armed (token-free while waiting); pair with "
-                 "notify-on-complete so the gateway wakes Hermes when it exits "
-                 "(done/blocked, timeout, or error)"),
-    })
+        from . import watcher as _watcher
+    except ImportError:
+        import watcher as _watcher
+    try:
+        registry = _watcher.read_registry()
+        entry = registry.get(watch_id)
+        if not isinstance(entry, dict):
+            return json.dumps({"status": "not_found", "watch_id": watch_id,
+                               "cancelled": False})
+        pid = entry.get("pid")
+        already = entry.get("status") == "cancelled"
+        # Mark synchronously FIRST (before any signal): the displaced/cancelled
+        # waiter must observe `cancelled` on its next displacement check.
+        # update_registry_entry merges WITHOUT touching generation (D-01).
+        _watcher.update_registry_entry(watch_id, {
+            "status": "cancelled",
+            "cancelled_at": int(time.time() * 1000),
+            "cancelled_by": "cancel_watch",
+        })
+        # Probe BEFORE signalling: never signal a pid that is not alive
+        # (recycled-pid prohibition, RESEARCH Pitfall 8).
+        alive = _watcher.pid_alive(pid)
+        signalled = False
+        if alive and not already:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                signalled = True
+            except (ProcessLookupError, PermissionError, OSError):
+                signalled = False
+        return json.dumps({
+            "status": "cancelled",
+            "watch_id": watch_id,
+            "pid": pid,
+            "alive": alive,
+            "signalled": signalled,
+            "already_cancelled": already,
+            "note": _CANCEL_WATCH_NOTE,
+        })
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
+def list_watches(params: dict | None = None, **kwargs) -> str:
+    """List registered watch waiters with a per-entry liveness probe (WAKE-08).
+
+    Registry-backed (no HTTP): every entry gains `alive` via the non-delivering
+    os.kill(pid, 0) probe — dead pids are reported, never hidden (Pitfall 8).
+    A corrupt or empty registry reads as count 0, never as an error. Never
+    raises to the caller.
+    """
+    try:
+        from . import watcher as _watcher
+    except ImportError:
+        import watcher as _watcher
+    try:
+        registry = _watcher.read_registry()
+        items = []
+        for wid, entry in registry.items():
+            if not isinstance(entry, dict):
+                continue  # corrupt entry: skip, never raise
+            items.append({"watch_id": wid, **entry,
+                          "alive": _watcher.pid_alive(entry.get("pid"))})
+        return json.dumps({"status": "ok", "count": len(items),
+                           "watches": items, "empty": len(items) == 0})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
 def _api_session_payload(agent_name: str, model: str | None) -> dict:
@@ -601,17 +915,22 @@ def _probe_session_exists(session_id: str) -> str:
 
 
 def _api_session_status(session: dict | None) -> str:
-    """Map an api-mode session payload to done|blocked|working|unknown.
+    """Map an api-mode session payload to done|working|unknown.
 
-    Done = ``time.idle`` set after ``time.busy`` (verified live 2026-12-06:
-    a session that never ran has neither; a running one has ``busy``
-    without ``idle``; finished adds ``idle``). A pending ask-user form
-    means blocked. ``outcome`` is informational only.
+    Done = the WAKE-13 strict rule (13-SPEC.md W13-1, delegated to the
+    single session_state predicate — D-01, never re-implemented here):
+    ``time.idle`` strictly greater than ``time.busy``. Equal timestamps, a
+    stale pre-re-prompt idle (issue #5 comment 4517), and a never-ran
+    session (verified live 2026-12-06: neither timestamp) are never done.
+    ``blocked`` is never returned here: the ``oneshot_session`` api-mode
+    poll loop queries pending ask-user forms separately and assigns it —
+    that mapping is the caller's responsibility. ``outcome`` is
+    informational only (OQ2 permissive reading: it corroborates but never
+    gates).
     """
     if not isinstance(session, dict):
         return "unknown"
-    t = session.get("time") if isinstance(session.get("time"), dict) else {}
-    if t.get("idle") and t.get("busy", 0) > t.get("created", 0):
+    if _session_state.is_terminal(session):
         return "done"
     return "working"
 
@@ -1489,5 +1808,184 @@ def _watch_main(argv=None) -> int:
     return _watcher.main(list(argv) if argv is not None else sys.argv[2:])
 
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "watch":
-    sys.exit(_watch_main())
+class _PermissionCLIParser(argparse.ArgumentParser):
+    """argparse parser for the permission CLIs, with their TOTAL exit contract.
+
+    The permission CLIs publish a total contract: exit 0 with exactly one
+    parseable JSON line on success, 3 with one JSON line on ANY error — invalid
+    ids, HTTP rejection, unreadable service, and argparse usage errors alike.
+    argparse's default error path exits 2 with a usage dump on stderr and
+    nothing on stdout: that unparseable failure is exactly the mode CR-01
+    produced. ``error`` therefore prints one JSON object (status error, detail
+    combining the prog name and the argparse message) to stdout and raises
+    SystemExit(3). ``--help`` is not an error and keeps its own exit 0 via
+    ``parser.exit`` (never routed through ``error``).
+    """
+
+    def error(self, message):
+        print(json.dumps({"status": "error",
+                          "detail": f"{self.prog}: {message}"}))
+        raise SystemExit(3)
+
+
+def _answer_permission_main(argv=None) -> int:
+    """CLI: answer one pending OpenCode permission request (GATE-01 / 10-06).
+
+    ``python <plugin>/tools.py answer-permission --session-id <id> --request-id
+    <id> --decision once|always|reject [--message <text>]``. Checks current state
+    first (a 404 means already resolved — no POST), then replies. ``once`` is the
+    safe per-request decision; ``always`` persists project allow rules and
+    ``reject`` also rejects sibling requests of the same message, so both are
+    PO-only and the reply carries a plugin-authored note. Exit contract (total,
+    10-11): exit 0 on answered/resolved, 3 on ANY error — invalid ids, an HTTP
+    rejection, an unreadable service, or an argparse usage error — emitting
+    exactly one JSON line on stdout in both cases. Never raises out of the
+    function for handled errors.
+    """
+    parser = _PermissionCLIParser(
+        prog="answer-permission",
+        description="Answer a pending OpenCode permission request.")
+    parser.add_argument("--session-id", required=True,
+                        help="OpenCode session id (ses_...) holding the request")
+    parser.add_argument("--request-id", required=True,
+                        help="permission request id (per_...)")
+    parser.add_argument("--decision", required=True,
+                        choices=["once", "always", "reject"],
+                        help="once: this request only; always: persist a project "
+                             "allow rule (PO-only); reject: refuse (PO-only)")
+    parser.add_argument("--message", default=None,
+                        help="rejection message (forwarded ONLY for --decision reject)")
+    # 10-11 / CR-01: parse the TAIL — the __main__ dispatch consumed
+    # sys.argv[1] (the subcommand token); argparse must never see it.
+    args = parser.parse_args(argv if argv is not None else sys.argv[2:])
+    # Validate BOTH ids before any path interpolation (T-10-29).
+    err = (_validate_session_id(args.session_id)
+           or _validate_request_id(args.request_id))
+    if err:
+        print(json.dumps({"status": "error", "detail": err,
+                          "session_id": args.session_id,
+                          "request_id": args.request_id}))
+        return 3
+    try:
+        with _client.build_client() as c:
+            # E-21 check-before-answer: read the request state first.
+            try:
+                check = c.get(f"/session/{args.session_id}/"
+                              f"permission/{args.request_id}")
+                check.raise_for_status()
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code == 404:
+                    # Already answered/rejected elsewhere — nothing to do.
+                    print(json.dumps({"status": "resolved", "replied": False,
+                                      "session_id": args.session_id,
+                                      "request_id": args.request_id,
+                                      "decision": args.decision}))
+                    return 0
+                raise
+            body = {"decision": args.decision}
+            if args.decision == "reject" and args.message is not None:
+                body["message"] = args.message
+            resp = c.post(f"/session/{args.session_id}/permission/"
+                          f"{args.request_id}/reply", json=body)
+            resp.raise_for_status()
+            out = {"status": "answered", "decision": args.decision,
+                   "session_id": args.session_id, "request_id": args.request_id,
+                   "replied": True}
+            if args.decision == "always":
+                out["note"] = ("'always' persists a project allow rule — PO-only; "
+                               "it widens future automatic answers for this action.")
+            elif args.decision == "reject":
+                out["note"] = ("'reject' also rejects sibling pending requests "
+                               "carrying the same message — PO-only.")
+            print(json.dumps(out))
+            return 0
+    except httpx.HTTPStatusError as e:
+        detail = ""
+        try:
+            detail = e.response.text[:200]
+        except Exception:
+            detail = str(e)
+        print(json.dumps({"status": "error", "detail": f"rejected: {detail}",
+                          "http_status": e.response.status_code,
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 3
+    except httpx.HTTPError as e:
+        print(json.dumps({"status": "error", "detail": str(e),
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 3
+    except Exception as e:
+        print(json.dumps({"status": "error", "detail": f"unexpected: {e}",
+                          "session_id": args.session_id,
+                          "request_id": args.request_id,
+                          "decision": args.decision}))
+        return 3
+
+
+def _list_permissions_main(argv=None) -> int:
+    """CLI: list pending OpenCode permission requests (GATE-01 / 10-06).
+
+    ``python <plugin>/tools.py list-permissions [--session-id <id>]`` — with a
+    session id, GET /session/<id>/permission; otherwise the global
+    GET /permission/request. Prints one JSON object {status, count, permissions
+    [{session_id, request_id, action, resources}], empty}. Exit 0 on success, 3
+    on an error. Never raises out of the function.
+    """
+    parser = _PermissionCLIParser(
+        prog="list-permissions",
+        description="List pending OpenCode permission requests.")
+    parser.add_argument("--session-id", default=None,
+                        help="list only this session's pending permissions")
+    # 10-11 / CR-01: parse the TAIL — the __main__ dispatch consumed
+    # sys.argv[1] (the subcommand token); argparse must never see it.
+    args = parser.parse_args(argv if argv is not None else sys.argv[2:])
+    session_id = args.session_id
+    if session_id is not None:
+        err = _validate_session_id(session_id)
+        if err:
+            print(json.dumps({"status": "error", "detail": err}))
+            return 3
+        path = f"/session/{session_id}/permission"
+    else:
+        path = "/permission/request"
+    try:
+        with _client.build_client() as c:
+            resp = c.get(path)
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            if not isinstance(items, list):
+                items = []
+            perms = []
+            for raw in items:
+                if not isinstance(raw, dict):
+                    continue
+                perms.append({
+                    "session_id": raw.get("sessionID") or session_id,
+                    "request_id": raw.get("id"),
+                    "action": raw.get("action"),
+                    "resources": raw.get("resources"),
+                })
+            print(json.dumps({"status": "ok", "count": len(perms),
+                              "permissions": perms, "empty": len(perms) == 0}))
+            return 0
+    except httpx.HTTPError as e:
+        print(json.dumps({"status": "error", "detail": str(e)}))
+        return 3
+    except Exception as e:
+        print(json.dumps({"status": "error", "detail": f"unexpected: {e}"}))
+        return 3
+
+
+if __name__ == "__main__" and len(sys.argv) > 1:
+    if sys.argv[1] == "watch":
+        sys.exit(_watch_main())
+    elif sys.argv[1] == "answer-permission":
+        # 10-11: pass the tail explicitly so the dispatch consumes the
+        # subcommand token even if a future edit drops the in-function default.
+        sys.exit(_answer_permission_main(sys.argv[2:]))
+    elif sys.argv[1] == "list-permissions":
+        sys.exit(_list_permissions_main(sys.argv[2:]))

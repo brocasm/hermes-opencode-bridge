@@ -1,0 +1,32 @@
+command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py tests/test_tree_watch.py -k 'parent_supervising or ac4 or ac7' -q  (RED — event sites not yet implemented)
+head: fa540e7
+        parent_supervising on exit 2 (never an error exit)."""
+        now = int(time.time() * 1000)
+        working = {"id": "ses_a",
+                   "time": {"created": now - 20000, "busy": now - 10000}}
+        terminal = {"id": "ses_a",
+                    "time": {"created": now - 20000, "busy": now - 10000,
+                             "idle": now - 5000},
+                    "outcome": "succeeded"}
+        active_child = {"id": "ses_child_active", "parentID": "ses_a",
+                        "agent": "gsd-nyquist-auditor",
+                        "time": {"created": now - 8000, "busy": now - 4000,
+                                 "updated": now - 1000}}
+        fake = _mock_watcher(monkeypatch, session=working,
+                             sessions=[working, active_child],
+                             forms=[], frames=[],
+                             stream_exc=httpx.ReadTimeout("silent stream"))
+        _term_wrapper(monkeypatch, fake, terminal)
+        code = watcher.main(["--session-id", "ses_a", "--timeout-ms", "5000"])
+        out = capsys.readouterr().out
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+>       assert code in (0, 2, 3) and code == 2
+E       assert (0 in (0, 2, 3) and 0 == 2)
+
+tests/test_watcher.py:902: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_watcher.py::test_parent_supervising_in_stream_done - assert...
+FAILED tests/test_watcher.py::test_parent_supervising_sse_close - assert (0 i...
+FAILED tests/test_watcher.py::test_parent_supervising_sse_error - assert (0 i...
+3 failed, 3 passed, 118 deselected in 0.54s

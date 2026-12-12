@@ -4,10 +4,10 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 
 ## Layout
 - `plugin.yaml` — manifest (name, version, description)
-- `__init__.py` — `register(ctx)` registering 10 tools
+- `__init__.py` — `register(ctx)` registering 12 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
-- `watcher.py` — detached wake waiter (OpenCode SSE + API fallback)
+- `watcher.py` — OpenCode-native SSE wake waiter with API fallback; the gateway runs it as a background terminal with notify-on-complete — it is not a spawned child process
 - `config.py` — pydantic config models + `resolve_service()` discovery (state file → config file → env port)
 - `client.py` — httpx `Client` (Basic auth `("opencode", password)`)
 
@@ -30,7 +30,9 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `answer_form` — reply to a pending form (or escalate without POSTing).
 - `subscribe_events` — bounded one-shot SSE poll (not a wake waiter).
 - `launch_session` — launch an agent (herdr default; REST-native in api mode).
-- `watch_session` — arm a token-free detached wake waiter (done/blocked).
+- `watch_session` — arm a gateway-run OpenCode-native wake waiter (done/blocked/stale; optional loop through blocked; watch registry + tree coverage).
+- `cancel_watch` — cancel a watch: marks the registry entry `cancelled` synchronously, then signals only a liveness-probe-confirmed live pid (a dead or recycled pid is never signalled: `alive: false, signalled: false`).
+- `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
 - `close_session` — close a finished bridge agent tab (OpenCode session untouched).
 - `oneshot_session` — launch, wait, extract final answer, close tab.
 - `pilot_workflow` — verify a GSD workflow launched / delegate if stuck.
@@ -66,6 +68,9 @@ Contract:
 - Success → `{status: ok, replied: true}`.
 - Server rejection → `{status: error, detail, http_status}`.
 - Missing `session_id`/`form_id` → `{status: error}`.
+- Every return carries `rearm` + `next_action` (WAKE-04): ok → `re-arm-fresh` (arm a fresh `watch_session` to catch done, or read the result via `list_sessions`); escalate → `drop` — never auto-answer (AF-7) and do not re-arm until the user decides (a still-pending form wakes immediately on blocked); error → `drop` — inspect the form and session, then decide explicitly.
+- `next_action` is plugin-authored guidance (never server text); for watches, the wake payload's own `rearm` stays authoritative.
+- **Multi-select forms — one single string per field:** an OpenCode form field declared as a plain string refuses a list answer with `FormInvalidAnswerError: Expected string for form field: <field>` (E-18, observed 2026-12-07). Send a multi-selection as a single joined string per field, never an array.
 
 Host/port/password via `config.resolve_service()` (see Configuration).
 
@@ -74,10 +79,10 @@ Host/port/password via `config.resolve_service()` (see Configuration).
 `subscribe_events(session_id, max_events?, max_wait_seconds?, event_types?)` — consumes `GET /api/event` SSE stream, filtered to `data.sessionID == session_id`. Returns `{"status": "ok", "count": N, "events": [...], "truncated": bool}` (or `{"status": "error", "detail": ...}`).
 - Heartbeat/comment lines (`: ...`) and non-matching frames are skipped server-side; `server.connected` frames carry no `sessionID` and are ignored.
 - Bounded: stops at `max_events` (default 20, clamp 1–100) or `max_wait_seconds` (default 5.0, clamp 0.5–60); `truncated` is true when the max was hit.
-- Optional `event_types` passed as comma-joined `types=` query param.
+- Optional `event_types` sent as **repeated** `types` query parameters (`?types=a&types=b`, two-tuple list) — a single joined `types=` value is rejected by OpenCode v2.4.5 with HTTP 400 (09-RESEARCH.md Pitfall 7). With no filter the request is unchanged.
 - Live smoke: `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_subscribe_events.py -q -k live` (opt-in). Host/port/password resolved via `config.resolve_service()` (see Configuration).
 
-> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (detached OpenCode SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
+> **One-shot poll, not a wake (issue #2).** This tool collects events for up to `max_wait_seconds` during the call and then returns — it registers nothing, so nothing re-invokes it between turns. It cannot wake Hermes on `done`/`blocked` by itself. For an event-driven wake use `watch_session` (the gateway-run OpenCode-native SSE waiter + notify-on-complete). Also note `session_id` must be an OpenCode session id (`ses_...`): passing a herdr workspace id (`w14`) yields `count: 0` immediately — resolve the workspace's agent/session first (`herdr agent list` → `agent_session.value`).
 
 ## launch_session
 
@@ -116,33 +121,109 @@ Verified-live api-mode facts (2026-12-06) — read before relying on it:
 - The session `agent` must be an **existing** OpenCode agent (`HERMES_API_AGENT`, default `build`): an arbitrary label is accepted at creation but the first prompt ends `outcome: failed` with zero tokens. `agent_name` stays a bridge-level label; the response `note` says which agent was used.
 - `directory` in the POST body is **silently ignored** — the session inherits the opencode server cwd. `cwd`, `agent_args` and `reasoning_effort` are likewise ignored in api mode, but each is reported in the response `note` (never silently dropped).
 - `model` accepts `"<provider>/<id>"` (mapped to `{"id", "providerID"}`) or a bare id.
-- Completion signal: `GET /session/{id}` gains `time.idle` after `time.busy` when done (plus `outcome: succeeded`). `oneshot_session` in api mode polls exactly this (+ pending forms for `blocked`).
+- Completion signal: a session is done only when `time.idle` is STRICTLY greater than `time.busy` — the terminal predicate is `idle > time.busy`, the SAME shared predicate governing the watch waiter and the tool-side status check. An `idle` equal to or older than the latest `busy`, and a never-run session, are NOT done; a terminal `outcome` (e.g. `outcome: succeeded`) corroborates but never gates terminality. `oneshot_session` in api mode polls exactly this (+ pending forms for `blocked`).
 
 `oneshot_session` honors the same mode: herdr → `agent wait`, then closes its tab (`tab_closed`; `workspace_closed` kept as alias); api → poll loop above, no tab to close (`tab_closed: false`).
 
 ## watch_session
 
-`watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
+`watch_session(session_id?|agent_name?, until?, timeout_ms?, watch_mode?, loop_through_blocked?, watch_id?, tree?, stale_after_ms?)` — arms a background wake waiter so the orchestrator (Hermes) is woken when a session finishes or blocks. Registered as tool `watch_session`. `launch_session` is fire-and-forget (no wake hook); pair the two:
 
 1. `launch_session(...)` → `{agent_name, session_id}`
-2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","handle","pid","command"}`
-3. Run `command` as a background process with notify-on-complete → the Hermes gateway wakes Hermes when the waiter exits.
+2. `watch_session({session_id})` → `{"status":"armed","session_id","agent_name","watch_mode","until","timeout_ms","loop_through_blocked","handle":"watch-<session_id>","pid":null,"command","wake_requires":"terminal(background=true, notify_on_complete=true)","rearm","next_action"}`
+3. Run `command` as a gateway **background terminal** with `notify_on_complete=true` → the gateway wakes Hermes when the waiter exits. The gateway's own process timeout must be at least the waiter's `timeout_ms` plus a **5-minute margin**, so the gateway never kills the waiter before its own budget — the 30-minute default `timeout_ms` therefore needs at least a 35-minute gateway process timeout.
 
 ### Parameters
 - `session_id` (string, optional; **preferred**): OpenCode session id (`ses_...`). In the default `opencode` mode the waiter watches this session directly — no herdr involved.
 - `agent_name` (string, optional): agent label from `launch_session`. Resolved to a session id via the OpenCode session list (`list_sessions`, agent/id match); herdr `agent list` is only a fallback. Required only for `watch_mode="herdr"`.
-- `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = detached python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
-- `until` (array of strings, default `["done", "blocked"]`): statuses to wait for. Valid: `idle | working | blocked | done | unknown`. In herdr mode each becomes a repeat `--until` flag.
-- `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout.
+- `watch_mode` (`"opencode"` default | `"herdr"`): `opencode` = OpenCode-native python waiter on the OpenCode SSE stream; `herdr` = legacy `herdr agent wait` waiter (compatibility path for herdr-launched manual agents).
+- `until` (array of strings, default `["done", "blocked"]`): statuses to wait for. Valid: `idle | working | blocked | done | unknown | stale`. `stale` (WAKE-11) is OpenCode-mode only — herdr rejects it — and wakes when the session's `time.updated` age exceeds `stale_after_ms`. In herdr mode each becomes a repeat `--until` flag.
+- `timeout_ms` (integer, ms, default 1800000, clamp 1000..86400000): waiter timeout; the waiter exits non-zero on timeout. In loop mode it is the TOTAL lifetime of the whole blocked→done arc — no separate loop timeout exists.
+- `loop_through_blocked` (boolean, default **false**, per-call — no persistent config): opt in to the bounded-loop arc — the waiter does NOT wake on blocked, waits for form resolution, and emits exactly one wake for the whole blocked→done arc. `watch_mode: "opencode"` only; herdr rejects the flag. See [Loop mode (opt-in)](#loop-mode-opt-in).
+- `watch_id` (string, optional): registry key for this watch — charset `^[A-Za-z0-9_-]+$`, default `watch-<session_id>`. The watcher persists its registry entry (pid, session_id, until, status, generation) under `~/.local/state/hermes-opencode-bridge/watches/registry.json` keyed by `watch_id`; the tool threads it into the armed argv as `--watch-id`. A re-arm of the same `watch_id` REPLACES the entry (generation+1) rather than adding a second watch, and the displaced waiter exits as a labeled non-event (status `cancelled`), not a wake. OpenCode mode only — herdr rejects `watch_id`.
+- `tree` (boolean, default **false**, per-call — no persistent config): opt in to tree coverage (WAKE-10) — resolve the session's FULL parentID descendant closure at arm time and watch root ∪ descendants (the watcher's `--tree` flag). OpenCode mode only — herdr rejects the flag. See [Tree coverage](#tree-coverage).
+- `stale_after_ms` (integer, ms, default 1800000, clamp 1000..86400000): liveness threshold used ONLY when `until` contains `stale` (WAKE-11); threaded into the armed argv as `--stale-after-ms`. OpenCode mode only — herdr rejects `stale`. See [Liveness (stale)](#liveness-stale).
 
 ### Behavior (default: opencode mode)
-Spawns `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` detached (`start_new_session=True`, stdio → DEVNULL) and returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"wait-<pid>", pid, command, note}`. (By file path, not `-m`, so the armed command works from any cwd.) The waiter (`plugin/watcher.py`) consumes `GET /event` SSE filtered to the session and exits 0 on a terminal event (`session.execution.*`) or when the API fallback check sees the session done (`time.idle` after `time.busy`) / a pending form (blocked). **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. If the SSE stream drops it reconnects after an API check; persistent failure exits non-zero. There is no cancel tool — the waiter self-terminates.
+The tool **returns argv and spawns nothing** — the gateway owns the runtime. It returns `{status:"armed", agent_name, session_id, watch_mode:"opencode", until, timeout_ms, handle:"watch-<session_id>", pid:null, command, wake_requires, rearm, next_action}`. The `command` is `python <plugin>/tools.py watch --session-id <id> --until done,blocked --timeout-ms <ms>` (by file path, not `-m`, so it works from any cwd); the gateway runs it as a background terminal with `notify_on_complete=true`. The waiter (`plugin/watcher.py`) subscribes to `GET /event` with repeated `types` params and exits **0** on a done/blocked match (terminal event, API-fallback check, or arc-end done in loop mode), **2** on timeout, **3** when the session is unreachable. **Token-free while waiting** — plain HTTP, no LLM; the LLM runs only at the wake. The live server sends a `: heartbeat` comment every 15 s; the 25 s read timeout sits above it and a per-line deadline check keeps a quiet stream inside its budget, so `timeout_ms` is honored on quiet streams (exit 2, not 3). Watch lifecycle (WAKE-07/08): every armed watch persists a registry entry under `~/.local/state/hermes-opencode-bridge/watches/` (`registry.json` + `<watch_id>.cursor.json`); `cancel_watch` cancels a watch (registry marked `cancelled` synchronously, then a signal only to a liveness-probe-confirmed live pid) and `list_watches` reports every registered watch with an `alive` flag; re-arming the same `watch_id` replaces the entry and the displaced waiter exits as a labeled non-event. `stale`, `cancelled` and `parent_supervising` are additive status values on exit **2** — the exit codes remain **0/2/3**. See [Cancelling and listing watches](#cancelling-and-listing-watches).
+
+### Loop mode (opt-in)
+`loop_through_blocked` (boolean, default **false**, per-call — there is NO persistent config or env switch) changes the wake contract from "wake on the first target state" to **exactly one wake for the whole blocked→done arc**. Set it per `watch_session` call when you want the orchestrator woken once at done, not again at every form block.
+
+- **The arc:** listen → the session blocks (form.created in-stream / API pending form) is recorded as a waypoint — `blocked_reached: true`, `last_status: "blocked"` — and is **not** a wake → the watcher waits for form resolution (`form.replied` / `form.cancelled` / `permission.replied` in-stream, with the read-only API form-poll as fallback; it never answers the form — AF-7) → `last_status: "working"` → keeps listening → **done** is the single wake (exit 0).
+- **One wake per arc, never at blocked:** in loop mode a blocked state never wakes the orchestrator; `until` implicitly gains `done` (the tool appends it when missing). Non-loop payloads are unchanged.
+- **Single budget:** `timeout_ms` is the TOTAL lifetime of the whole blocked→done arc (D-05) — there is no separate loop timeout knob.
+- **Mid-arc expiry (D-06):** if the budget expires while the arc is inside a blocked phase (no done seen), the waiter exits **2** with `status: "timeout"`, `detail: "global timeout mid-arc"`, `last_status: "blocked"`, `blocked_reached: true`, the arc's `form_confirmed`, and `rearm: "drop"`. Its `next_action` says to inspect the session state and decide explicitly — Hermes must NOT re-arm automatically.
+- **Already-blocked arming:** arming loop mode on a session that is already blocked enters the arc instead of waking `blocked` immediately — the watcher polls the form API until the pending-form list is confirmed empty, then listens for done under the same budget.
+- **Additive keys:** loop-mode results carry `loop_through_blocked`, `last_status`, `blocked_reached` AFTER the contractual field set (single-line JSON, D-04); `form_confirmed` stays additive (D-07). The `rearm` enum is unchanged: `re-arm-fresh | drop`.
+- **opencode-only:** `watch_mode: "herdr"` rejects `loop_through_blocked` (`status: "error"`, detail: `loop_through_blocked is only supported in watch_mode='opencode'`).
+
+### Arm-time behavior
+`watch_session` checks the session's CURRENT state before it subscribes. If the session is **already done** or **already blocked** (a pending form), the waiter exits **0 immediately** with `detail: "already in target state"` — it never waits for a transition that already happened (issue #5). An already-done session wakes `done` with `rearm: "drop"`; an already-blocked session wakes `blocked` with `rearm: "re-arm-fresh"` and `form_confirmed: true`.
+
+An idle parent is NOT automatically done: when the session is idle but at least one descendant is still ACTIVE — inside the WAKE-10 descendant closure, `time.busy` set, no `time.idle`, no terminal `outcome`, and `time.updated` STRICTLY greater than the parent's `time.idle` — the waiter classifies the wake `parent_supervising` on exit **2** instead of the arm-time done exit. Its `next_action` forbids BOTH re-prompting the parent and re-arming the same watch and points at `tree.children`, so the orchestrator waits on the active child instead. A descendant carrying a terminal `outcome` is never active regardless of timestamps, and zero active children keeps the existing done wake byte-for-byte unchanged.
+
+### Re-arm guidance
+The armed return carries `rearm` + `next_action` (WAKE-04): `re-arm-fresh` by default, `drop` when `loop_through_blocked` is on (the arc ends with one wake at done, so no re-arm is expected). The **wake payload's own `rearm` is authoritative** — it overrides the arm-time hint: `drop` means do NOT re-arm (the session is finished or the watch expired); `re-arm-fresh` means answer the pending form first (`list_pending_forms` → `answer_form`) and only then arm a fresh watch. Blindly re-arming a done session is exactly the wake loop this guidance exists to prevent (research Pitfall 5). Both fields are plugin-authored constants — never server text.
+
+### Tree coverage
+`tree: true` (the watcher's `--tree` flag) resolves the session's FULL parentID descendant closure at arm time from ONE `GET /api/session` scan — the children route does not exist (negative probe 2026-12-08), the parentID scan IS the mechanism. The root itself is excluded from the descendant set; root ∪ descendants are watched ONCE by the single waiter (no per-session fan-out). Arm time sweeps forms AND permissions across the whole set and names the owning session in `tree.sweep.hit`. `tree.coverage` is `full` (every descendant resolved and swept) or `degraded` (a scan failed — the payload says so; never silently partial). The `tree` payload carries `root`, `resolved`, `coverage`, `fired_session_id`, `sweep` (`checked`, `forms`, `permissions`, `coverage`, `hit`), and — ONLY when at least one child is active — `children`: the active descendants as flat `{id, agent}` descriptors; membership and count are contractual, order is not. OpenCode mode only — herdr rejects the flag.
+
+### Tree coverage suppression (arm boundary)
+In tree mode, a member event (not the root) created **before the arm boundary** is dropped without a wake and without advancing the cursor — PROVIDED both the arm-time list scan and the gate sweep parsed (`full`). The arm boundary is the newest `time.updated` observed on the watched set at arm time, clamped to the local clock (`min(high_water, _now_ms())`) and persisted as `tree_arm_high_water` in the watch cursor. The boundary is stamped once per arm and never re-stamped by a reconnect or `session.created` refresh.
+
+**Fail-open conditions:** a degraded session scan, a degraded arm-time sweep, or a missing/zero event timestamp never suppresses — the event reaches the existing (corroborating) path. A permission still present on the pending-list routes still wakes (corroboration per the permission paragraph above); a pre-arm permission is **never auto-answered** (no reply POST — the pre-arm path is GET-only). Root-only watches are unchanged: no suppression branch runs with `--tree` off, and the cursor gains no `tree_arm_high_water` key.
+
+### Liveness (stale)
+`--until stale` + `--stale-after-ms` (default 1800000 = 30 min) wakes when the session's `time.updated` age is STRICTLY greater than the threshold. The age comes from `time.updated` only — never event arrival, never SSE heartbeats. Missing `time.updated` falls back to `time.created`; both missing is treated as fresh (no wake). The `stale` payload carries `age_ms`, `threshold_ms`, and `source` (`updated` | `created` | `none`). OpenCode mode only — herdr rejects `stale`.
+
+### Permission gates
+While waiting, the watcher also watches permission requests; a wake carries `gate: "form" | "permission"`. A permission in the pinned SAFE class is auto-answered with `once` WITHOUT a wake (`auto_answered: "once"`); everything else escalates with `auto_answered: false` and the `permission_id`. `always`/`reject` are PO-only decisions, made via the `answer-permission` CLI — the watcher never applies them. Before ANY reply the watcher re-checks `GET /session/{id}/permission/{requestID}` — a request can self-resolve (E-21). **Corroboration (WAKE-07):** before ANY permission escalation wake the watcher re-reads BOTH pending lists — `GET /session/{id}/permission` and `GET /permission/request` — because a stale or replayed `permission.asked` can arrive after the server already cleared the request. A request present on either list escalates as today; only when BOTH lists are confirmed readable and EMPTY is the wake suppressed (no wake, the persisted cursor advances, the watcher keeps listening); any unreadable route escalates (fail-closed — never a silent suppress). These re-reads are GET-only (no reply POST). Forms are NEVER auto-answered (AF-7).
+
+### Catch-up
+Between the arm-time check and the SSE subscription the waiter does a best-effort catch-up so a transition that already happened is not missed. `catchup` is `log-replay` (events replayed from the persisted cursor via the experimental event-log route), `state-check` (a fresh API state check — the reliable path, used whenever log replay is unavailable, empty, or capped), or `none` (no cursor / nothing to replay). `catchup_reason` explains the choice (`no-cursor`, `replayed`, `empty-log`, `non-sse`, `replay-error`, `capped`). Catch-up is never silent — the payload always says which path ran.
+
+### Cancelling and listing watches
+- `cancel_watch` — marks the registry entry `cancelled` synchronously, then signals ONLY a liveness-probe-confirmed live pid; a dead or recycled pid is never signalled (`alive: false, signalled: false`).
+- `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
+- CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **twelve**.
+
+The permission CLI publishes a TOTAL exit contract: exit code 0 with exactly one parseable JSON line on success; exit code 3 with exactly one JSON line on ANY error — invalid ids, HTTP rejection, unreachable service, argparse usage errors included (never a usage dump, never exit 2). `always`/`reject` are PO-only decisions; the CLI is never a registered tool.
+
+```sh
+python plugin/tools.py list-permissions [--session-id <session-id>]
+python plugin/tools.py answer-permission --session-id <session-id> --request-id <request-id> --decision once|always|reject [--message <text>]
+```
+
+### Wake payload contract
+Every wake is **one line of JSON** (WAKE-06/D-04). The ten contractual keys appear in this fixed essentials-first order: `status, matched, session_id, rearm, fired_event, outcome, form_confirmed, until, detail, next_action` — the D-04 snapshot and the `rearm` decision precede the free-text `detail`, so gateway truncation can never eat them. `rearm` is the two-value enum `re-arm-fresh | drop`; `next_action` is plugin-authored (never server text); `detail` is bounded (300 chars, CR/LF stripped). Loop-mode fields (`loop_through_blocked`, `last_status`, `blocked_reached`) appear only AFTER the contractual ten. The Phase-10 additive tail follows them, in this order: `stale`, `tree`, `parent_last_message`, `parent_last_message_id`, `gate`, `auto_answered`, `permission_id`, `catchup`, `catchup_reason` — `tree` carries `root`, `resolved`, `coverage` (`full` | `degraded`), `fired_session_id`, `children`, and `sweep` (`checked`, `forms`, `permissions`, `coverage`, `hit`); `stale` carries `age_ms`, `threshold_ms`, and `source` (`updated` | `created` | `none`); `parent_last_message` is the parent's newest assistant `type:text` text from `GET /session/{id}/message?order=desc` (synthetic `type: idle` entries and `type: reasoning` parts skipped), at most 600 code points with CR/LF stripped — both enrichment keys ride ONLY parent-supervising wakes and are OMITTED entirely, never fabricated, when the message call fails or returns no text, the wake still emitted exactly once with the same exit code; `gate` is `"form" | "permission"`; `auto_answered` is `"once"` or `false`; `permission_id` names the request when a permission gate escalates; `catchup` is `log-replay | state-check | none` and `catchup_reason` explains it. All nine keys are additive — a wake without them is still a valid contract wake. Under the gateway's default `concise` verbosity only one line plus a failure tail is guaranteed — set `HERMES_BACKGROUND_NOTIFICATIONS=result` (or `all`) when the full payload is wanted.
+
+### Confirmed vs unconfirmed pending form
+The `form_confirmed` field disambiguates a `blocked` wake:
+- `form_confirmed: true` — a pending form was **seen** (by the API check or an in-stream `form.created` event). Trust it; `list_pending_forms` → `answer_form`.
+- `form_confirmed: false` — the form check **failed** (endpoint unreachable after retries). The session is *tentatively* blocked but unconfirmed. **Verify with `list_pending_forms` before answering**; never auto-answer (AF-7). The `next_action` carries this verify-first guidance.
+
+> **Native-waiter-only re-arm rule.** Re-arm **always** via `watch_session`, never an ad-hoc SSE/polling script — the native-waiter-only discipline (issue #5 repro: a hand-rolled poller misses the arm-time state and the transition). The native waiter does the arm-time check, enforces one deadline, and wakes exactly once.
 
 > **Why not herdr?** herdr is only a *launch* workaround (OpenCode #6573 shell-tool freeze with REST-only creation). Watching is an OpenCode-native concern — once OpenCode is patched and launching goes fully REST-native, this watcher keeps working unchanged. `watch_mode="herdr"` remains as an explicit compatibility fallback.
 
-On a `blocked` wake, the agent is usually waiting on an ask-user form: `list_pending_forms(session_id)` → `answer_form(...)`, then re-arm `watch_session`. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
+On a `blocked` wake, check the payload's `form_confirmed` first: `true` means a pending form was seen — `list_pending_forms(session_id)` → `answer_form(...)`; `false` means the form check failed — verify with `list_pending_forms` before answering and never auto-answer (AF-7). Answer only after the user/orchestrator decision, then re-arm `watch_session` **only when the wake said `rearm: "re-arm-fresh"`** — `drop` forbids a re-arm. On a `done` wake, read the outcome via `list_sessions` / session messages — or use `oneshot_session` when the answer is wanted in a single tool call.
 
 > **Syntax pitfall (herdr mode only):** `--until` takes ONE status per flag and must be **repeated** per state. `--until done blocked` fails with `unknown option: blocked`. Correct: `--until done --until blocked`.
+
+## Verifying the wake contract
+
+The wake contract is a **deployment** property: a live result from a stale install is meaningless (research Pitfall 6). The install root is a deployment target and is **never edited directly** — the flow is always repo → sync → reload → verify.
+
+1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **242 passed, 16 skipped** (the 16 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
+2. **Live watcher suite** (opt-in): `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_watcher.py -x` — the live enum drift guard (`test_live_enum_contains_table`) runs against the real v2.4.5 server resolved from the state file on **port 49374** (never the 4096 fallback). A skipped live node is a gate failure, not a pass.
+3. **Deployment gate** — one-way sync, then prove the copy:
+   - `rsync -a --exclude '__pycache__' plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/"` (tracked repo is the source; the install tree is never the source of truth).
+   - `diff -rq plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/" -x __pycache__` must print nothing.
+   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **12** in both the tracked and the installed `__init__.py` (phase 10 adds `cancel_watch` + `list_watches`; the `watch` / `answer-permission` / `list-permissions` CLI subcommands live in `tools.py` beside each other and are never registered).
+   - Reload (MANUAL human step — never automated by the plugin): `hermes gateway restart` (or a fresh Hermes session), confirmed with `hermes gateway status` — required before any *manual* live orchestration through the agent's tool list and before any live suite is trusted. The pytest runs below use their own interpreters. Notify caveat: `notify_on_complete` fires on ANY exit, so a cancelled or replaced waiter may still deliver a gateway notification — it carries status `cancelled` with `rearm: "drop"` and a no-action `next_action`, and `cancel_watch` already recorded the cancellation synchronously, so a stray notification has no live watch behind it.
+4. **Live watcher round-trip** (opt-in): `HERMES_WATCH_OPENCODE_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_watch_opencode_live_smoke -x` — api-mode launch → `watch_session` arm → run the returned waiter command → exit 0 on a real session reaching done. This is the real-installation proof of the wake chain.
+5. **End-to-end smoke** (opt-in): `HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -x` — a real launch plus an ask-user form against the **installed** copy. It polls `list_pending_forms` directly (never `watch_session`), so it proves the launch/form path and the gateway pairing, not the watcher wake chain (step 4 does that). A skipped smoke is a failure — fix the environment, never record a skip as success.
 
 ## close_session
 

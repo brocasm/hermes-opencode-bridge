@@ -1,0 +1,28 @@
+# 13-03 Task 1 RED — 2026-12-11T21:07:41Z
+# command: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_watcher.py -k 'parent_last_message' -x -q
+
+F
+=================================== FAILURES ===================================
+_______________ test_parent_last_message_picks_newest_assistant ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7d99194a3ec0>
+watches_dir = PosixPath('/tmp/pytest-of-root/pytest-34/test_parent_last_message_picks0/watches')
+
+    def test_parent_last_message_picks_newest_assistant(monkeypatch, watches_dir):
+        """13-03 Task 1 unit: `_parent_last_message` returns the NEWEST assistant
+        text + id from a newest-first fixture, and (None, None) for an empty list,
+        a non-list `data`, and a list without assistant text. The route's `data`
+        is flat NEWEST-FIRST — the scan runs front-to-back, never `reversed()`."""
+        fake = _mock_watcher(monkeypatch, messages=[
+            _message_entry("msg_new", "NEWEST"),
+            _message_entry("msg_old", "OLDEST"),
+        ])
+>       assert watcher._parent_last_message(fake, "ses_a") == ("NEWEST", "msg_new")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'watcher' has no attribute '_parent_last_message'
+
+tests/test_watcher.py:1052: AttributeError
+=========================== short test summary info ============================
+FAILED tests/test_watcher.py::test_parent_last_message_picks_newest_assistant
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 85 deselected in 0.46s

@@ -31,7 +31,10 @@ def test_register_exposes_tool():
             calls.append(kwargs)
 
     mod.register(FakeCtx())
-    assert len(calls) == 10
+    # D-02 locked tool-count contract: exactly 12 registered tools since
+    # phase 10-02 (cancel_watch + list_watches added; permission tools stay
+    # CLI-only, never registered). Phase 12's deploy gate asserts this count.
+    assert len(calls) == 12
     assert calls[0]["name"] == "health_check"
     assert callable(calls[0]["handler"])
     assert calls[1]["name"] == "list_sessions"
@@ -60,5 +63,10 @@ def test_register_exposes_subscribe_events():
     assert callable(calls[6]["handler"])
     assert calls[7]["name"] == "close_session"
     assert callable(calls[7]["handler"])
-    assert calls[8]["name"] == "oneshot_session"
+    # Phase 10-02 additions (D-02): registered right after the watch pair.
+    assert calls[8]["name"] == "cancel_watch"
     assert callable(calls[8]["handler"])
+    assert calls[9]["name"] == "list_watches"
+    assert callable(calls[9]["handler"])
+    assert calls[10]["name"] == "oneshot_session"
+    assert callable(calls[10]["handler"])

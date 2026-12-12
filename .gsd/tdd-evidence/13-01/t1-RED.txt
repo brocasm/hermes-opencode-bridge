@@ -1,0 +1,48 @@
+CMD: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_session_state.py::test_w13_predicate_smoke tests/test_watcher.py::test_w13_reprompt_stale_idle_no_false_wake -q
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+___________________________ test_w13_predicate_smoke ___________________________
+
+    def test_w13_predicate_smoke():
+        """W13-1 smoke (T1): strict idle > busy; equal, stale, never-ran and
+        garbage inputs are never terminal."""
+>       import session_state
+E       ModuleNotFoundError: No module named 'session_state'
+
+tests/test_session_state.py:25: ModuleNotFoundError
+__________________ test_w13_reprompt_stale_idle_no_false_wake __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7295c8684530>
+capsys = <_pytest.capture.CaptureFixture object at 0x7295c96c7fb0>
+watches_dir = PosixPath('/tmp/pytest-of-root/pytest-0/test_w13_reprompt_stale_idle_n0/watches')
+
+    def test_w13_reprompt_stale_idle_no_false_wake(monkeypatch, capsys, watches_dir):
+        """W13-2 (WAKE-13, issue #5 comment 4517): a re-prompted working
+        session whose ``idle`` predates the new ``busy`` must NOT arm as
+        already-done. The watcher opens the SSE stream instead and exits 2
+        (timeout) — no ``already in target state`` false wake.
+        """
+        monkeypatch.setattr(tools, "_probe_session_exists", lambda sid: "inconclusive")
+        armed = json.loads(tools.watch_session({"session_id": "ses_a",
+                                                "timeout_ms": 1000}))
+        fake = _mock_watcher(
+            monkeypatch,
+            session={"id": "ses_a", "time": {"created": 100, "busy": 500,
+                                             "idle": 300}},
+            forms=[],
+            frames=[],
+        )
+        code = watcher.main(armed["command"][3:])
+        out = capsys.readouterr().out
+        lines = [ln for ln in out.splitlines() if ln.strip()]
+        assert len(lines) == 1, f"expected exactly one stdout line, got {lines!r}"
+        payload = json.loads(lines[0])
+>       assert code == 2, f"stale idle must not wake; expect exit 2 (timeout), got {code}"
+E       AssertionError: stale idle must not wake; expect exit 2 (timeout), got 0
+E       assert 0 == 2
+
+tests/test_watcher.py:643: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_session_state.py::test_w13_predicate_smoke - ModuleNotFound...
+FAILED tests/test_watcher.py::test_w13_reprompt_stale_idle_no_false_wake - As...
+2 failed in 0.51s

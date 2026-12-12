@@ -63,28 +63,54 @@ def _wait_for_form(session_id: str, timeout: float = 60.0):
     return []
 
 
-def _close_workspace(workspace_id: str) -> bool:
-    """`herdr agent terminate` does not exist — close the workspace instead."""
-    r = subprocess.run(["herdr", "workspace", "close", workspace_id],
-                       capture_output=True, text=True, timeout=30)
-    return r.returncode == 0
+def _close_agent_tab(agent_name: str, session_id: str | None = None) -> dict:
+    """Close ONLY the smoke agent's bridge tab (issue #7).
+
+    Goes through the plugin primitive ``tools.close_session``, which runs
+    ``herdr tab close <tab_id>`` for the single tab whose label equals the
+    agent name. The OpenCode session itself is untouched. The shared
+    ``hermes-bridge`` workspace is NEVER closed: every sibling agent lives
+    in it — issue #7 was a workspace close that killed every agent tab and
+    orphaned the smoke executor. There is no workspace-close fallback.
+    """
+    payload = {"agent_name": agent_name}
+    if session_id:
+        payload["session_id"] = session_id
+    return json.loads(tools.close_session(payload))
 
 
-def _workspace_remaining(workspace_id: str) -> bool:
-    r = subprocess.run(["herdr", "workspace", "list"], capture_output=True, text=True, timeout=30)
-    try:
-        env = json.loads(r.stdout)
-        workspaces = (env.get("result") or {}).get("workspaces") or []
-    except Exception:
-        return True  # cannot verify → assume leftover
-    return any(isinstance(w, dict) and w.get("workspace_id") == workspace_id for w in workspaces)
+def _agent_tab_present(workspace_id: str, agent_name: str,
+                       timeout: float = 10.0) -> bool:
+    """True while a tab labelled ``agent_name`` exists in ``workspace_id``.
+
+    Tab-scoped leftover probe: polls ``herdr tab list --workspace <id>``
+    at ~1s cadence until the deadline. Fails loud — unparseable output,
+    non-zero rc or an exception returns True (assume leftover), the same
+    direction the old workspace probe took. Never calls ``herdr workspace
+    list`` / ``herdr workspace close``.
+    """
+    deadline = time.time() + timeout
+    while True:
+        try:
+            r = subprocess.run(["herdr", "tab", "list", "--workspace", workspace_id],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode != 0:
+                return True  # cannot verify → assume leftover
+            tabs = (json.loads(r.stdout).get("result") or {}).get("tabs") or []
+            if any(isinstance(t, dict) and t.get("label") == agent_name for t in tabs):
+                return True
+        except Exception:
+            return True  # cannot verify → assume leftover
+        if time.time() >= deadline:
+            return False
+        time.sleep(1.0)
 
 
 def test_smoke_e2e(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     agent_name = f"hermes-smoke-{int(time.time())}"
     out: dict = {}
-    workspace_closed = False
+    tab_closed = False
     try:
         # Clean cwd (tmp_path) keeps the agent away from whatever project the
         # herdr server cwd happens to hold; bare TUI start + initial_prompt
@@ -138,16 +164,24 @@ def test_smoke_e2e(tmp_path, monkeypatch):
                                               "answers": answers}))
         assert reply.get("status") == "ok", reply
 
-        # cleanup + no-leftover verification
-        workspace_closed = _close_workspace(workspace_id)
-        assert workspace_closed, f"workspace close failed for {workspace_id}"
-        assert not _workspace_remaining(workspace_id), f"workspace {workspace_id} left over after close"
+        # cleanup + no-leftover verification — TAB-scoped, never workspace-scoped.
+        # Close only the smoke agent's own tab via close_session; the shared
+        # bridge workspace (workspace_id) must stay open for sibling agents (#7).
+        close_result = _close_agent_tab(agent_name, session_id)
+        assert close_result.get("status") == "ok", close_result
+        assert close_result.get("closed") is True, close_result
+        assert not _agent_tab_present(workspace_id, agent_name), (
+            f"agent tab '{agent_name}' still present in bridge workspace {workspace_id} "
+            f"after close_session"
+        )
+        tab_closed = True
     finally:
-        # safety net: never leave a leftover workspace, even on failure
-        if not workspace_closed:
-            workspace_id = out.get("workspace_id") if isinstance(out, dict) else None
-            if workspace_id:
-                try:
-                    _close_workspace(workspace_id)
-                except Exception:
-                    pass
+        # safety net: retry the TAB close on failure, never raise, and never
+        # escalate to a workspace-scoped call. The shared bridge workspace
+        # (workspace_id) is intentionally left open — sibling agents live in it.
+        if not tab_closed:
+            try:
+                _close_agent_tab(agent_name,
+                                 out.get("session_id") if isinstance(out, dict) else None)
+            except Exception:
+                pass

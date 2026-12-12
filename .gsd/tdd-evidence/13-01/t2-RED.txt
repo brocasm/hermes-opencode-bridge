@@ -1,0 +1,34 @@
+CMD: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_session_state.py::test_w13_terminal_matrix tests/test_session_state.py::test_w13_both_classifiers_agree tests/test_watcher.py::test_w13_arm_after_prompt_matches_new_completion -q
+..........F.                                                             [100%]
+=================================== FAILURES ===================================
+_______________________ test_w13_both_classifiers_agree ________________________
+
+    def test_w13_both_classifiers_agree():
+        """T-13-01 divergence is impossible: watcher._session_done and
+        tools._api_session_status return the shared verdict for every matrix
+        case; non-dict input maps to 'unknown' at the tool surface."""
+        import session_state
+        import tools
+        import watcher
+    
+        for case in _MATRIX_CASES:
+            session, expected = case.values
+            assert watcher._session_done(session) is expected, \
+                f"watcher diverges on {session!r}"
+            if session is None:
+                assert tools._api_session_status(session) == "unknown", \
+                    f"tool surface must map non-dict to unknown, got {session!r}"
+            else:
+>               assert tools._api_session_status(session) == \
+                    ("done" if expected else "working"), \
+                    f"tools diverges on {session!r}"
+E               AssertionError: tools diverges on {'time': {'idle': 5, 'busy': 5}}
+E               assert 'done' == 'working'
+E                 
+E                 - working
+E                 + done
+
+tests/test_session_state.py:89: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_session_state.py::test_w13_both_classifiers_agree - Asserti...
+1 failed, 11 passed in 0.17s

@@ -1,0 +1,17 @@
+
+==================================== ERRORS ====================================
+_________________ ERROR collecting tests/test_smoke_cleanup.py _________________
+ImportError while importing test module '/root/workspace/hermes-opencode-bridge-wt-phase13/tests/test_smoke_cleanup.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_smoke_cleanup.py:32: in <module>
+    from test_smoke_e2e import _agent_tab_present, _close_agent_tab  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ImportError: cannot import name '_agent_tab_present' from 'test_smoke_e2e' (/root/workspace/hermes-opencode-bridge-wt-phase13/tests/test_smoke_e2e.py)
+=========================== short test summary info ============================
+ERROR tests/test_smoke_cleanup.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.21s

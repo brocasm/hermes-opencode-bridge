@@ -119,3 +119,141 @@ Plans:
 | 6. Launch via herdr | 1/1 | Complete    | 2026-12-05 |
 | 7. GSD Workflow Piloting | 1/1 | Complete    | 2026-12-05 |
 | 8. Real Tests & Smoke | 1/1 | Complete    | 2026-12-05 |
+
+---
+
+# Roadmap: Milestone v1.1 — Session Wake & Resume
+
+**Goal:** Hermes wakes automatically when subscribed OpenCode events fire on watched sessions, and can resume an existing OpenCode session inside a herdr tab by session ID.
+
+**Mode:** mvp (vertical slices) · **Depends on:** v1.0 complete (archived under `.planning/milestones/archived-20261206-phases/`)
+
+## Phases
+
+- [x] **Phase 9: Event Watch & Wake** - Generic per-session event watch with contractual wake delivery, beyond done/blocked-only (completed 2026-12-08)
+- [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
+- [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
+- [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
+- [x] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (not started) (completed 2026-12-12)
+
+## Phase Details
+
+### Phase 9: Event Watch & Wake
+**Mode:** mvp
+**Goal:** Hermes wakes exactly once per meaningful terminal event on a watched session, via the agreed wake-delivery contract — generalizing the done/blocked-only watcher.
+**Depends on**: v1.0 Phase 5 (Event Subscription), v1.0 Phase 6 (Launch via herdr)
+**Requirements**: WAKE-01, WAKE-02, WAKE-03, WAKE-04, WAKE-05, WAKE-06
+**Success Criteria** (what must be TRUE):
+  1. Watchers match only real OpenCode event types (live enum); phantom types removed; `session.idle`/`session.status` never treated as completion; live-enum regression test guards drift (WAKE-01)
+  2. Every watcher exit (0=matched / 2=timeout / 3=error) produces exactly one wake carrying single-line JSON stdout via gateway notify-on-complete; no resident daemon or CLI injection dependency (WAKE-02)
+  3. Arming on an already-done or already-blocked session wakes immediately (arm-time API state check → exit 0 on match); pending-form check distinguishes confirmed vs unconfirmed (WAKE-03, Gitea issue #5)
+  4. `watch_session` and `answer_form` return explicit `next_action` (re-arm-fresh vs drop); wake payload carries machine-readable `rearm` field; blind re-arm on a done session cannot cause a wake loop (WAKE-04)
+  5. Opt-in bounded-loop watcher (`loop_through_blocked`, default OFF): after blocked, waits for form resolution then keeps listening until done or global timeout — one wake for the whole blocked→done arc (WAKE-05)
+  6. Wake payload carries `fired_event` + state snapshot; minimal fields contractual; deeper enrichment additive and single-line-JSON survivable in gateway concise mode (WAKE-06)
+**Plans**: 5/5 plans complete
+
+Plans:
+**Wave 1**
+- [x] 09-01-PLAN.md — Real OpenCode event types + single-line wake on one done event (WAKE-01, WAKE-02)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 09-02-PLAN.md — Arm-time immediate wake + confirmed/unconfirmed form check + quiet-stream deadline (WAKE-03, WAKE-02)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 09-03-PLAN.md — Opt-in bounded-loop arc: blocked → resolution → done, one wake, mid-arc timeout drop (WAKE-05)
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 09-04-PLAN.md — Re-arm guidance contract + payload contract + subscribe_events repeated-param fix (WAKE-04, WAKE-06)
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 09-05-PLAN.md — Verification & docs gate: README final pass, repo→install sync, 10-tool gate, offline+live acceptance (WAKE-02)
+
+### Phase 10: Watch Lifecycle Ops
+**Mode:** mvp
+**Goal:** Watches are cursor-safe, deduped, cancellable, and catch-up capable — a re-arm never re-fires a stale event, orphan watchers and re-arm storms are structurally prevented, missed events are recovered, every gate a wake reports (form **or** permission) is answerable, watches cover the full session **tree** (forms live on sub-agent sessions), and **liveness** (staleness via `time.updated` age) is a first-class wake signal.
+**Depends on**: v1.1 Phase 9
+**Requirements**: WAKE-07, WAKE-08, WAKE-09, WAKE-10 (new), WAKE-11 (new), GATE-01 (new)
+**Success Criteria** (what must be TRUE):
+  1. **Cursor:** each watch persists a cursor (`(session_id, event-type-set)` → last seen sequence) under `~/.local/state/hermes-opencode-bridge/watches/`; re-arming resumes *after* the cursor, so an event already delivered never re-fires — the stale `permission.asked` re-fire observed on 2026-12-07 cannot recur (WAKE-07)
+  2. **Registry replaces, never adds:** re-arming a session takes over its existing watch (`--watch-id` keyed stdlib pidfile); two arms leave exactly one live waiter (WAKE-07)
+  3. `cancel_watch` + `list_watches` tools (measured registry 10 → **12**; the earlier "11 → 12" wording was off-by-one); a killed run produces no spurious wake; `cancel_watch` ships together with the registry, never half-built; `list_watches` reads the registry (no desktop pane — PO Q2) (WAKE-08)
+  4. Missed events recoverable: after arming, the durable log is read from the persisted cursor for catch-up; **the real route and `after`/`follow` shape are verified against the running service before this criterion is planned** (four probe variants returned `400 InvalidRequestError ["sessionID"]` — no success criterion on an uncalled route); graceful degradation to an API status+form poll when the experimental endpoint is unavailable, stated in the payload (WAKE-09)
+  5. **Permission gates answerable:** `list_pending_permissions` (`GET /api/session/{id}/permission` → `{"data":[…]}`) and `answer_permission` (`once`|`always`|`reject`, `always` requiring explicit PO approval); waiter payload carries `gate: "form" | "permission"` so `next_action` names the right tool (GATE-01)
+  6. **Tree coverage:** the watch resolves the full parentID descendant tree at arm time (children-resolution route live-verified before planning — no criterion on an uncalled route); it listens to tree members' events (real enum only, WAKE-01) and sweeps their forms and permissions at arm time — a question on a sub-agent session wakes the pilot (field evidence 2026-12-08: form `frm_2548b08ee0016MlQZkMpkbi0aj` on child `ses_dab7cdc71ffeofVhJlbTKvRTUi` while the orchestrator `/form`+`/permission` returned `[]`) (WAKE-10)
+  7. **Liveness / stale:** `--until stale --stale-after-ms` (default 30 min) computed from `time.updated` age wakes the pilot on a frozen run with additive status `stale` + exit 2 (single-line JSON) instead of expiring silently (field evidence: 9 h frozen run, zero events, two silent 2 h expirations) (WAKE-11)
+**Out of scope:** gateway-side consumer / relay / wake queue (withdrawn: the gateway cannot host a long-lived event consumer nor wake a Hermes session; a wake is a prompt to the existing orchestrator); MQTT; multi-session watch (D-5).
+**Plans**: TBD (rewrite notes: `phases/10-watch-lifecycle-ops/10-REWRITE-NOTES.md`)
+- [x] 10-09-PLAN.md
+- [x] 10-10-PLAN.md
+- [x] 10-11-PLAN.md
+
+**Wave 1**
+- [x] 10-01-PLAN.md
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 10-02-PLAN.md
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 10-03-PLAN.md
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [x] 10-04-PLAN.md
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [x] 10-05-PLAN.md
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [x] 10-06-PLAN.md
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [x] 10-07-PLAN.md
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [x] 10-08-PLAN.md
+
+### Phase 11: Session Resume
+**Mode:** mvp
+**Goal:** User can resume an existing OpenCode session by ID inside a herdr tab; API-native mode unchanged.
+**Depends on**: v1.0 Phase 6 (Launch via herdr)
+**Requirements**: RESUME-01, RESUME-02
+**Success Criteria** (what must be TRUE):
+  1. `resume_sessions` tool: strict `^ses_[A-Za-z0-9_-]+$` validation; ID recovery via herdr `agent list` (live panes) / `GET /api/session` (historical); HERDR mode relaunches in a herdr tab with resume params (argv passthrough `-- --session <id>`, soft-gate + poll verification); composes with `launch_session`/`oneshot_session` semantics (RESUME-01)
+  2. Resume guarded before relaunch: prompt-live-first policy; actionable refusals naming state + next action (form-pending → answer_form first; live-idle → prompt existing agent; live-busy → warn/queue/refuse; dead → relaunch); never spawn a duplicate TUI client onto a live session; hard gate `agent_session.value == target` before `status: ok` (RESUME-02)
+**Plans**: TBD
+
+### Phase 12: Real Tests & Smoke v1.1
+**Mode:** mvp
+**Goal:** v1.1 features verified against the real local installation.
+**Depends on**: v1.1 Phases 9–11
+**Requirements**: TEST-03
+**Success Criteria** (what must be TRUE):
+  1. New watcher regression suite green (Gitea issue #5 acceptance criteria)
+  2. Resume live smoke in a throwaway herdr workspace (closed afterward, verified gone)
+  3. Repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
+**Plans**: TBD
+
+### Phase 13: Wake Classification Correctness
+**Mode:** mvp
+**Goal:** A `done` wake means the supervised work is actually finished — an idle parent with active children is reported as supervision with bounded delegation context, and a stale pre-re-prompt `idle` can no longer be mistaken for completion.
+**Depends on**: v1.1 Phases 9–10 (WAKE-06 payload contract, WAKE-10 tree resolution)
+**Requirements**: WAKE-12, WAKE-13 (new)
+**Success Criteria** (what must be TRUE):
+  1. A live parent with at least one active child (busy set, no idle/outcome, `time.updated` after parent idle) produces one wake carrying active child ids/agents in `tree` and a `next_action` that neither re-arms nor re-prompts the parent (WAKE-12, Gitea #9 AC1)
+  2. That wake includes `parent_last_message` + `parent_last_message_id`, single-line-safe, <=600 chars, from the newest assistant `type:text` parts on `GET /session/{id}/message?order=desc`; failure omits the fields without changing exit code (WAKE-12, AC2/AC5)
+  3. A terminal parent with no active children keeps the pre-change `done` payload byte-for-byte (WAKE-12, AC3)
+  4. No new route: tree resolution uses the WAKE-10 `parentID` scan, never `/session/{id}/children` (WAKE-12, AC4)
+  5. Re-prompt of a working session does not wake `done` from stale `idle`; both classifiers require `idle > busy` (WAKE-13)
+  6. Offline suite stays at or above 286 passed / 16 skipped plus new named tests; one JSON line under `concise`; no duplicate wake when a `--tree` watch is armed (WAKE-12, AC6/AC7; phase-10 criterion 10-D)
+  7. Docs updated: `plugin/README.md`, `plugin/COVERAGE.md`, `gsd-opencode-pilot` wake contract, `REQUIREMENTS.md` (WAKE-12, AC8)
+**Out of scope:** gateway relay/queue, MQTT, new tools, new exit codes, OpenCode core changes, merge/push.
+**Plans**: TBD
+
+## Progress (v1.1)
+
+| Phase | Plans Complete | Status | Completed |
+|-------|----------------|--------|-----------|
+| 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
+| 10. Watch Lifecycle Ops | 11/11 | In Progress | — |
+| 11. Session Resume | 0/1 | Not started | — |
+| 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
+| 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |

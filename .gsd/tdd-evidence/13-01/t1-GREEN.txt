@@ -1,0 +1,3 @@
+CMD: env -u PYTHONPATH -u PYTHONHOME /usr/bin/python3 -m pytest tests/test_session_state.py::test_w13_predicate_smoke tests/test_watcher.py::test_w13_reprompt_stale_idle_no_false_wake -q
+..                                                                       [100%]
+2 passed in 1.18s

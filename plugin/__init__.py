@@ -56,6 +56,18 @@ def register(ctx):
         handler=tools.close_session,
     )
     ctx.register_tool(
+        name="cancel_watch",
+        toolset="hermes_opencode_bridge",
+        schema=schemas.CANCEL_WATCH_SCHEMA,
+        handler=tools.cancel_watch,
+    )
+    ctx.register_tool(
+        name="list_watches",
+        toolset="hermes_opencode_bridge",
+        schema=schemas.LIST_WATCHES_SCHEMA,
+        handler=tools.list_watches,
+    )
+    ctx.register_tool(
         name="oneshot_session",
         toolset="hermes_opencode_bridge",
         schema=schemas.ONESHOT_SESSION_SCHEMA,
