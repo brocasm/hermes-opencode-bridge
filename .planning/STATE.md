@@ -6,10 +6,10 @@ current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
 stopped_at: Phase 13 complete, ready to verify Phase 10
-last_updated: "2026-12-12T00:48:01.315Z"
+last_updated: "2026-12-12T08:13:10.179Z"
 last_activity: 2026-12-12
 last_activity_desc: "Phase 13 shipped as PR #12"
-state_head: 850afbba90a94fdb53466b70d0b5b4006255646f
+state_head: 7e6443280bc9f5e5491461e0da1f1c74aebee5ec
 progress:
   total_phases: 5
   completed_phases: 8
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-12-05)
 Phase: 10 — Watch Lifecycle Ops
 Plan: 11
 Status: Phase complete — ready for verification
-Last activity: 2026-12-12 -- Phase 13 shipped as PR #12
+Last activity: 2026-12-12 -- Completed quick task 261212-byt: WR-01 hardening — reject bool timestamps in is_terminal (RED 5b7a5ad, GREEN b4935ed, suite 331/16)
 Note: Re-verification GREEN offline (2026-12-09T21:52:53Z, verdict human_needed 7/7, gaps_remaining [], regressions []) — phase gate NOT closed: status routes to /gsd-verify-work 10 (human UAT, then re-run verify until passed). Five human items (never automated, never claimed done): (1) installed-tree sync + `hermes gateway restart` from a shell OUTSIDE the gateway process (E-30) + `hermes gateway status`; (2) A1 safe-class field observation → pin SAFE_CLASS_PINNED=True with the observed allowlist (currently False at watcher.py L1006 — legitimate deny-all, GATE-01 auto-answer inert); (3) WAKE-09 live recovery re-probe (A2: 0 replayable entries observed at execution-time probe); (4) E-27/E-29 live gate-criterion re-observation after reload (mechanism CLOSED offline, named acceptance tests green); (5) live opt-in suites post-reload (16 skips → passes; TEST-03/Phase-12 scope). #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete (WAKE-07/GATE-01 = the two gap IDs; WAKE-08/09/10/11 were verified at 5/7 prior and their "Gaps Found" rows were stale from the blanket revert — verifier Requirements Coverage: all six ✓ SATISFIED). Carried-over review findings (old WR-01..03, IN-01..05; new IN-01/02/04 DEFERRED, IN-03 ACCEPTED) dispositioned in 10-REVIEW-DISPOSITION.md — follow-up review/fix lane decision needed before phase close (no gate impact). History: gap-closure waves 1-3 executed 2026-12-09 (10-09 corroboration, 10-10 arm-boundary suppression, 10-11 CLI argv repair); 10-10 carries a recorded TDD process deviation (bundled test+feat commits, no `.gsd/tdd-evidence/10-10/`); 10-11 held the TDD discipline (evidence `.gsd/tdd-evidence/10-11/`, one Rule-3 deviation).
 CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect was in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot's phase-gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Mechanism CLOSED offline — wake-time corroboration (10-09) + arm-boundary suppression (10-10; named two-clause acceptance test; commits `6cb9713`/`dc5f15e`/`bc3257f`) + review regressions CR-01/WR-01..04 fixed @ dd71f68; re-verification confirms Truth 1 ✓ VERIFIED. LIVE re-observation remains human item 4 after `hermes gateway restart` — never claim live. Interim supervision per the pilot: SSE `--until done` on the active child + `STATE.md` inotify + liveness probe; no `blocked` tree watch armed on the root.
 
@@ -177,6 +177,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 | # | Description | Date | Commit | Directory |
 |---|-------------|------|--------|-----------|
 | 261211-wtn | Fix issue #7 smoke test cleanup: tab-close scoped to smoke agent instead of workspace close | 2026-12-12 | 648291a | [261211-wtn-fix-issue-7-smoke-test-cleanup-replace-w](./quick/261211-wtn-fix-issue-7-smoke-test-cleanup-replace-w/) |
+| 261212-byt | WR-01 hardening: reject bool timestamps in is_terminal | 2026-12-12 | 7e64432 | [261212-byt-wr-01-hardening-reject-bool-timestamps-i](./quick/261212-byt-wr-01-hardening-reject-bool-timestamps-i/) |
 
 ## Deferred Items
 
