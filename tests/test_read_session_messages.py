@@ -465,3 +465,96 @@ def test_last_text_only_verbatim_over_1000_chars(monkeypatch):
     assert len(out["text"]) > 1000
     assert fake.posts == []
     assert len(fake.get_paths) == 1
+
+
+# --- 14-02 Task 3: full_text semantics + separator/contrast locks
+# --- (D-01, D-02; SPEC Edge Coverage R3 backstop).
+
+_PADDED = "  first\tline\r\nsecond   line  "
+
+
+def test_full_text_true_is_code_point_verbatim(monkeypatch):
+    # Lock: full_text default (absent/True/None) is code-point-exact —
+    # no strip, no whitespace collapse (NEG-2 applies to the true path).
+    entries = [_msg("m_1", texts=[_PADDED], created=100)]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x"})
+    assert out["messages"][0]["text"] == _PADDED
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+    # Explicit None resolves like the default (only literal false compacts).
+    out_none, _ = _call(monkeypatch, {"data": entries},
+                        {"session_id": "ses_x", "full_text": None})
+    assert out_none["messages"][0]["text"] == _PADDED
+    out2, fake2 = _call(monkeypatch, {"data": entries},
+                        {"session_id": "ses_x", "last_text_only": True})
+    assert out2["text"] == _PADDED
+    assert fake2.posts == []
+    assert len(fake2.get_paths) == 1
+
+
+def test_full_text_false_collapses_whitespace_without_truncation(monkeypatch):
+    # D-02: full_text false collapses CR/LF/tabs/whitespace runs to single
+    # spaces and NEVER truncates.
+    entries = [_msg("m_1", texts=["line1\r\nline2\t\tline3   line4"],
+                    created=100)]
+    out, _ = _call(monkeypatch, {"data": entries},
+                   {"session_id": "ses_x", "full_text": False})
+    assert out["messages"][0]["text"] == "line1 line2 line3 line4"
+    # 400-word fixture joined by mixed whitespace — compaction preserves
+    # every word and stays >1000 chars (no wake-bound slicing).
+    original = ("\r\n\t ").join(f"w{i}" for i in range(400))
+    entries2 = [_msg("m_2", texts=[original], created=200)]
+    out2, _ = _call(monkeypatch, {"data": entries2},
+                    {"session_id": "ses_x", "full_text": False})
+    text = out2["messages"][0]["text"]
+    assert text == " ".join(original.split())
+    assert "\r" not in text and "\n" not in text and "\t" not in text
+    assert len(text.split()) == 400
+    assert len(text) > 1000
+    # Cross-mode: last_text_only + full_text false compacts; default verbatim.
+    multi = [_msg("m_3", texts=["alpha\r\nbeta"], created=300)]
+    out3, _ = _call(monkeypatch, {"data": multi},
+                    {"session_id": "ses_x", "last_text_only": True,
+                     "full_text": False})
+    assert out3["text"] == "alpha beta"
+    out4, _ = _call(monkeypatch, {"data": multi},
+                    {"session_id": "ses_x", "last_text_only": True})
+    assert out4["text"] == "alpha\r\nbeta"
+
+
+def test_multi_text_part_separator_is_single_newline(monkeypatch):
+    # Held-out backstop (SPEC Edge Coverage R3): two text parts joined by
+    # exactly one "\n" — no spaces substituted, no trailing separator.
+    entries = [_msg("m_1", texts=["alpha", "beta"], created=100)]
+    out, _ = _call(monkeypatch, {"data": entries}, {"session_id": "ses_x"})
+    text = out["messages"][0]["text"]
+    assert text == "alpha\nbeta"
+    assert text != "alpha beta"
+    assert text != "alpha\nbeta\n"
+    # Padded parts stay verbatim — one "\n" between them, no strip.
+    entries2 = [_msg("m_2", texts=["  padded  ", "tail"], created=200)]
+    out2, _ = _call(monkeypatch, {"data": entries2}, {"session_id": "ses_x"})
+    assert out2["messages"][0]["text"] == "  padded  \ntail"
+
+
+def test_extract_final_text_contract_unchanged_and_tool_is_verbatim(monkeypatch):
+    # Contrast pin (NEG-4): _extract_final_text keeps its finish gate and
+    # per-part strip; read_session_messages does neither.
+    padded = {"type": "assistant", "finish": "stop",
+              "content": [{"type": "text", "text": "  padded  "}]}
+    assert tools._extract_final_text([padded]) == "padded"
+    unfinished = {"type": "assistant",
+                  "content": [{"type": "text", "text": "  padded  "}]}
+    assert tools._extract_final_text([unfinished]) is None
+    # Same entry shapes through the tool: verbatim text, no finish gate.
+    out, _ = _call(monkeypatch, {"data": [_msg("m_pad", texts=["  padded  "],
+                                               created=100)]},
+                   {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == "  padded  "
+    entries = [_msg("m_pad", texts=["  padded  "], created=100),
+               _msg("m_unf", texts=["unfinished"], created=200, finish=None)]
+    out2, _ = _call(monkeypatch, {"data": entries},
+                    {"session_id": "ses_x", "last_text_only": True})
+    assert out2["message_id"] == "m_unf"
+    assert out2["text"] == "unfinished"
