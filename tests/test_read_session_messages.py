@@ -424,16 +424,15 @@ def test_last_text_only_has_no_finish_gate(monkeypatch):
     assert out["message_id"] == "m_unfinished"
     assert fake.posts == []
     assert len(fake.get_paths) == 1
-    # Variant: the finish key absent ENTIRELY (not just None) — same
-    # selection, still no gate.
-    no_key = _msg("m_no_key", texts=["no key answer"], created=700,
-                  finish=None)
-    del no_key["finish"]
-    out2, fake2 = _call(monkeypatch, {"data": [no_key, finished]},
+    # Variant: the finish key present with an EXPLICIT None value (not
+    # just absent) — same selection, still no gate.
+    explicit_none = dict(unfinished, id="m_explicit_none",
+                         time={"created": 700}, finish=None)
+    out2, fake2 = _call(monkeypatch, {"data": [explicit_none, finished]},
                         {"session_id": "ses_x", "last_text_only": True})
-    assert out2["text"] == "no key answer"
+    assert out2["text"] == "unfinished answer"
     assert out2["created"] == 700
-    assert out2["message_id"] == "m_no_key"
+    assert out2["message_id"] == "m_explicit_none"
     assert fake2.posts == []
     assert len(fake2.get_paths) == 1
 
