@@ -1674,6 +1674,12 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
     # precision tests for every rejected type land in 14-03, this guard
     # exists so the slice never crashes.
     limit = params.get("limit", kwargs.get("limit", 5))
+    # An explicit JSON null resolves like the sibling optional params
+    # (role -> "all", full_text -> True): the documented default applies
+    # instead of a hard error. Only actual None hits this branch — True
+    # stays untouched and is still rejected by the bool-first guard below.
+    if limit is None:
+        limit = 5
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
         return json.dumps({"status": "error",
                            "detail": "limit must be a positive integer"})

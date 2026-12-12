@@ -745,3 +745,21 @@ def test_limit_rejects_bool_float_string_and_nonpositive(monkeypatch):
         assert out["detail"]
         assert fake.get_paths == []
         assert fake.posts == []
+
+
+def test_limit_null_resolves_to_default_five(monkeypatch):
+    # WR-02: an explicit JSON null on limit resolves like the sibling
+    # optional params role/full_text — the documented default 5 applies
+    # (seven real messages → five newest) instead of a hard error. The
+    # bool-first precision order is untouched: True is still rejected by
+    # test_limit_rejects_bool_float_string_and_nonpositive above.
+    entries = [_msg(f"m_{i}", texts=[f"text {i}"], created=100 + i)
+               for i in range(7)]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "limit": None})
+    assert out["status"] == "ok"
+    assert out["count"] == 5
+    assert [m["id"] for m in out["messages"]] == ["m_6", "m_5", "m_4",
+                                                   "m_3", "m_2"]
+    assert len(fake.get_paths) == 1
+    assert fake.posts == []
