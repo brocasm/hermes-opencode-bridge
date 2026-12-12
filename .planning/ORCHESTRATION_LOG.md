@@ -167,5 +167,13 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 
 - **SHIP LIVRÉ** : probe settled-only → `idle_after_busy`, root settle, signal consommé et non ré-armé. Bookkeeping fait : `22ce756` (phase complete), `850afbb` (state), ROADMAP phase 13 `[x]` + `4/4 | Complete`, `13-VERIFICATION.md` committé, `ea1a98e` ship-note poussé. Branche `gsd/phase-13-wake-classification` = HEAD local = remote `ea1a98e`, **293 commits devant `origin/dev`** (0 behind), `.planning/config.json` jamais stagé. **PR #12** vérifiée via MCP Gitea : `state: open`, `merged: false`, `mergeable: true`, base `dev` (`be1d3251`), head `ea1a98e`, 182 fichiers +32043/−308, review advisory #68 (0 Critical / 1 Warning / 5 Info, COMMENT pas d'approbation). Chaîne 1B+2B complète : secure → execute/verify → ship, **aucun merge/push de `dev`**. Gate PO : approbation + merge PR #12 ; E-30/E-27/E-29 (gateway reload + re-observation live) ; WR-01 durcissement `not isinstance(x, bool)` (quick-task advisory) ; disposition 6 findings review ; `13-VALIDATION.md` draft (audit nyquist à faire). Onglet root `w19:t5` encore ouvert (non fermé volontairement, tab partagé).
 
+### Phase 14 — Gitea #10 read-only session messages (2026-12-12)
+
+- **Approbation PO** : traiter l'issue en autonomie **jusqu'à PR** (pas de merge). Issue **#10** lue via MCP : `get` — DoR complet + AC1–AC8, anti-dup déjà fait ; seule issue ouverte du dépôt.
+- **Anti-chevauchement vérifié** : 12 tools exposés, aucun ne lit les messages ; `_extract_final_text`/`_last_assistant_text` (`tools.py:1507-1548`) privés, utilisés seulement par `oneshot_session` ; `COVERAGE.md` marque `GET /session/{id}/message` INTEGRATE sans outil exposé ; `session_search` = Hermes-only.
+- **Ancrage** : worktree propre `/root/workspace/hermes-opencode-bridge-wt-phase14`, branche `gsd/phase-14-read-session-messages`, base `origin/dev` `ec044b3` (merge PR #12). ROADMAP Phase 14 (7 SC + out of scope), REQUIREMENTS DOE-01..DOE-08 en narratif + traçabilité. Commit `28d21c1` pathspec explicite. Liaison issue commentaire `4568`.
+- **Lancement** : `launch_session` (herdr-first, natif structuré) → `gsd-orch-bridge14` / `ses_d95d483f9ffe0K9M1qrM3Lhizx`, tab `w19:t6`, pane `w19:p6`, `working` seq 951. Prompt `/gsd-spec-phase 14` + pipeline complet spec→discuss→plan→execute→verify→PR, artefacts LOCKED après commit, natif-only (interdiction outils bridge), read-only strict (GET seul), pas de push/merge/PR par l'agent. Probe settled-only d'emblée `proc_f99da605f460` (pid 2269036, argv vérifié) vu les faux signaux de la campagne 13.
+- **Propriétaires** : orchestrateur → artefacts pré-PR ; PM → push + ouverture PR via MCP ; PO → merge.
+
 
 
