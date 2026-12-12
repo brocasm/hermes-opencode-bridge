@@ -1608,15 +1608,24 @@ def _compact_text(text: str) -> str:
     return " ".join(text.split())
 
 
+# Closed role set (D-09): the full-mode predicate is data-driven off this
+# mapping. "all" (and the absent/None default) means assistant+user ONLY —
+# system/compaction/synthetic/skill/shell/switched rows never surface (A3).
+_ROLE_TYPES = {"assistant": ("assistant",),
+               "user": ("user",),
+               "all": ("assistant", "user")}
+
+
 def read_session_messages(params: dict | None = None, **kwargs) -> str:
     """Read a session's messages newest-first via exactly one GET (D-04).
 
     ``last_text_only: true`` returns the newest assistant text (14-02; no
     finish gate). ``full_text: false`` returns a whitespace-collapsed,
     single-line-safe view in both modes (14-02; never truncates).
-    ``role`` / ``include_tool_parts`` are declared in the schema; their
-    behavior lands in 14-03 — this handler implements NONE of them and
-    never claims them.
+    ``role`` scopes the full-mode list to the closed set {assistant, user,
+    all} (14-03; validated before the fetch; ``last_text_only`` ignores it).
+    ``include_tool_parts`` is declared in the schema; its behavior lands in
+    14-03 Task 3 — this handler does not implement it yet.
     Synthetic ``idle`` rows and non assistant/user entries are excluded
     BEFORE sorting/slicing so ``limit`` counts real messages only (D-12,
     Pitfall 6). Independent handler: the ``_extract_final_text`` /
@@ -1640,8 +1649,16 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
         return json.dumps({"status": "error",
                            "detail": "limit must be a positive integer"})
-    # 4. Declared but NOT implemented in this slice (14-02/14-03 own them).
+    # 4. role — closed set {assistant, user, all}, default "all" (D-09).
+    # Validated BEFORE the fetch so an unknown role issues zero requests
+    # (D-07, T-14-11). None maps to the default; the isinstance guard keeps
+    # an unhashable caller value off the membership test.
     role = params.get("role", kwargs.get("role", "all"))
+    if role is None:
+        role = "all"
+    if not isinstance(role, str) or role not in _ROLE_TYPES:
+        return json.dumps({"status": "error",
+                           "detail": "role must be assistant, user, or all"})
     last_text_only = params.get("last_text_only",
                                 kwargs.get("last_text_only", False))
     include_tool_parts = params.get("include_tool_parts",
@@ -1690,12 +1707,13 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
                                "created": _entry_created_ms(best),
                                "message_id": best.get("id")})
         # 7. Filter BEFORE sort/slice (Pitfall 6): skip non-dict entries,
-        # synthetic idle rows (defence-in-depth, D-12) and any type outside
-        # assistant/user (A3).
+        # synthetic idle rows FIRST (defence-in-depth, D-12), then any type
+        # outside the resolved role's set (D-09/A3 — data-driven off
+        # _ROLE_TYPES; "all" = assistant+user only).
         entries = [e for e in items
                    if isinstance(e, dict)
                    and e.get("type") != "idle"
-                   and e.get("type") in ("assistant", "user")]
+                   and e.get("type") in _ROLE_TYPES[role]]
         # 8. Newest-first client-side sort (D-10), then client-side slice
         # (D-08) — no padding when limit exceeds the available count.
         entries.sort(key=_entry_sort_key, reverse=True)
