@@ -70,6 +70,46 @@ def test_w13_terminal_matrix(session, expected):
     assert session_state.is_terminal(session) is expected
 
 
+# The four bool-timestamp payloads shared by the WR-01 rejection tests.
+# In Python ``bool`` is a subclass of ``int``, so ``isinstance(True,
+# (int, float))`` is True — without an explicit bool rejection an
+# upstream serializer emitting ``true``/``false`` instead of epoch-ms
+# could fabricate a false "done" (WR-01, phase 13 code review).
+_BOOL_TIMESTAMP_CASES = (
+    {"time": {"idle": True, "busy": False}},
+    {"time": {"idle": 2, "busy": True}},
+    {"time": {"idle": 1, "busy": True}},
+    {"time": {"idle": False, "busy": False}},
+)
+
+
+def test_w13_predicate_rejects_bool_timestamps():
+    """WR-01: a bool in ``time.idle``/``time.busy`` is never terminal.
+
+    ``bool`` ⊂ ``int`` in Python, so the numeric guards alone would
+    accept ``True``/``False`` as timestamps; the predicate must reject
+    them explicitly (T-261212-01)."""
+    import session_state
+
+    for payload in _BOOL_TIMESTAMP_CASES:
+        assert session_state.is_terminal(payload) is False, \
+            f"is_terminal must reject bool timestamps: {payload!r}"
+
+
+def test_w13_classifiers_agree_on_bool_timestamps():
+    """WR-01 on both classifier surfaces: watcher._session_done and
+    tools._api_session_status must return the shared non-terminal
+    verdict for every bool payload — no divergence (T-13-01)."""
+    import tools
+    import watcher
+
+    for payload in _BOOL_TIMESTAMP_CASES:
+        assert watcher._session_done(payload) is False, \
+            f"watcher diverges on bool timestamps: {payload!r}"
+        assert tools._api_session_status(payload) == "working", \
+            f"tools diverges on bool timestamps: {payload!r}"
+
+
 def test_w13_both_classifiers_agree():
     """T-13-01 divergence is impossible: watcher._session_done and
     tools._api_session_status return the shared verdict for every matrix

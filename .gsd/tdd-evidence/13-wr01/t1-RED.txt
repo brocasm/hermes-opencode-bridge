@@ -1,0 +1,51 @@
+# 13-wr01 Task 1 RED — 2026-12-12T07:49:44Z
+# command: python3 -m pytest tests/test_session_state.py -q -k bool_timestamp
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+__________________ test_w13_predicate_rejects_bool_timestamps __________________
+
+    def test_w13_predicate_rejects_bool_timestamps():
+        """WR-01: a bool in ``time.idle``/``time.busy`` is never terminal.
+    
+        ``bool`` ⊂ ``int`` in Python, so the numeric guards alone would
+        accept ``True``/``False`` as timestamps; the predicate must reject
+        them explicitly (T-261212-01)."""
+        import session_state
+    
+        for payload in _BOOL_TIMESTAMP_CASES:
+>           assert session_state.is_terminal(payload) is False, \
+                f"is_terminal must reject bool timestamps: {payload!r}"
+E           AssertionError: is_terminal must reject bool timestamps: {'time': {'idle': True, 'busy': False}}
+E           assert True is False
+E            +  where True = <function is_terminal at 0x71241d27e5c0>({'time': {'busy': False, 'idle': True}})
+E            +    where <function is_terminal at 0x71241d27e5c0> = <module 'session_state' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/session_state.py'>.is_terminal
+
+tests/test_session_state.py:95: AssertionError
+________________ test_w13_classifiers_agree_on_bool_timestamps _________________
+
+    def test_w13_classifiers_agree_on_bool_timestamps():
+        """WR-01 on both classifier surfaces: watcher._session_done and
+        tools._api_session_status must return the shared non-terminal
+        verdict for every bool payload — no divergence (T-13-01)."""
+        import tools
+        import watcher
+    
+        for payload in _BOOL_TIMESTAMP_CASES:
+>           assert watcher._session_done(payload) is False, \
+                f"watcher diverges on bool timestamps: {payload!r}"
+E           AssertionError: watcher diverges on bool timestamps: {'time': {'idle': True, 'busy': False}}
+E           assert True is False
+E            +  where True = <function _session_done at 0x71241c536840>({'time': {'busy': False, 'idle': True}})
+E            +    where <function _session_done at 0x71241c536840> = <module 'watcher' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/watcher.py'>._session_done
+
+tests/test_session_state.py:107: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_session_state.py::test_w13_predicate_rejects_bool_timestamps - AssertionError: is_terminal must reject bool timestamps: {'time': {'idle': True, 'busy': False}}
+assert True is False
+ +  where True = <function is_terminal at 0x71241d27e5c0>({'time': {'busy': False, 'idle': True}})
+ +    where <function is_terminal at 0x71241d27e5c0> = <module 'session_state' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/session_state.py'>.is_terminal
+FAILED tests/test_session_state.py::test_w13_classifiers_agree_on_bool_timestamps - AssertionError: watcher diverges on bool timestamps: {'time': {'idle': True, 'busy': False}}
+assert True is False
+ +  where True = <function _session_done at 0x71241c536840>({'time': {'busy': False, 'idle': True}})
+ +    where <function _session_done at 0x71241c536840> = <module 'watcher' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/watcher.py'>._session_done
+2 failed, 12 deselected in 0.17s
