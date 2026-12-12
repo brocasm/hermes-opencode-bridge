@@ -338,3 +338,131 @@ def test_assistant_message_without_content_yields_empty_text(monkeypatch):
     assert by_id["m_no_content"]["text"] == ""
     assert by_id["m_empty_list"]["text"] == ""
     assert by_id["m_real"]["text"] == "x"
+
+
+# --- 14-02 Task 1: last_text_only view (D-03, D-04, D-07, D-09, D-12).
+# --- Selection: newest ASSISTANT entry with >=1 text part, no finish gate,
+# --- chosen by (time.created, id) descending — never "last server entry".
+
+def test_last_text_only_returns_newest_assistant_fields(monkeypatch):
+    entries = [
+        _msg("m_old", texts=["earlier answer"], created=100),
+        _msg("m_new", texts=["newest answer"], created=200),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out == {"status": "ok", "session_id": "ses_x",
+                   "text": "newest answer", "created": 200,
+                   "message_id": "m_new"}
+    assert set(out) == {"status", "session_id", "text", "created",
+                        "message_id"}
+    # Read-only and single-fetch (NEG-7): zero POSTs, exactly one GET.
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_last_text_only_skips_trailing_user_and_idle(monkeypatch):
+    # AC2 trap: the session's final server entry need NOT be an assistant —
+    # a trailing user message and a synthetic idle row must be skipped and
+    # the newest assistant text still returned.
+    entries = [
+        _msg("m_1", texts=["answer"], created=100),
+        _msg("u_1", top_text="follow-up", created=300, entry_type="user"),
+        _msg("idle_1", entry_type="idle", created=400),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == "answer"
+    assert out["created"] == 100
+    assert out["message_id"] == "m_1"
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_last_text_only_selects_by_created_not_server_position(monkeypatch):
+    # Server order inverted relative to time (newest FIRST in the list):
+    # selection is by (time.created, id) descending, not list position
+    # (Pitfall 4 — server order is not guaranteed newest-first).
+    entries = [
+        _msg("m_new", texts=["newest"], created=200),
+        _msg("m_old", texts=["older"], created=100),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == "newest"
+    assert out["message_id"] == "m_new"
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_last_text_only_skips_tool_only_assistant(monkeypatch):
+    # An assistant entry whose content holds only a tool part is never
+    # eligible and contributes no text (T-14-10).
+    entries = [
+        _msg("m_text", texts=["real answer"], created=100),
+        _msg("m_tool", created=500, tool_parts=(("bash", "completed"),)),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == "real answer"
+    assert out["message_id"] == "m_text"
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_last_text_only_has_no_finish_gate(monkeypatch):
+    # D-03: NO finish gate — an assistant message carrying text with
+    # finish absent or null is still the selected message (differs from
+    # _extract_final_text, which requires truthy finish — NEG-4).
+    unfinished = _msg("m_unfinished", texts=["unfinished answer"],
+                      created=600, finish=None)
+    finished = _msg("m_finished", texts=["earlier"], created=500)
+    out, fake = _call(monkeypatch, {"data": [unfinished, finished]},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == "unfinished answer"
+    assert out["created"] == 600
+    assert out["message_id"] == "m_unfinished"
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+    # Variant: the finish key absent ENTIRELY (not just None) — same
+    # selection, still no gate.
+    no_key = _msg("m_no_key", texts=["no key answer"], created=700,
+                  finish=None)
+    del no_key["finish"]
+    out2, fake2 = _call(monkeypatch, {"data": [no_key, finished]},
+                        {"session_id": "ses_x", "last_text_only": True})
+    assert out2["text"] == "no key answer"
+    assert out2["created"] == 700
+    assert out2["message_id"] == "m_no_key"
+    assert fake2.posts == []
+    assert len(fake2.get_paths) == 1
+
+
+def test_last_text_only_no_assistant_text_is_empty(monkeypatch):
+    # D-07/NEG-3: structured empty — exactly two keys, nothing fabricated.
+    entries = [
+        _msg("u_1", top_text="hi", created=100, entry_type="user"),
+        _msg("idle_1", entry_type="idle", created=200),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out == {"status": "empty", "session_id": "ses_x"}
+    assert "text" not in out
+    assert "created" not in out
+    assert "message_id" not in out
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_last_text_only_verbatim_over_1000_chars(monkeypatch):
+    # NEG-2 / D-01: the selected text is returned code-point-exact — no
+    # strip, no truncation — even past the 1000-code-point mark.
+    long_text = ("A" * 700) + "é" + "\n" + ("B" * 500)  # 1202 code points
+    assert len(long_text) == 1202
+    entries = [_msg("m_1", texts=[long_text], created=100)]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["text"] == long_text
+    assert len(out["text"]) > 1000
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
