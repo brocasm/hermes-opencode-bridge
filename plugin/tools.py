@@ -1555,6 +1555,123 @@ def _last_assistant_text(session_id: str) -> str | None:
         return _extract_final_text(items if isinstance(items, list) else [])
 
 
+# --- read_session_messages (DOE-01..DOE-08) ---
+
+def _entry_created_ms(entry):
+    """Nested ``time.created`` epoch-ms of a message entry, or None.
+
+    Never fabricates a timestamp from position or arrival order (A1).
+    A bool is NOT a timestamp — bool subclasses int, so it is rejected
+    BEFORE the int check (Pitfall 5).
+    """
+    if not isinstance(entry, dict):
+        return None
+    time = entry.get("time")
+    if not isinstance(time, dict):
+        return None
+    created = time.get("created")
+    if isinstance(created, bool) or not isinstance(created, (int, float)):
+        return None
+    return created
+
+
+def _entry_text(entry):
+    """Verbatim text of a message entry: ``content[]`` text parts joined
+    with ``"\\n"`` in server order (D-01 — no strip, no truncation), falling
+    back to the top-level ``text`` string for user-shape entries (A4),
+    else ``""`` (no fabrication, NEG-3)."""
+    if not isinstance(entry, dict):
+        return ""
+    content = entry.get("content")
+    texts = [p["text"] for p in content
+             if isinstance(p, dict) and p.get("type") == "text"
+             and isinstance(p.get("text"), str)] if isinstance(content, list) else []
+    if texts:
+        return "\n".join(texts)
+    top = entry.get("text")
+    if isinstance(top, str):
+        return top
+    return ""
+
+
+def _entry_sort_key(entry):
+    """(created, id) tuple consumed with reverse=True: created descending,
+    equal timestamps broken deterministically by message id descending
+    (D-10, A7). Missing timestamps sort as oldest (None -> 0)."""
+    return (_entry_created_ms(entry) or 0, entry.get("id") or "")
+
+
+def read_session_messages(params: dict | None = None, **kwargs) -> str:
+    """Read a session's messages newest-first via exactly one GET (D-04).
+
+    Full-mode slice only (14-01): ``role`` / ``last_text_only`` /
+    ``include_tool_parts`` / ``full_text`` are declared in the schema but
+    their behavior lands in 14-02 / 14-03 — this handler implements NONE of
+    them and never claims them. Synthetic ``idle`` rows and non
+    assistant/user entries are excluded BEFORE sorting/slicing so ``limit``
+    counts real messages only (D-12, Pitfall 6). Independent handler: the
+    ``_extract_final_text`` / ``_last_assistant_text`` helpers are NOT reused
+    (NEG-4 — their finish gate, per-part strip and ``reversed()`` iteration
+    are the wrong contract here).
+    """
+    params = params or {}
+    # 1-2. session_id — STRICT gate before ANY URL interpolation (D-06,
+    # T-10-17): invalid shape returns a structured error with ZERO requests.
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    if not session_id:
+        return json.dumps({"status": "error", "detail": "session_id is required"})
+    err = _validate_session_id(session_id)
+    if err:
+        return json.dumps({"status": "error", "detail": err})
+    # 3. limit — bool-is-int hazard checked FIRST (Pitfall 5); the named
+    # precision tests for every rejected type land in 14-03, this guard
+    # exists so the slice never crashes.
+    limit = params.get("limit", kwargs.get("limit", 5))
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        return json.dumps({"status": "error",
+                           "detail": "limit must be a positive integer"})
+    # 4. Declared but NOT implemented in this slice (14-02/14-03 own them).
+    role = params.get("role", kwargs.get("role", "all"))
+    last_text_only = params.get("last_text_only",
+                                kwargs.get("last_text_only", False))
+    include_tool_parts = params.get("include_tool_parts",
+                                    kwargs.get("include_tool_parts", False))
+    full_text = params.get("full_text", kwargs.get("full_text", True))
+    try:
+        # 5. Exactly ONE GET, no query string, no retry, no polling
+        # (D-05, NEG-7).
+        with _client.build_client() as c:
+            resp = c.get(f"/session/{session_id}/message")
+            resp.raise_for_status()
+            payload = resp.json()
+        # 6. Envelope unwrap (mirrors the _last_assistant_text expression
+        # shape; NOT a reuse of the helper).
+        items = payload.get("data", []) if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return json.dumps({"status": "error",
+                               "detail": "unexpected messages payload"})
+        # 7. Filter BEFORE sort/slice (Pitfall 6): skip non-dict entries,
+        # synthetic idle rows (defence-in-depth, D-12) and any type outside
+        # assistant/user (A3).
+        entries = [e for e in items
+                   if isinstance(e, dict)
+                   and e.get("type") != "idle"
+                   and e.get("type") in ("assistant", "user")]
+        # 8. Newest-first client-side sort (D-10), then client-side slice
+        # (D-08) — no padding when limit exceeds the available count.
+        entries.sort(key=_entry_sort_key, reverse=True)
+        entries = entries[:limit]
+        messages = [{"id": e.get("id"), "role": e.get("type"),
+                     "created": _entry_created_ms(e), "text": _entry_text(e)}
+                    for e in entries]
+        return json.dumps({"status": "ok", "session_id": session_id,
+                           "messages": messages, "count": len(messages)})
+    except httpx.HTTPError as e:
+        return json.dumps({"status": "error", "detail": str(e)})
+    except Exception as e:
+        return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
+
+
 def _oneshot_wait(argv: list[str], timeout_s: float) -> tuple[int | None, str]:
     """Run a blocking `herdr agent wait` and classify its outcome.
 
