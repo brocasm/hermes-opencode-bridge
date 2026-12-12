@@ -1594,6 +1594,32 @@ def _entry_text(entry):
     return ""
 
 
+def _entry_tool_parts(entry):
+    """Verbatim tool-part view of an entry: one ``{"name", "status"}`` dict
+    per ``content[]`` part with ``type == "tool"``, in server order (D-11).
+
+    ``name`` is read from the part top level; ``status`` from ``state`` when
+    ``state`` is a dict, else None (A2 — a top-level ``status`` on the part
+    is IGNORED). Only those two keys are copied — tool state bodies, text
+    and reasoning parts never enter this list (T-14-12). A tool-free (or
+    non-dict / content-less) entry yields ``[]`` — nothing fabricated
+    (NEG-3)."""
+    if not isinstance(entry, dict):
+        return []
+    content = entry.get("content")
+    if not isinstance(content, list):
+        return []
+    parts = []
+    for p in content:
+        if not isinstance(p, dict) or p.get("type") != "tool":
+            continue
+        state = p.get("state")
+        parts.append({"name": p.get("name"),
+                      "status": state.get("status")
+                      if isinstance(state, dict) else None})
+    return parts
+
+
 def _entry_sort_key(entry):
     """(created, id) tuple consumed with reverse=True: created descending,
     equal timestamps broken deterministically by message id descending
@@ -1624,8 +1650,10 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
     single-line-safe view in both modes (14-02; never truncates).
     ``role`` scopes the full-mode list to the closed set {assistant, user,
     all} (14-03; validated before the fetch; ``last_text_only`` ignores it).
-    ``include_tool_parts`` is declared in the schema; its behavior lands in
-    14-03 Task 3 — this handler does not implement it yet.
+    ``include_tool_parts: true`` decorates each full-mode message with a
+    verbatim ``tool_parts`` list of ``{name, status}`` objects (14-03;
+    status from the part's ``state`` or None, ``[]`` when tool-free; the
+    key is absent by default and ``last_text_only`` is unaffected).
     Synthetic ``idle`` rows and non assistant/user entries are excluded
     BEFORE sorting/slicing so ``limit`` counts real messages only (D-12,
     Pitfall 6). Independent handler: the ``_extract_final_text`` /
@@ -1723,8 +1751,14 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
             text = _entry_text(e)
             if not full_text:
                 text = _compact_text(text)
-            messages.append({"id": e.get("id"), "role": e.get("type"),
-                             "created": _entry_created_ms(e), "text": text})
+            message = {"id": e.get("id"), "role": e.get("type"),
+                       "created": _entry_created_ms(e), "text": text}
+            # D-11: tool_parts attaches ONLY under a truthy
+            # include_tool_parts — when false the key stays absent entirely
+            # (never None, never []).
+            if include_tool_parts:
+                message["tool_parts"] = _entry_tool_parts(e)
+            messages.append(message)
         return json.dumps({"status": "ok", "session_id": session_id,
                            "messages": messages, "count": len(messages)})
     except httpx.HTTPError as e:
