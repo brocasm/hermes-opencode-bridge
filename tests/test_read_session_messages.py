@@ -655,3 +655,93 @@ def test_last_text_only_ignores_role(monkeypatch):
                         "message_id"}
     assert fake.posts == []
     assert len(fake.get_paths) == 1
+
+
+# --- 14-03 Task 3: include_tool_parts extraction + limit precision ---
+
+
+def test_include_tool_parts_default_omits_key(monkeypatch):
+    # D-11 default: false → the tool_parts key is absent entirely (never
+    # None, never []) — in full mode AND the last_text_only five-key shape.
+    entry = _msg("m_a", texts=["working"], created=300,
+                 tool_parts=(("bash", "completed"),))
+    out, fake = _call(monkeypatch, {"data": [entry]},
+                      {"session_id": "ses_x"})
+    assert out["status"] == "ok"
+    assert all("tool_parts" not in m for m in out["messages"])
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+    out2, fake2 = _call(monkeypatch, {"data": [entry]},
+                        {"session_id": "ses_x", "last_text_only": True,
+                         "include_tool_parts": True})
+    assert set(out2) == {"status", "session_id", "text", "created",
+                         "message_id"}
+    assert fake2.posts == []
+    assert len(fake2.get_paths) == 1
+
+
+def test_include_tool_parts_true_returns_verbatim_names_and_status_in_server_order(monkeypatch):
+    # D-11 / R4: verbatim {name, status} objects in server order.
+    entry = _msg("m_a", texts=["working"], created=300,
+                 tool_parts=(("bash", "completed"), ("edit", "running")))
+    out, fake = _call(monkeypatch, {"data": [entry]},
+                      {"session_id": "ses_x", "include_tool_parts": True})
+    assert out["status"] == "ok"
+    assert out["messages"][0]["tool_parts"] == [
+        {"name": "bash", "status": "completed"},
+        {"name": "edit", "status": "running"},
+    ]
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_include_tool_parts_tool_free_message_yields_empty_list(monkeypatch):
+    # R4 adjacency edge: a message with no tool parts yields tool_parts []
+    # — no crash, no invented entries; both messages still present.
+    entries = [
+        _msg("m_u", top_text="question", created=200, entry_type="user"),
+        _msg("m_a", texts=["answer"], created=100),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "include_tool_parts": True})
+    assert out["status"] == "ok"
+    assert out["count"] == 2
+    for m in out["messages"]:
+        assert m["tool_parts"] == []
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_tool_part_status_comes_from_state_not_top_level(monkeypatch):
+    # A2 pin: name is top-level on the part; status lives INSIDE state.
+    # A top-level status on the part is IGNORED; a part with no state key
+    # yields status None.
+    entry = _msg("m_a", texts=["x"], created=100)
+    entry["content"] = [
+        {"type": "text", "text": "x"},
+        {"type": "tool", "id": "prt_1", "name": "bash",
+         "status": "ignored", "state": {"status": "completed"}},
+        {"type": "tool", "id": "prt_2", "name": "edit"},
+    ]
+    out, fake = _call(monkeypatch, {"data": [entry]},
+                      {"session_id": "ses_x", "include_tool_parts": True})
+    assert out["status"] == "ok"
+    assert out["messages"][0]["tool_parts"] == [
+        {"name": "bash", "status": "completed"},
+        {"name": "edit", "status": None},
+    ]
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_limit_rejects_bool_float_string_and_nonpositive(monkeypatch):
+    # D-08 / T-14-11: bool rejected BEFORE the int check (bool subclasses
+    # int), then non-int, then <= 0 — every bad limit is a structured error
+    # with zero requests issued.
+    for bad in [True, 5.0, "5", 0, -1]:
+        out, fake = _call(monkeypatch, {"data": []},
+                          {"session_id": "ses_x", "limit": bad})
+        assert out["status"] == "error", f"limit={bad!r} must be rejected"
+        assert out["detail"]
+        assert fake.get_paths == []
+        assert fake.posts == []
