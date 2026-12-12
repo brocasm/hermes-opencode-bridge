@@ -248,6 +248,22 @@ Plans:
 **Out of scope:** gateway relay/queue, MQTT, new tools, new exit codes, OpenCode core changes, merge/push.
 **Plans**: TBD
 
+### Phase 14: Read-Only Session Messages Tool
+**Mode:** mvp
+**Goal:** The pilot can retrieve OpenCode session messages on demand through a discoverable read-only bridge tool, replacing ad-hoc throwaway digest scripts for hand-off.
+**Depends on**: v1.1 Phase 6 (Launch), Phase 8 (Real Tests); reuses the `GET /session/{id}/message` route already exercised by `oneshot_session`.
+**Requirements**: DOE-01 .. DOE-08 (new; Gitea #10)
+**Success Criteria** (what must be TRUE):
+  1. `read_session_messages` is exposed in the bridge tool catalog via `tool_search` with `session_id` required, `limit` default 5, `role` assistant/user/all, `last_text_only` default false, `include_tool_parts` default false, `full_text` default true; only GET is used (DOE-01, DOE-06, AC1/AC6)
+  2. `last_text_only: true` for a finished session returns the final assistant text untruncated (>1000 chars when applicable) with `session_id`/`text`/`created`/`message_id` (DOE-02, AC2)
+  3. `last_text_only: false` returns messages newest-first, excludes synthetic `idle` entries by default, and concatenates text parts (DOE-03, AC3)
+  4. `include_tool_parts: true` returns tool names and statuses; default omits them (DOE-04, AC4)
+  5. Unknown or invalid `session_id` returns a structured error with no crash and no side effect (DOE-05, AC5)
+  6. Offline suite stays green with named tests for ordering, concatenation, `last_text_only`, tool parts and errors; `oneshot_session` contract unchanged (DOE-07, AC7/AC8)
+  7. `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog are updated; no new implementation outside the bridge repo (DOE-08, AC8)
+**Out of scope:** abort/close/prompt/form/permission-reply operations, OpenCode REST changes, application code, e2e/CI changes, merge (PO-owned).
+**Plans**: TBD
+
 ## Progress (v1.1)
 
 | Phase | Plans Complete | Status | Completed |
@@ -257,3 +273,4 @@ Plans:
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
 | 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |
+| 14. Read-Only Session Messages Tool | 0/1 | Not started | — |

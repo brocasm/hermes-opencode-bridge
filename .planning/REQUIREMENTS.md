@@ -55,6 +55,17 @@
 - [ ] **RESUME-01** (TS-5): User can resume an existing OpenCode session by ID (`resume_sessions` tool): strict `^ses_[A-Za-z0-9_-]+$` validation; ID recovery via herdr `agent list` (live panes) / `GET /api/session` (historical or closed-tab sessions); HERDR mode relaunches the session in a herdr tab with resume params (argv passthrough `-- --session <id>`, soft-gate + poll verification); API-native mode unchanged (prompt into existing session); composes with `launch_session` / `oneshot_session` semantics
 - [ ] **RESUME-02** (TS-6): Resume is guarded before relaunch — prompt-live-first policy; actionable refusals naming state + next action (form-pending → answer_form first; live-idle → prompt existing agent; live-busy → warn/queue/refuse; dead → relaunch); never spawn a duplicate TUI client onto a live session; hard gate `agent_session.value == target` before `status: ok` (contains the `-s` continue-or-create silent-new-session hazard)
 
+### Read-only session message retrieval (Phase 14, Gitea #10)
+
+- [ ] **DOE-01** — `read_session_messages` tool exposed in the bridge catalog: `session_id` required, `limit` default 5, `role` assistant/user/all, `last_text_only` default false, `include_tool_parts` default false, `full_text` default true; GET-only.
+- [ ] **DOE-02** — `last_text_only: true` returns the final assistant text untruncated with `session_id`/`text`/`created`/`message_id`.
+- [ ] **DOE-03** — Full mode returns messages newest-first, synthetic `idle` entries excluded by default, text parts concatenated.
+- [ ] **DOE-04** — `include_tool_parts: true` returns tool names and statuses; default omits them.
+- [ ] **DOE-05** — Unknown/invalid `session_id` returns a structured error, no crash, no side effect.
+- [ ] **DOE-06** — Only `GET /session/{id}/message` is used; no abort/close/prompt/form/permission reply.
+- [ ] **DOE-07** — Offline suite green + named tests for ordering, concatenation, last_text_only, tool parts and errors; `oneshot_session` contract unchanged.
+- [ ] **DOE-08** — `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog updated; no implementation outside the bridge repo.
+
 ### Testing
 
 - [ ] **TEST-03**: v1.1 features verified against the real local installation — new watcher regression suite green (issue #5 acceptance criteria), resume live smoke in a throwaway herdr workspace (closed afterward, verified gone), and repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
@@ -120,3 +131,11 @@ v1.1 exclusions (anti-features, locked):
 | RESUME-01 | Phase 11 | Pending |
 | RESUME-02 | Phase 11 | Pending |
 | TEST-03 | Phase 12 | Pending |
+| DOE-01 | Phase 14 | Pending |
+| DOE-02 | Phase 14 | Pending |
+| DOE-03 | Phase 14 | Pending |
+| DOE-04 | Phase 14 | Pending |
+| DOE-05 | Phase 14 | Pending |
+| DOE-06 | Phase 14 | Pending |
+| DOE-07 | Phase 14 | Pending |
+| DOE-08 | Phase 14 | Pending |
