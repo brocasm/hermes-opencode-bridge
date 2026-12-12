@@ -1,0 +1,31 @@
+# 261212-czy Task 1 RED — 2026-12-12T08:41:11Z
+# command: python3 -m pytest tests/test_session_state.py -q -k shared_terminal_outcomes
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_w13_match_outcome_consumes_shared_terminal_outcomes ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7d168bf02270>
+
+    def test_w13_match_outcome_consumes_shared_terminal_outcomes(monkeypatch):
+        """IN-01: ``watcher._match_outcome`` must consume the shared
+        ``session_state.TERMINAL_OUTCOMES`` — a single vocabulary source.
+    
+        Proven by narrowing the constant under monkeypatch and observing
+        ``_match_outcome`` follow: an inline re-listed tuple would silently
+        change the done-match outcome on any drift (T-261212-02)."""
+        import session_state
+        import watcher
+    
+        monkeypatch.setattr(session_state, "TERMINAL_OUTCOMES", ("succeeded",))
+        assert watcher._match_outcome({"outcome": "succeeded"}, "done") == "succeeded"
+>       assert watcher._match_outcome({"outcome": "failed"}, "done") is None
+E       AssertionError: assert 'failed' is None
+E        +  where 'failed' = <function _match_outcome at 0x7d168b17ca40>({'outcome': 'failed'}, 'done')
+E        +    where <function _match_outcome at 0x7d168b17ca40> = <module 'watcher' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/watcher.py'>._match_outcome
+
+tests/test_session_state.py:125: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_session_state.py::test_w13_match_outcome_consumes_shared_terminal_outcomes - AssertionError: assert 'failed' is None
+ +  where 'failed' = <function _match_outcome at 0x7d168b17ca40>({'outcome': 'failed'}, 'done')
+ +    where <function _match_outcome at 0x7d168b17ca40> = <module 'watcher' from '/root/workspace/hermes-opencode-bridge-wt-phase13/plugin/watcher.py'>._match_outcome
+1 failed, 14 deselected in 0.14s

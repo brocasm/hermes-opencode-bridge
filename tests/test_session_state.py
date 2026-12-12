@@ -110,6 +110,22 @@ def test_w13_classifiers_agree_on_bool_timestamps():
             f"tools diverges on bool timestamps: {payload!r}"
 
 
+def test_w13_match_outcome_consumes_shared_terminal_outcomes(monkeypatch):
+    """IN-01: ``watcher._match_outcome`` must consume the shared
+    ``session_state.TERMINAL_OUTCOMES`` — a single vocabulary source.
+
+    Proven by narrowing the constant under monkeypatch and observing
+    ``_match_outcome`` follow: an inline re-listed tuple would silently
+    change the done-match outcome on any drift (T-261212-02)."""
+    import session_state
+    import watcher
+
+    monkeypatch.setattr(session_state, "TERMINAL_OUTCOMES", ("succeeded",))
+    assert watcher._match_outcome({"outcome": "succeeded"}, "done") == "succeeded"
+    assert watcher._match_outcome({"outcome": "failed"}, "done") is None
+    assert watcher._match_outcome({"outcome": "failed"}, "working") is None
+
+
 def test_w13_both_classifiers_agree():
     """T-13-01 divergence is impossible: watcher._session_done and
     tools._api_session_status return the shared verdict for every matrix
