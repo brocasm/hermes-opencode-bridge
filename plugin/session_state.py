@@ -16,6 +16,9 @@ Locked semantics (cite, never re-decide):
   comment 4517) is never terminal; a session that never ran (either
   timestamp absent) is never terminal; non-numeric values are never
   terminal — no coercion, session rows carry numeric epoch-ms values.
+  Booleans are rejected as well: ``bool`` is an ``int`` subclass, so a
+  payload carrying ``true``/``false`` timestamps is a type-confusion
+  false positive, never terminal (WR-01).
 - OQ2 permissive reading (13-PLAN-OUTLINE): ``outcome`` is informational —
   a terminal outcome corroborates but never gates terminality; absence or
   a non-terminal value with ``idle > busy`` is still terminal. Do not
@@ -40,8 +43,8 @@ def is_terminal(session) -> bool:
         return False
     idle = t.get("idle")
     busy = t.get("busy")
-    if not isinstance(idle, (int, float)):
+    if not isinstance(idle, (int, float)) or isinstance(idle, bool):
         return False
-    if not isinstance(busy, (int, float)):
+    if not isinstance(busy, (int, float)) or isinstance(busy, bool):
         return False
     return idle > busy
