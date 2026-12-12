@@ -558,3 +558,100 @@ def test_extract_final_text_contract_unchanged_and_tool_is_verbatim(monkeypatch)
                     {"session_id": "ses_x", "last_text_only": True})
     assert out2["message_id"] == "m_unf"
     assert out2["text"] == "unfinished"
+
+
+# --- 14-03 Task 1: role filter + role validation (D-09, A3, D-07) ---
+
+
+def test_role_user_returns_only_user_messages(monkeypatch):
+    # role "user" returns ONLY type=="user" rows; the assistant, system and
+    # synthetic idle rows never surface (D-09, A3).
+    entries = [
+        _msg("m_a", texts=["answer"], created=300),
+        _msg("m_u", top_text="question", created=200, entry_type="user"),
+        _msg("m_s", texts=["sys"], created=100, entry_type="system"),
+        _msg("m_i", created=50, entry_type="idle"),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "role": "user"})
+    assert out["status"] == "ok"
+    assert [m["id"] for m in out["messages"]] == ["m_u"]
+    assert out["count"] == 1
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_role_assistant_returns_only_assistant_messages(monkeypatch):
+    # role "assistant" returns ONLY type=="assistant" rows.
+    entries = [
+        _msg("m_a", texts=["answer"], created=300),
+        _msg("m_u", top_text="question", created=200, entry_type="user"),
+        _msg("m_s", texts=["sys"], created=100, entry_type="system"),
+        _msg("m_i", created=50, entry_type="idle"),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "role": "assistant"})
+    assert out["status"] == "ok"
+    assert [m["id"] for m in out["messages"]] == ["m_a"]
+    assert out["count"] == 1
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
+
+
+def test_role_all_and_absent_role_return_assistant_and_user_only(monkeypatch):
+    # A3 pin: role "all" (and the absent-role default) means type in
+    # {assistant, user} ONLY — system and idle rows never appear under any
+    # role value (D-12 exclusion stays defence-in-depth).
+    entries = [
+        _msg("m_a", texts=["answer"], created=300),
+        _msg("m_u", top_text="question", created=200, entry_type="user"),
+        _msg("m_s", texts=["sys"], created=100, entry_type="system"),
+        _msg("m_i", created=50, entry_type="idle"),
+    ]
+    out_absent, fake1 = _call(monkeypatch, {"data": entries},
+                              {"session_id": "ses_x"})
+    out_all, fake2 = _call(monkeypatch, {"data": entries},
+                           {"session_id": "ses_x", "role": "all"})
+    ids_absent = [m["id"] for m in out_absent["messages"]]
+    ids_all = [m["id"] for m in out_all["messages"]]
+    assert ids_absent == ["m_a", "m_u"]  # newest-first
+    assert ids_all == ["m_a", "m_u"]
+    assert out_absent["count"] == 2
+    assert out_all["count"] == 2
+    assert "m_s" not in ids_absent and "m_i" not in ids_absent
+    assert "m_s" not in ids_all and "m_i" not in ids_all
+    assert fake1.posts == [] and fake2.posts == []
+    assert len(fake1.get_paths) == 1 and len(fake2.get_paths) == 1
+
+
+def test_unknown_role_returns_structured_error_with_zero_requests(monkeypatch):
+    # Closed set: an unknown role returns the D-07 error envelope and
+    # issues ZERO requests (D-09, T-14-11).
+    entries = [_msg("m_a", texts=["answer"], created=300)]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "role": "everything"})
+    assert out["status"] == "error"
+    assert out["detail"]
+    assert fake.get_paths == []
+    assert fake.posts == []
+
+
+def test_last_text_only_ignores_role(monkeypatch):
+    # D-09 interaction lock (14-02 hand-off): last_text_only ignores role —
+    # a newer user message is still skipped, the newest ASSISTANT text is
+    # returned in the exact five-key ok shape.
+    entries = [
+        _msg("m_new", texts=["final answer"], created=500),
+        _msg("m_ask", top_text="later question", created=900,
+             entry_type="user"),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True,
+                       "role": "user"})
+    assert out["status"] == "ok"
+    assert out["text"] == "final answer"
+    assert out["message_id"] == "m_new"
+    assert set(out) == {"status", "session_id", "text", "created",
+                        "message_id"}
+    assert fake.posts == []
+    assert len(fake.get_paths) == 1
