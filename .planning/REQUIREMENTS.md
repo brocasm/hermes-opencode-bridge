@@ -64,7 +64,7 @@
 - [x] **DOE-05** — Unknown/invalid `session_id` returns a structured error, no crash, no side effect.
 - [x] **DOE-06** — Only `GET /session/{id}/message` is used; no abort/close/prompt/form/permission reply.
 - [x] **DOE-07** — Offline suite green + named tests for ordering, concatenation, last_text_only, tool parts and errors; `oneshot_session` contract unchanged.
-- [ ] **DOE-08** — `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog updated; no implementation outside the bridge repo.
+- [x] **DOE-08** — `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog updated; no implementation outside the bridge repo.
 
 ### Testing
 
@@ -138,4 +138,4 @@ v1.1 exclusions (anti-features, locked):
 | DOE-05 | Phase 14 | Complete |
 | DOE-06 | Phase 14 | Complete |
 | DOE-07 | Phase 14 | Complete |
-| DOE-08 | Phase 14 | Pending |
+| DOE-08 | Phase 14 | Complete |
