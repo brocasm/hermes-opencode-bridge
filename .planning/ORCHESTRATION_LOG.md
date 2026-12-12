@@ -137,5 +137,11 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Bascule prescrite par le skill** : arrêt des ré-armements watcher sur ce verifier (seuil 2 faux gates consécutifs dépassé) → **un seul probe en lecture seule** `wait_session_settled.py ses_d98715c00ffej44WjxO4XWXQX6 5 1800 settled-only` (`proc_8bf8476b0710`, pid 1006655) qui ignore gates/forms et attend `idle > busy` ou terminal. Aucun second watcher ajouté. Le probe sera tué après vérification.
 - **État gate** : `13-VERIFICATION.md` toujours absent, ROADMAP phase 13 encore `not started`. Rien poussé ni mergé. Propriétaire : verifier pour le verdict, puis orchestrateur pour bookkeeping + preflight ship, PO pour le gate final.
 
+### Verification Phase 13 — verdict passed (2026-12-12)
+
+- **Verifier settle** : probe `settled-only` (`proc_8bf8476b0710`) → `idle_after_busy`, `outcome: succeeded` ; probe consommé et non ré-armé. `13-VERIFICATION.md` (13098 o) sur disque, **status: passed, 7/7 must-haves vérifiés** (SC1–SC7, 0 behavior-unverified/override/gap). Suite offline **327 passed / 14 skipped / 2 deselected** (30.11 s) ; 22 tests nommés verts ; 11/11 commits de phase ; TDD RED/GREEN présents.
+- **Jugements** : WR-01 (bool accepté comme timestamp par `isinstance`) = **non bloquant** (advisory, durcissement `not isinstance(x, bool)` suggéré) ; IN-01..IN-05 advisory. Caveats hors-offline : E-30/E-27/E-29 requirent un gateway reload et restent PO-owned ; ROADMAP « not started » est orchestrator-owned. Verdict aussi dans OpenViking `viking://user/prod/resources/hermes-opencode-bridge/notes/2026-12-12-phase13-verification-passed.md`.
+- **Reprise** : root ship `ses_d989e8688ffeFFum1GQTbi44Ms` reparti spontanément (`synthetic` au timestamp de l'idle du verifier, seq 734 → 782, `working`) — pas de re-prompt PM. Étapes attendues : fingerprint → `verification.status` → bookkeeping ROADMAP/STATE → commit `13-VERIFICATION.md` (encore `??`) → re-preflight ship → form push/PR si gate. Watcher de suivi `proc_a195ac13f62d` (pid 1036383). Le chemin 1B+2B tient : verification verte avant tout ship, rien poussé.
+
 
 
