@@ -289,7 +289,7 @@ Filters events via `subscribe_events` (types: `session.status`, `session.executi
 
 ### Parameters
 - `session_id` (string, required): OpenCode session id. A strict shape gate `^ses_[A-Za-z0-9_-]+$` runs BEFORE any request — an invalid shape returns `{"status":"error","detail":...}` with zero requests issued (a herdr workspace id like `w14` is not a session id).
-- `limit` (integer, default 5): client-side slice of the returned messages. Must be a positive integer — bool, float, string or ≤0 return a structured error (zero requests).
+- `limit` (integer, default 5): client-side slice of the returned messages. Must be a positive integer — bool, float, string or ≤0 return a structured error (zero requests); an explicit null resolves to the default 5.
 - `role` (string, default `"all"`): one of `assistant` | `user` | `all`. `last_text_only` ignores it. Unknown value → structured error, zero requests.
 - `last_text_only` (boolean, default false): return only the newest assistant text (see Behavior).
 - `include_tool_parts` (boolean, default false): add a per-message `tool_parts` list in full mode (see Behavior).
