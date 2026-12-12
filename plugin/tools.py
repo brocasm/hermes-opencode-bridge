@@ -1601,13 +1601,22 @@ def _entry_sort_key(entry):
     return (_entry_created_ms(entry) or 0, entry.get("id") or "")
 
 
+def _compact_text(text: str) -> str:
+    """Single-line-safe view (D-02, ``full_text: false``): collapse CR/LF,
+    tabs and whitespace runs to single spaces. Collapse-only — no slicing,
+    no length cap, never truncates (NEG-2)."""
+    return " ".join(text.split())
+
+
 def read_session_messages(params: dict | None = None, **kwargs) -> str:
     """Read a session's messages newest-first via exactly one GET (D-04).
 
     ``last_text_only: true`` returns the newest assistant text (14-02; no
-    finish gate). ``role`` / ``include_tool_parts`` / ``full_text`` are
-    declared in the schema; their behavior lands in 14-02 / 14-03 — this
-    handler implements NONE of the remaining ones and never claims them.
+    finish gate). ``full_text: false`` returns a whitespace-collapsed,
+    single-line-safe view in both modes (14-02; never truncates).
+    ``role`` / ``include_tool_parts`` are declared in the schema; their
+    behavior lands in 14-03 — this handler implements NONE of them and
+    never claims them.
     Synthetic ``idle`` rows and non assistant/user entries are excluded
     BEFORE sorting/slicing so ``limit`` counts real messages only (D-12,
     Pitfall 6). Independent handler: the ``_extract_final_text`` /
@@ -1638,6 +1647,10 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
     include_tool_parts = params.get("include_tool_parts",
                                     kwargs.get("include_tool_parts", False))
     full_text = params.get("full_text", kwargs.get("full_text", True))
+    # full_text: None resolves like the default — only a literal false
+    # selects compaction (D-02).
+    if full_text is None:
+        full_text = True
     try:
         # 5. Exactly ONE GET, no query string, no retry, no polling
         # (D-05, NEG-7).
@@ -1669,8 +1682,11 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
                 return json.dumps({"status": "empty",
                                    "session_id": session_id})
             best = max(candidates, key=_entry_sort_key)
+            text = _entry_text(best)
+            if not full_text:
+                text = _compact_text(text)
             return json.dumps({"status": "ok", "session_id": session_id,
-                               "text": _entry_text(best),
+                               "text": text,
                                "created": _entry_created_ms(best),
                                "message_id": best.get("id")})
         # 7. Filter BEFORE sort/slice (Pitfall 6): skip non-dict entries,
@@ -1684,9 +1700,13 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
         # (D-08) — no padding when limit exceeds the available count.
         entries.sort(key=_entry_sort_key, reverse=True)
         entries = entries[:limit]
-        messages = [{"id": e.get("id"), "role": e.get("type"),
-                     "created": _entry_created_ms(e), "text": _entry_text(e)}
-                    for e in entries]
+        messages = []
+        for e in entries:
+            text = _entry_text(e)
+            if not full_text:
+                text = _compact_text(text)
+            messages.append({"id": e.get("id"), "role": e.get("type"),
+                             "created": _entry_created_ms(e), "text": text})
         return json.dumps({"status": "ok", "session_id": session_id,
                            "messages": messages, "count": len(messages)})
     except httpx.HTTPError as e:
