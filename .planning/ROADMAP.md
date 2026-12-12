@@ -262,11 +262,11 @@ Plans:
   6. Offline suite stays green with named tests for ordering, concatenation, `last_text_only`, tool parts and errors; `oneshot_session` contract unchanged (DOE-07, AC7/AC8)
   7. `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog are updated; no new implementation outside the bridge repo (DOE-08, AC8)
 **Out of scope:** abort/close/prompt/form/permission-reply operations, OpenCode REST changes, application code, e2e/CI changes, merge (PO-owned).
-**Plans**: 2/4 plans executed
+**Plans**: 4/4 plans executed
 - [x] 14-01-PLAN.md
 - [x] 14-02-PLAN.md
-- [ ] 14-03-PLAN.md
-- [ ] 14-04-PLAN.md
+- [x] 14-03-PLAN.md
+- [x] 14-04-PLAN.md
 
 ## Progress (v1.1)
 
