@@ -262,9 +262,9 @@ Plans:
   6. Offline suite stays green with named tests for ordering, concatenation, `last_text_only`, tool parts and errors; `oneshot_session` contract unchanged (DOE-07, AC7/AC8)
   7. `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog are updated; no new implementation outside the bridge repo (DOE-08, AC8)
 **Out of scope:** abort/close/prompt/form/permission-reply operations, OpenCode REST changes, application code, e2e/CI changes, merge (PO-owned).
-**Plans**: 1/4 plans executed
+**Plans**: 2/4 plans executed
 - [x] 14-01-PLAN.md
-- [ ] 14-02-PLAN.md
+- [x] 14-02-PLAN.md
 - [ ] 14-03-PLAN.md
 - [ ] 14-04-PLAN.md
 
@@ -277,4 +277,4 @@ Plans:
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
 | 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |
-| 14. Read-Only Session Messages Tool | 1/4 | In Progress | — |
+| 14. Read-Only Session Messages Tool | 2/4 | In Progress | — |
