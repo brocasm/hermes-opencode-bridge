@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: Phase 13 complete, ready to verify Phase 10
-last_updated: "2026-12-12T09:00:09.129Z"
+stopped_at: Phase 14 context gathered (SPEC + CONTEXT locked) — ready to plan
+last_updated: "2026-12-12T13:00:00.000Z"
 last_activity: 2026-12-12
-last_activity_desc: "Phase 13 shipped as PR #12"
+last_activity_desc: "Phase 14 SPEC (3d112ed) + CONTEXT (25a12ad) locked on gsd/phase-14-read-session-messages"
 state_head: 07ae2d12c8fdb7761f4454941496fca692a60824
 progress:
   total_phases: 5
@@ -156,6 +156,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 - [Phase 10]: 10-11 closeout — TDD discipline held per 10-09 precedent (separate RED→GREEN commits per task; evidence `.gsd/tdd-evidence/10-11/`, RED records validated RED_EVIDENCE_OK); one Rule-3 deviation (WR-05 replacement pulled forward into T2 GREEN — the dispatch fix made the source-substring assertion unsatisfiable by construction and the suite had to stay green at the task boundary); execution baseline 269 → 281 passed / 16 skipped (floors grew only, +12 = exactly the new tests); tool count 12; `watcher.py`/`__init__.py`/`schemas.py` clean; REQUIREMENTS.md untouched (GATE-01/WAKE-07 stay pending until green re-verification); live re-observation (E-21/E-27 after gateway reload) remains a human/UAT item
 - [Phase 10]: re-verification verdict **human_needed** (7/7 must-haves, 0 behavior-unverified; gaps_remaining [], regressions []) — report 10-VERIFICATION.md (verified 2026-12-09T21:52:53Z). Both gaps CLOSED with independent evidence: SC1/WAKE-07 (wake-time two-route corroboration 10-09 + tree-mode arm-boundary suppression 10-10 + named acceptance tests E-27/E-29; review regressions CR-01/WR-01..04 fixed TDD @ dd71f68, suite floor 281→286 = exactly +5 regression tests) and SC5/GATE-01 (__main__ argv[2:] dispatch 10-11; verifier re-reproduced both subcommands at the real entry: exit 3 + one parseable JSON line, pre-fix exit 2 + empty stdout; 12 subprocess tests; WR-05 source-scan replaced by behavioural proof). Phase-09 regression gate 133/9 green; tool count 12; debt-marker scan clean; installed tree differs (4 files) — sync/reload = human item 1
 - [Phase 10]: #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete in REQUIREMENTS.md (table rows + list checkboxes). Scope decision: the checkpoint scoped the flip to the two gap IDs (WAKE-07/GATE-01), but the blanket revert hit all six and this re-verification covers all six (7 truths ↔ WAKE-07..11 + GATE-01; verifier Requirements Coverage: all ✓ SATISFIED); the WAKE-08/09/10/11 rows were stale "Gaps Found" from the revert despite prior-round verification. Live-service observations remain human-gated behind the gateway reload (TEST-03/Phase-12 scope)
+- [Phase 14]: 14-CONTEXT locked (25a12ad): `read_session_messages` tool (12→13), single `GET /session/{id}/message` per call, strict `_validate_session_id` gate before interpolation, verbatim text (`full_text` default true; false = single-line-safe view, never truncation), `"\n"` multi-part separator pinned by held-out test, newest-ASSISTANT selection with NO finish gate (SPEC governs, differs from `_extract_final_text`), synthetic `idle` always excluded, `role` default `all`, client-side `limit` slice (default 5, integer-only), structured `{"status": error|empty|ok}` shapes per existing convention — D-01..D-12; tool-count lock 12 superseded to 13 by DOE-08
 - [Phase 10]: phase gate — offline verification green but verdict human_needed → phase NOT marked complete (ROADMAP Phase-10 checkbox stays "[ ]"; milestone table via `roadmap update-plan-progress 10`: plan_count 11 / summary_count 11 / status In Progress — command reported no changes needed). Next workflow: /gsd-verify-work 10 (human UAT, then re-run verify until passed). Security routing note stands (`security_enforcement=true` + no `10-SECURITY.md` → optional `/gsd-secure-phase 10` before close; the pre-verification hook check resolved skip). Follow-up review/fix lane for carried findings needs a user decision before phase close
 
 ### Pending Todos
@@ -188,6 +189,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-09T21:59:23.000Z
-Stopped at: Phase 13 complete, ready to verify Phase 10
-Resume file: .planning/phases/10-watch-lifecycle-ops/10-VERIFICATION.md
+Last session: 2026-12-12T13:00:00.000Z
+Stopped at: Phase 14 context gathered — ready to plan
+Resume file: .planning/phases/14-read-only-session-messages-tool/14-CONTEXT.md
