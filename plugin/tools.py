@@ -1623,8 +1623,10 @@ def _entry_tool_parts(entry):
 def _entry_sort_key(entry):
     """(created, id) tuple consumed with reverse=True: created descending,
     equal timestamps broken deterministically by message id descending
-    (D-10, A7). Missing timestamps sort as oldest (None -> 0)."""
-    return (_entry_created_ms(entry) or 0, entry.get("id") or "")
+    (D-10, A7). Missing timestamps sort as oldest (None -> 0). The id is
+    coerced to str (IN-02) so a numeric id mixed with string ids cannot
+    raise TypeError in the tuple comparison — the ordering stays total."""
+    return (_entry_created_ms(entry) or 0, str(entry.get("id") or ""))
 
 
 def _compact_text(text: str) -> str:

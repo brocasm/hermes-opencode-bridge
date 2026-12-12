@@ -763,3 +763,23 @@ def test_limit_null_resolves_to_default_five(monkeypatch):
                                                    "m_3", "m_2"]
     assert len(fake.get_paths) == 1
     assert fake.posts == []
+
+
+def test_numeric_id_mixed_with_string_ids_sorts_without_error(monkeypatch):
+    # IN-02: _entry_sort_key coerces the id to str, so a numeric id among
+    # string ids cannot raise TypeError in the tuple comparison (the outer
+    # except would otherwise turn the whole call into "unexpected: ...").
+    # Equal created values force the id tie-break: descending order is
+    # still (created, id) — "m_b" > "7" lexicographically on equal times.
+    entries = [
+        _msg("m_a", texts=["newest"], created=300),
+        _msg("m_b", texts=["tie string"], created=200),
+        _msg(7, texts=["tie numeric"], created=200),
+        _msg("m_0", texts=["oldest"], created=100),
+    ]
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x"})
+    assert out["status"] == "ok"
+    assert [m["id"] for m in out["messages"]] == ["m_a", "m_b", 7, "m_0"]
+    assert len(fake.get_paths) == 1
+    assert fake.posts == []
