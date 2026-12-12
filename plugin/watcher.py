@@ -698,8 +698,6 @@ def _parent_last_message(client, session_id):
             text = "\n".join(parts)
             text = text.replace("\r", " ").replace("\n", " ")
             text = text[:_PARENT_MESSAGE_LIMIT]
-            if not text:
-                return (None, None)
             raw_id = entry.get("id")
             message_id = (_safe_line(raw_id, limit=_PARENT_MESSAGE_ID_LIMIT)
                           if isinstance(raw_id, str) and raw_id.strip()
