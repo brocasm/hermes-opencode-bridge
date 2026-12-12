@@ -783,3 +783,54 @@ def test_numeric_id_mixed_with_string_ids_sorts_without_error(monkeypatch):
     assert [m["id"] for m in out["messages"]] == ["m_a", "m_b", 7, "m_0"]
     assert len(fake.get_paths) == 1
     assert fake.posts == []
+
+
+def test_bool_flags_reject_non_bool_values_with_zero_requests(monkeypatch):
+    # IN-01: last_text_only / include_tool_parts / full_text are validated
+    # like limit/role — the schema declares them boolean, so a present
+    # non-bool is a structured error with ZERO requests. Truthiness
+    # coercion is gone: string "false" must not select verbatim mode and
+    # int 0 must not silently select compaction.
+    for flag in ("last_text_only", "include_tool_parts", "full_text"):
+        for bad in ("false", "true", 0, 1):
+            out, fake = _call(monkeypatch, {"data": []},
+                              {"session_id": "ses_x", flag: bad})
+            assert out["status"] == "error", f"{flag}={bad!r} must be rejected"
+            assert out["detail"]
+            assert fake.get_paths == []
+            assert fake.posts == []
+
+
+def test_bool_flags_accept_valid_bools_and_none_defaults(monkeypatch):
+    # IN-01 counterpart: the valid bool paths still work, and absent/None
+    # keeps the documented defaults exactly (last_text_only=false,
+    # include_tool_parts=false, full_text=true).
+    entries = [_msg("m_1", texts=["line1\nline2"], created=100)]
+
+    # All three valid bools in one call: full_text=False compacts,
+    # include_tool_parts=True decorates (tool-free message -> []).
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": False,
+                       "include_tool_parts": True, "full_text": False})
+    assert out["status"] == "ok"
+    assert out["messages"][0]["text"] == "line1 line2"
+    assert out["messages"][0]["tool_parts"] == []
+    assert len(fake.get_paths) == 1 and fake.posts == []
+
+    # Omitted flags and explicit None each resolve to the documented
+    # defaults: verbatim text, tool_parts key absent, full mode.
+    for params in ({"session_id": "ses_x"},
+                   {"session_id": "ses_x", "last_text_only": None,
+                    "include_tool_parts": None, "full_text": None}):
+        out, fake = _call(monkeypatch, {"data": entries}, params)
+        assert out["status"] == "ok"
+        assert out["messages"][0]["text"] == "line1\nline2"
+        assert "tool_parts" not in out["messages"][0]
+        assert len(fake.get_paths) == 1 and fake.posts == []
+
+    # last_text_only=True still returns the newest assistant text.
+    out, fake = _call(monkeypatch, {"data": entries},
+                      {"session_id": "ses_x", "last_text_only": True})
+    assert out["status"] == "ok"
+    assert out["text"] == "line1\nline2"
+    assert len(fake.get_paths) == 1 and fake.posts == []

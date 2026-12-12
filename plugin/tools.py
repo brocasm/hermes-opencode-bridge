@@ -1700,10 +1700,29 @@ def read_session_messages(params: dict | None = None, **kwargs) -> str:
     include_tool_parts = params.get("include_tool_parts",
                                     kwargs.get("include_tool_parts", False))
     full_text = params.get("full_text", kwargs.get("full_text", True))
-    # full_text: None resolves like the default — only a literal false
-    # selects compaction (D-02).
+    # None resolves like the documented default for each flag — only a
+    # literal false selects compaction (D-02). Absent/None behavior is
+    # unchanged by the strict guard below.
+    if last_text_only is None:
+        last_text_only = False
+    if include_tool_parts is None:
+        include_tool_parts = False
     if full_text is None:
         full_text = True
+    # 4b. Boolean flags — STRICT bool validation (IN-01), consistent with
+    # the limit/role boundary above: the schema declares all three as
+    # boolean, so a present non-bool (e.g. string "false" or int 0/1 —
+    # truthiness would silently flip the mode) is a structured error with
+    # ZERO requests, validated BEFORE the fetch like role.
+    if not isinstance(last_text_only, bool):
+        return json.dumps({"status": "error",
+                           "detail": "last_text_only must be a boolean"})
+    if not isinstance(include_tool_parts, bool):
+        return json.dumps({"status": "error",
+                           "detail": "include_tool_parts must be a boolean"})
+    if not isinstance(full_text, bool):
+        return json.dumps({"status": "error",
+                           "detail": "full_text must be a boolean"})
     try:
         # 5. Exactly ONE GET, no query string, no retry, no polling
         # (D-05, NEG-7).
