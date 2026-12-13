@@ -80,7 +80,6 @@ hermes-opencode-bridge/
 │   ├── tools.py         # Tool implementations (2230 lines)
 │   └── watcher.py       # Detached wake waiter (SSE + API fallback)
 ├── tests/               # Offline test suite (373 passed, 16 skipped)
-├── .planning/           # GSD planning artifacts (8 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live
 ```
