@@ -1509,8 +1509,14 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
                                                      settle_deadline - time.time())))
             gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
             gseq = gagent.get("state_change_seq")
-            last_seq = gseq
-            last_status = gagent.get("status") or gagent.get("agent_status")
+            # WR-03 / D-03: overwrite the last observed values only when the
+            # poll actually yielded them — a degraded poll (agent object lacks
+            # the field / null) must not erase what was previously observed.
+            if gseq is not None:
+                last_seq = gseq
+            observed_status = gagent.get("status") or gagent.get("agent_status")
+            if observed_status is not None:
+                last_status = observed_status
             if not observed_session_id:
                 # Additive backfill source (Open Question 2); only applied to
                 # the response when the caller supplied no session_id (T-15-08).
