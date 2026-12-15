@@ -310,3 +310,14 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Code-review dispatché par le root** (seq 540, pendant qu'il prépare le gate security) : ID complet via `list_sessions` — **`ses_d86cadc48ffeeyLcLU1A5RWRF9`** (`gsd-code-reviewer`, `combo-review`/`omniroute`, `outcome: null`, actif, « Code review phase 15 files »).
 - **Suivi déplacé sur le reviewer** : probe settled-only `proc_2ba654dfb9a2` (pid 561642, budget 3600 s) — un seul waiter actif, aucun re-prompt du root.
 - **Reste** : verdict review (findings à dispositionner zéro-dette : `fixed` par défaut, `deferred` avec raison seulement) → security gate → STOP PO. Réconciliation artefacts toujours différée.
+
+### Campagne issues ouvertes — wake reviewer #15, 3 warnings + 2 info (2026-12-15, PM)
+
+- **Wake probe reviewer** `proc_2ba654dfb9a2` → `idle_after_busy`/`succeeded` consommé. Verdict lu en entier (`15-REVIEW.md`, commit `f81d047`, SHA résolu) : **0 critical / 3 warning / 2 info / 0 necessity**, `status: issues_found`. Le reviewer a rejoué la suite complète (410/16, conforme) et mené 2 sondes live herdr (argv flag-injection infondée ; rc=0 sur enveloppe erreur correctement rejeté par `_envelope_result`). Findings — tous en mode dégradé, happy path bien épinglé :
+  - **WR-01** (`tools.py:1498`) : timeout subprocess fixe 10 s par poll > borne settle (3000 ms par défaut) — un herdr pendu bloque ~10 s au-delà du deadline, contredisant WAKE-17/README. Fix suggéré : clamper au restant.
+  - **WR-02** (`tools.py:1477` vs `:1507`) : validation asymétrique de `state_change_seq` — capture non validée (un `"7"` string → `TypeError` avalée à chaque poll, jamais settled, `before` brut non-int dans la réponse).
+  - **WR-03** (`tools.py:1500-1502`) : un poll dégradé-mais-successful écrase les dernières valeurs observées par `None`, contredisant D-03 (« LAST observed seq »).
+  - **IN-01** : condition morte `settled or` à :1513. **IN-02** : `created` non-numérique → collapse silencieux à 0 (ordre newest-first dégradé sans signal).
+- **Disposition PM (règle zéro-dette)** : WR-01/WR-02/WR-03 sont des défauts de contrat dégradé réels avec fixes suggérées bornées et testables → voie `critical_warning` : fixer avec commits TDD séparés + tests nommés, **jamais `deferred` sans raison ni `skipped`** ; IN-01/IN-02 à trier de même (fix sûr ou `deferred` avec raison explicite au ledger). Au contrôle, le root est `working` (seq 578, disposition en vol — aucun fixer visible dans `list_sessions`, à revérifier au wake) ; aucun re-prompt du root tant qu'il travaille.
+- **Suivi redéplacé sur le root** : probe settled-only (handle réel dans la notification de complétion) — un seul waiter actif.
+- **Reste** : fixes review + disposition ledger `open: 0` → re-review si requis → security gate → STOP PO. Réconciliation artefacts toujours différée.
