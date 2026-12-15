@@ -1101,3 +1101,52 @@ def test_prompt_session_never_posts_to_rest_api(monkeypatch):
     assert fake_http.get_paths == ["/session"]
     assert not any("/prompt" in p or "/session/" in p for p in fake_http.get_paths), \
         f"REST prompt/session-route shape requested: {fake_http.get_paths!r}"
+
+
+def test_prompt_integrity_long_accented_payload_roundtrip(monkeypatch):
+    # issue #16 guard: the schema must expose prompt as a string under
+    # parameters (schema-guided emission guard, TGATE-01/D-01 — fails RED
+    # today because no schema has a parameters wrapper yet).
+    assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]["prompt"]["type"] == "string"
+    # issue #16 guard: a long, multi-line, accented + emoji prompt must reach
+    # `herdr agent prompt` byte-exact as a single argv token — never re-encoded,
+    # truncated, or shell-mangled. json.dumps(ensure_ascii=True) models the
+    # wire serialization the registry performs; the round-trip proves the
+    # code-point content survives, and the argv check proves the hand-off.
+    parts = ["l" * 97, "é", "é", "é", "中", "✓", "\n"] * 25
+    prompt = "".join(parts)
+    assert len(prompt) > 500  # >500 code points incl. accents + emoji
+    assert len(prompt.encode("utf-8")) > len(prompt)  # multi-byte content
+    wire = json.dumps({"agent_name": "worker-1", "prompt": prompt},
+                      ensure_ascii=True)
+    params = json.loads(wire)  # round-trip identity (wire path of a tool_call)
+    assert params["prompt"] == prompt
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session(params))
+    assert out["status"] == "ok"
+    calls = fake.prompt_calls
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[:3] == ["herdr", "agent", "prompt"]
+    assert argv[4] == prompt  # code-point equality
+    assert argv[4].encode("utf-8") == prompt.encode("utf-8")  # byte equality
+    assert len(argv[4]) == len(prompt)
+
+    # Short accented companion rides the same path identically (TGATE-01).
+    short_prompt = "résumé ✓\nsecond line"
+    fake2 = _install(monkeypatch, FakeHerdr(agents=[]))
+    out2 = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": short_prompt}))
+    assert out2["status"] == "ok"
+    assert fake2.prompt_calls[0][4] == short_prompt
+
+    # Empty/null prompts rejected before any herdr invocation (unchanged gate).
+    fake3 = FakeHerdr(agents=[])
+    monkeypatch.setattr(tools.subprocess, "run", fake3.run)
+    for bad in ({}, {"prompt": ""}, {"prompt": "   "}, {"prompt": None}):
+        out3 = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", **bad}))
+        assert out3["status"] == "error"
+        assert out3["detail"] == "prompt must be a non-empty string"
+    assert fake3.invocations == []
+

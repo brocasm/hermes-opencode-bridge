@@ -1,0 +1,88 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -k "parameters_wrapper or content_identity or name_list or prompt_integrity or accented_reason" -q
+DATE: 2026-12-15T15:14:55Z
+TARGET: RED — 5 failed / 1 passed expected at HEAD (schemas lack parameters wrapper)
+EXPECTED: 5 failed / 1 passed
+
+F.FFFF                                                                   [100%]
+=================================== FAILURES ===================================
+_________________ test_all_14_schemas_have_parameters_wrapper __________________
+
+    def test_all_14_schemas_have_parameters_wrapper():
+        # D-01/D-02/D-04 + issue #16: the Hermes registry validates and projects
+        # schema["parameters"] verbatim; a schema WITHOUT the parameters wrapper
+        # registers silently and the Anthropic path substitutes _EMPTY_SCHEMA,
+        # leaving the model with no argument schema (malformed JSON on long /
+        # non-ASCII payloads). Every schema — empty ones included (D-02, no
+        # per-tool exception) — must serve the wrapper shape:
+        # {"type": "object", "description": str,
+        #  "parameters": {"type": "object", "properties": dict, "required": list}}
+        assert len(SCHEMA_NAMES) == 14
+        for name in SCHEMA_NAMES:
+            s = getattr(schemas, name)
+            assert isinstance(s, dict), name
+            assert s["type"] == "object", name
+>           assert isinstance(s.get("parameters"), dict), name
+E           AssertionError: HEALTH_CHECK_SCHEMA
+E           assert False
+E            +  where False = isinstance(None, dict)
+E            +    where None = <built-in method get of dict object at 0x75dcfe40e280>('parameters')
+E            +      where <built-in method get of dict object at 0x75dcfe40e280> = {'description': 'Health check: GET /api/session and return status + session count', 'properties': {}, 'required': [], 'type': 'object'}.get
+
+tests/test_schema_shape.py:40: AssertionError
+_____________________ test_answer_schema_content_identity ______________________
+
+    def test_answer_schema_content_identity():
+        # D-04 content-identity lock: the re-shape moves content under
+        # parameters but must not drop or alter anything. (The sanctioned
+        # `answers_file` addition in plan 16-02 will extend this pin
+        # deliberately.)
+>       p = schemas.ANSWER_SCHEMA["parameters"]["properties"]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'parameters'
+
+tests/test_schema_shape.py:63: KeyError
+_________________ test_prompt_session_schema_content_identity __________________
+
+    def test_prompt_session_schema_content_identity():
+        # D-04 content-identity lock for the TGATE-01 path. (The sanctioned
+        # `prompt_file` addition in plan 16-02 will extend this pin
+        # deliberately.)
+>       p = schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'parameters'
+
+tests/test_schema_shape.py:81: KeyError
+____________ test_prompt_integrity_long_accented_payload_roundtrip _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75dcfd817bc0>
+
+    def test_prompt_integrity_long_accented_payload_roundtrip(monkeypatch):
+        # issue #16 guard: the schema must expose prompt as a string under
+        # parameters (schema-guided emission guard, TGATE-01/D-01 — fails RED
+        # today because no schema has a parameters wrapper yet).
+>       assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]["prompt"]["type"] == "string"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'parameters'
+
+tests/test_prompt_session.py:1110: KeyError
+____ test_answer_form_accented_reason_consumes_form_and_pending_count_zero _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x75dcfd8159a0>
+
+    def test_answer_form_accented_reason_consumes_form_and_pending_count_zero(monkeypatch):
+        # issue #16 guard: the schema must expose reason as a string under
+        # parameters (schema-guided emission guard, TGATE-02/D-01 — fails RED
+        # today because no schema has a parameters wrapper yet).
+>       assert schemas.ANSWER_SCHEMA["parameters"]["properties"]["reason"]["type"] == "string"
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'parameters'
+
+tests/test_answer_form.py:98: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_schema_shape.py::test_all_14_schemas_have_parameters_wrapper
+FAILED tests/test_schema_shape.py::test_answer_schema_content_identity - KeyE...
+FAILED tests/test_schema_shape.py::test_prompt_session_schema_content_identity
+FAILED tests/test_prompt_session.py::test_prompt_integrity_long_accented_payload_roundtrip
+FAILED tests/test_answer_form.py::test_answer_form_accented_reason_consumes_form_and_pending_count_zero
+5 failed, 1 passed, 51 deselected in 0.23s
+EXIT=1
