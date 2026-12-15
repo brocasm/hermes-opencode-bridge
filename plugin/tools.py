@@ -1346,6 +1346,89 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+def prompt_session(params: dict | None = None, **kwargs) -> str:
+    """Send a prompt to an EXISTING bridge agent (generic, no wrapper script).
+
+    The prompt is a structured string argument, never a shell-interpolated CLI
+    token: multi-line prompts with quotes/backticks/newlines are passed
+    verbatim to `herdr agent prompt <name> <prompt>`. This removes the need for
+    per-campaign scratch wrappers that patched sys.argv just to avoid shell
+    quoting. For a NEW agent use launch_session(initial_prompt=...) instead.
+
+    Accepts agent_name (tab label == agent name) and/or session_id (resolved to
+    the agent via `herdr agent list`). Returns
+    {status, sent, agent_name, session_id, state_change_seq_before,
+     mode} — fire-and-forget: pair with watch_session on done/blocked.
+    """
+    params = params or {}
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    prompt = params.get("prompt", kwargs.get("prompt"))
+    if not isinstance(prompt, str) or not prompt.strip():
+        return json.dumps({"status": "error",
+                           "detail": "prompt must be a non-empty string"})
+    if not agent_name and not session_id:
+        return json.dumps({"status": "error",
+                           "detail": "agent_name or session_id is required"})
+    if agent_name and not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error",
+                           "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+    if session_id:
+        err = _validate_session_id(session_id)
+        if err:
+            return json.dumps({"status": "error", "detail": err})
+
+    # LAUNCH/RESUME EXCEPTION: herdr first. The API POST /session/{id}/prompt
+    # historically failed to resume a session blocked on a running `shell`
+    # tool call, and opencode v2.5.1 + herdr 0.9.5 carry no proof that this is
+    # fixed. The launch path itself is herdr-first (bare TUI + agent prompt)
+    # for the same reason. So resume follows launch: herdr first, and the API
+    # is NOT attempted here — API-first applies to watch/forms/sessions/close.
+    target = agent_name
+    if shutil.which("herdr") is None:
+        return json.dumps({"status": "error",
+                           "detail": "herdr not on PATH (required for launch/resume path)"})
+    if session_id and not target:
+        try:
+            agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+        except Exception as e:
+            return json.dumps({"status": "error",
+                               "detail": f"herdr agent list failed ({e}); pass agent_name"})
+        for ag in agents.get("agents") or []:
+            if isinstance(ag, dict) and _session_id_from_agent(ag) == session_id and ag.get("name"):
+                target = ag["name"]
+                break
+        if not target:
+            return json.dumps({"status": "error",
+                               "detail": f"no herdr agent found for session_id {session_id!r}; "
+                                         f"pass agent_name"})
+    if not target:
+        return json.dumps({"status": "error",
+                           "detail": "cannot resolve an existing session for prompt"})
+
+    before = None
+    try:
+        info = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
+        before = (info.get("agent") or {}).get("state_change_seq")
+    except Exception:
+        pass
+    try:
+        _herdr_result(["herdr", "agent", "prompt", target, prompt], timeout=60.0)
+    except Exception as e:
+        return json.dumps({"status": "error", "agent_name": target,
+                           "detail": f"herdr prompt failed: {e}"})
+    return json.dumps({
+        "status": "ok", "sent": True, "agent_name": target,
+        "session_id": session_id, "state_change_seq_before": before,
+        "mode": "herdr",
+        "note": "Launch/resume exception: herdr first (API /prompt cannot resume "
+                "a session blocked on a running shell tool; no proof of a fix in "
+                "opencode 2.5.1). Fire-and-forget: verify with herdr agent get "
+                "(state_change_seq bumped) and watch_session; a stale idle "
+                "snapshot right after prompt is expected.",
+    })
+
+
 def close_session(params: dict | None = None, **kwargs) -> str:
     """Close a bridge agent's herdr tab (finished interactive sessions).
 

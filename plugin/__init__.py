@@ -50,6 +50,12 @@ def register(ctx):
         handler=tools.watch_session,
     )
     ctx.register_tool(
+        name="prompt_session",
+        toolset="hermes_opencode_bridge",
+        schema=schemas.PROMPT_SESSION_SCHEMA,
+        handler=tools.prompt_session,
+    )
+    ctx.register_tool(
         name="close_session",
         toolset="hermes_opencode_bridge",
         schema=schemas.CLOSE_SESSION_SCHEMA,

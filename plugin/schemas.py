@@ -88,6 +88,17 @@ LAUNCH_SESSION_SCHEMA = {
     "description": "Launch a new OpenCode agent. Mode via HERMES_LAUNCH_MODE (issue #4): 'herdr' (default) = herdr CLI — ONE shared bridge workspace (label hermes-bridge, auto-created, never closed) holding one named TAB per agent (tab label == agent_name) → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id; reachability probed via `herdr agent list`, HERDR_ENV=1 optional fast-path. Response carries bridge_workspace:true + tab_id; workspace_id is the SHARED bridge workspace — never close it, close the tab instead (close_session). 'api' = REST-native (POST /session + /prompt, no herdr; workspace_id/tab_id/pane_id null, api_agent in response; cwd/agent_args/reasoning_effort ignored but noted). Same JSON contract in both modes (launch_mode field). Fire-and-forget in herdr mode: pair with watch_session on done/blocked; close finished tabs with close_session (idle tabs >24h are GC'd).",
 }
 
+PROMPT_SESSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "agent_name": {"type": "string", "description": "Existing agent name (tab label, ^[a-z][a-z0-9_-]{0,31}$)"},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_...); resolved to the agent via herdr agent list when agent_name omitted"},
+        "prompt": {"type": "string", "description": "Instruction to send verbatim (multi-line/quotes/backticks safe)"},
+    },
+    "required": ["prompt"],
+    "description": "Send a prompt to an EXISTING agent — the structured replacement for per-campaign scratch wrappers. LAUNCH/RESUME EXCEPTION: herdr first here (API POST /session/{id}/prompt historically could not resume a session blocked on a running shell tool; no proof of a fix in opencode 2.5.1). API-first remains the rule for watch/forms/sessions/close. Prompt is a JSON string argument, never shell-interpolated. For a NEW agent use launch_session (herdr-first initial_prompt). Fire-and-forget: pair with watch_session; verify with herdr agent get (state_change_seq bumped) — a stale idle snapshot right after prompt is expected. Returns {status, sent, agent_name, session_id, state_change_seq_before, mode: herdr}.",
+}
+
 CLOSE_SESSION_SCHEMA = {
     "type": "object",
     "properties": {
