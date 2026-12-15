@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: Phase 15 context gathered (SPEC + CONTEXT committed), ready to plan
-last_updated: "2026-12-15T00:00:00.000Z"
+stopped_at: 15-01 complete (a03b26e RED + a1811ee GREEN) — prompt_session restored verbatim, ready for 15-02
+last_updated: "2026-12-15T09:52:00.000Z"
 last_activity: 2026-12-15
-last_activity_desc: Phase 15 registered (9f44d14), SPEC.md committed (5a870c6), CONTEXT.md committed (34ed211) — prompt settle window (Gitea #15, WAKE-14..19)
+last_activity_desc: Plan 15-01 executed — prompt_session restored byte-identical from installed tree (commits a03b26e, a1811ee), tool count 14, suite 385 passed / 16 skipped; SUMMARY written
 state_head: e606eab92b57b7eb8aa96d6f07111cb3644a03d2
 progress:
   total_phases: 6
