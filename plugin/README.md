@@ -4,7 +4,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 
 ## Layout
 - `plugin.yaml` — manifest (name, version, description)
-- `__init__.py` — `register(ctx)` registering 13 tools
+- `__init__.py` — `register(ctx)` registering 14 tools
 - `schemas.py` — tool schema dicts
 - `tools.py` — tool handlers (return JSON strings)
 - `watcher.py` — OpenCode-native SSE wake waiter with API fallback; the gateway runs it as a background terminal with notify-on-complete — it is not a spawned child process
@@ -31,6 +31,7 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 - `subscribe_events` — bounded one-shot SSE poll (not a wake waiter).
 - `launch_session` — launch an agent (herdr default; REST-native in api mode).
 - `watch_session` — arm a gateway-run OpenCode-native wake waiter (done/blocked/stale; optional loop through blocked; watch registry + tree coverage).
+- `prompt_session` — send a prompt to an existing agent (herdr-first); bounded settle window on state_change_seq, fire-and-forget preserved.
 - `cancel_watch` — cancel a watch: marks the registry entry `cancelled` synchronously, then signals only a liveness-probe-confirmed live pid (a dead or recycled pid is never signalled: `alive: false, signalled: false`).
 - `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
 - `close_session` — close a finished bridge agent tab (OpenCode session untouched).
@@ -187,7 +188,7 @@ Between the arm-time check and the SSE subscription the waiter does a best-effor
 ### Cancelling and listing watches
 - `cancel_watch` — marks the registry entry `cancelled` synchronously, then signals ONLY a liveness-probe-confirmed live pid; a dead or recycled pid is never signalled (`alive: false, signalled: false`).
 - `list_watches` — reads `registry.json` and reports every registered watch with an `alive` flag per pid probe; dead pids are reported, never hidden.
-- CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **thirteen**.
+- CLI siblings (NOT registered tools): `answer-permission` and `list-permissions` are subcommands of `tools.py`, dispatched next to `watch`. They are deliberately absent from the tool registry, so the registration count stays at **fourteen**.
 
 The permission CLI publishes a TOTAL exit contract: exit code 0 with exactly one parseable JSON line on success; exit code 3 with exactly one JSON line on ANY error — invalid ids, HTTP rejection, unreachable service, argparse usage errors included (never a usage dump, never exit 2). `always`/`reject` are PO-only decisions; the CLI is never a registered tool.
 
@@ -216,15 +217,51 @@ On a `blocked` wake, check the payload's `form_confirmed` first: `true` means a 
 
 The wake contract is a **deployment** property: a live result from a stale install is meaningless (research Pitfall 6). The install root is a deployment target and is **never edited directly** — the flow is always repo → sync → reload → verify.
 
-1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **369 passed, 16 skipped** (the 16 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
+1. **Offline suite** (no live flags): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -x` — the full repo suite; any failure halts the gate. Current baseline: **410 passed, 16 skipped** (the 16 are live opt-ins, see step 2 and 4/5). The project venv is Python **3.14.9**, built from the Hermes toolchain interpreter so it matches the interpreter the gateway runs the plugin with. Always name the interpreter and unset `PYTHONPATH`: the gateway shell exports a 3.14 `site-packages` path, and running `/usr/bin/python3` (3.12) under it dies on `_pydantic_core … unknown location` — an ABI mismatch, not a code bug.
 2. **Live watcher suite** (opt-in): `HERMES_OPENCODE_LIVE=1 python3 -m pytest tests/test_watcher.py -x` — the live enum drift guard (`test_live_enum_contains_table`) runs against the real v2.4.5 server resolved from the state file on **port 49374** (never the 4096 fallback). A skipped live node is a gate failure, not a pass.
 3. **Deployment gate** — one-way sync, then prove the copy:
    - `rsync -a --exclude '__pycache__' plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/"` (tracked repo is the source; the install tree is never the source of truth).
    - `diff -rq plugin/ "$HOME/.hermes/plugins/hermes-opencode-bridge/" -x __pycache__` must print nothing.
-   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **13** in both the tracked and the installed `__init__.py` (phase 14 adds `read_session_messages` — DOE-08/AC8 supersedes the phase-10 tool-count lock; the `watch` / `answer-permission` / `list-permissions` CLI subcommands stay unregistered).
+   - Tool baseline: `grep -v '^\s*#' plugin/__init__.py | grep -c 'ctx.register_tool('` must be **14** in both the tracked and the installed `__init__.py` (phase 15 (D-01) restores `prompt_session` — supersedes the phase-14 13-tool lock for `read_session_messages` and the phase-10 count; the `watch` / `answer-permission` / `list-permissions` CLI subcommands stay unregistered).
    - Reload (MANUAL human step — never automated by the plugin): `hermes gateway restart` (or a fresh Hermes session), confirmed with `hermes gateway status` — required before any *manual* live orchestration through the agent's tool list and before any live suite is trusted. The pytest runs below use their own interpreters. Notify caveat: `notify_on_complete` fires on ANY exit, so a cancelled or replaced waiter may still deliver a gateway notification — it carries status `cancelled` with `rearm: "drop"` and a no-action `next_action`, and `cancel_watch` already recorded the cancellation synchronously, so a stray notification has no live watch behind it.
 4. **Live watcher round-trip** (opt-in): `HERMES_WATCH_OPENCODE_SMOKE=1 python3 -m pytest tests/test_launch_session.py::test_watch_opencode_live_smoke -x` — api-mode launch → `watch_session` arm → run the returned waiter command → exit 0 on a real session reaching done. This is the real-installation proof of the wake chain.
 5. **End-to-end smoke** (opt-in): `HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -x` — a real launch plus an ask-user form against the **installed** copy. It polls `list_pending_forms` directly (never `watch_session`), so it proves the launch/form path and the gateway pairing, not the watcher wake chain (step 4 does that). A skipped smoke is a failure — fix the environment, never record a skip as success.
+
+## prompt_session
+
+`prompt_session(agent_name?|session_id?, prompt, settle_timeout_ms?)` — send a prompt to an EXISTING bridge agent; registered as tool `prompt_session`. The structured replacement for per-campaign scratch wrappers: the prompt is a JSON string argument passed verbatim as ONE `herdr agent prompt <target> <prompt>` argv token (multi-line/quotes/backticks safe, never shell-interpolated). For a NEW agent use `launch_session(initial_prompt=...)` instead.
+
+**herdr-only** — LAUNCH/RESUME EXCEPTION: herdr first, and the REST API is NOT attempted here (`POST /session/{id}/prompt` historically cannot resume a session blocked on a running shell tool; no proof of a fix in opencode 2.5.1). REST `api` mode is unchanged: `prompt_session` never runs in api mode and api mode carries no settle fields.
+
+### Parameters
+- `agent_name` (string, optional): existing agent name (tab label), must match `^[a-z][a-z0-9_-]{0,31}$`.
+- `session_id` (string, optional): OpenCode session id (`ses_...`); resolved to the agent via `herdr agent list` when `agent_name` omitted. A strict `ses_...` shape gate runs BEFORE any herdr call.
+- At least one of `agent_name` / `session_id` is required.
+- `prompt` (string, required): non-empty; sent verbatim as a single argv token.
+- `settle_timeout_ms` (integer, default **3000**): the settle-window bound in ms. Positive integer only — bool, float, string, 0 or negative return a structured error BEFORE any herdr call (validated before `shutil.which` and any RPC). Explicit `null` resolves to the default.
+
+### Behavior (bounded settle window — WAKE-14/15/17)
+1. Pre-prompt `herdr agent get` captures `state_change_seq_before` (best-effort — may be `null` when the snapshot fails).
+2. Exactly one `herdr agent prompt <target> <prompt>` sends the prompt — fire-and-forget preserved (the tool never waits for task completion, only for dispatch observability).
+3. Bounded settle loop: poll `herdr agent get <target>` every **250 ms** until `state_change_seq` STRICTLY exceeds `state_change_seq_before` or the deadline expires. The deadline is checked before sleeping and each sleep is clamped to the remaining time (never blocks past the configured bound). Equality is NOT settled; a `null` before-value never settles; poll failures degrade to the timeout path and never raise.
+
+### Response fields
+Preserved installed keys — `status, sent, agent_name, session_id, state_change_seq_before, mode ("herdr"), note` — plus additive:
+- `state_change_seq_after` — the last observed seq (reported even on timeout).
+- `agent_status` — the last observed status string.
+- `settled` — true only on a strict seq increase within the window.
+- `reason: "settle_timeout"` — added ONLY on the timeout path; timeout never raises an exception.
+- `session_id` is additively backfilled from the observed agent payload (`agent_session`) when the caller omitted it; a caller-supplied `session_id` is never overwritten.
+
+### Child enumeration (WAKE-16 — best-effort)
+After the settle loop resolves (both settled and timeout paths), exactly ONE read-only `GET /session` scan runs. Fresh children — `outcome` falsy, `parentID` equal to the resolved session id, the parent itself excluded — are returned as `fresh_children: [{id, agent, title}]`, newest `created` first (id-descending tiebreak); a single child is still a one-element array. Zero fresh children, a failed scan, or no resolvable session id → `child_enumeration: "inconclusive"` — never "no delegation", never an error; a scan failure never changes `settled`. When no session id is resolvable the scan does not run at all (zero HTTP requests — never fabricate a scan).
+
+### Residual race & causality (the durable lesson — issue #15)
+- **Residual race:** a child may still appear AFTER the window; callers must re-enumerate (`list_sessions` / a fresh GET) before re-prompting — settling is not a guarantee that delegation is complete.
+- **Causality note:** settling proves dispatch observability only — ANY agent activity bumps `state_change_seq`, so it is not prompt-specific causality.
+
+### Read-only guarantee (WAKE-18)
+One call issues exactly one `herdr agent prompt` (the initial send), N read-only `herdr agent get` polls, and one `GET /session` — zero `POST /session`, zero form replies, no gate auto-answer (AF-7). Pinned by `test_prompt_session_never_posts_to_rest_api` and the phase-15 request-log tests. The `launch_session` / `watch_session` / `answer_form` / `read_session_messages` contracts are unchanged.
 
 ## close_session
 
