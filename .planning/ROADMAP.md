@@ -302,7 +302,12 @@ Plans:
   4. Skill `gsd-opencode-pilot` fallback section updated; scratch-script workaround removed from active procedure (TGATE-04)
   5. Faulty layer identified with code-location evidence; remedied or escalated cross-repo with that evidence; bridge-side remedy shipped regardless (TGATE-05)
 **Out of scope:** Hermes core changes in-repo (cross-repo issue instead), orchestrator GSD logic, Voicerouter code, merge/push/PR (PO-owned).
-**Plans**: 0/0 planned
+**Plans**: 3 plans
+
+Plans:
+- [ ] 16-01-PLAN.md — Wrap all 14 tool schemas under parameters + schema-shape and payload-integrity guards (TGATE-01, TGATE-02, TGATE-05)
+- [ ] 16-02-PLAN.md — prompt_file/answers_file escape hatches with path validation, schema pins and tests (TGATE-01, TGATE-02, TGATE-03)
+- [ ] 16-03-PLAN.md — Skill fallback rewrite, cross-repo escalation issue, docs and final gates (TGATE-03, TGATE-04, TGATE-05)
 
 ## Progress (v1.1)
 
