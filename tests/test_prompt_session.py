@@ -750,6 +750,29 @@ def test_child_scan_supports_bare_list_and_data_wrapper(monkeypatch):
         {"id": "ses_child", "agent": "worker", "title": "delegated"}]
 
 
+def test_empty_session_list_is_inconclusive(monkeypatch):
+    # SPEC edge row (empty/WAKE-16): an empty /session payload — bare list or
+    # {"data": []} wrapper — resolves to child_enumeration "inconclusive"
+    # (never "no delegation", never an error); settle fields untouched, no
+    # fresh_children key, exactly one scan, zero POSTs.
+    _install_http(monkeypatch, FakeHttp(session_payload=[]))
+    _install(monkeypatch, FakeHerdr())
+    bare = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert bare["status"] == "ok"
+    assert bare["settled"] is True
+    assert bare["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in bare
+    _install_http(monkeypatch, FakeHttp(session_payload={"data": []}))
+    _install(monkeypatch, FakeHerdr())
+    wrapped = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert wrapped["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in wrapped
+
+
 def test_child_scan_failure_does_not_affect_settled(monkeypatch):
     # SPEC unclassified-3: settled happy path + scan failure → settled stays
     # True, seq strictly advanced, child_enumeration "inconclusive".
