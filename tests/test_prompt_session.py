@@ -1271,6 +1271,64 @@ def test_prompt_file_rejects_symlinked_directory_component(monkeypatch, tmp_path
     assert fake.invocations == []
 
 
+def test_prompt_file_growth_after_stat_cannot_defeat_cap(monkeypatch, tmp_path):
+    # WR-02: TOCTOU cap race — the file grows between the cap check and the
+    # read. The bounded fd read (fstat on the open fd + at most cap+1 bytes)
+    # must still reject the oversize payload, never read it unbounded into
+    # memory. Simulated deterministically: Path.stat lies about the size
+    # (concurrent growth after the check); the real file stays oversize.
+    import types
+    import pathlib
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (tools._PAYLOAD_FILE_MAX_BYTES + 10))
+    real_stat = pathlib.Path.stat
+
+    def lying_stat(self, *a, **kw):
+        st = real_stat(self, *a, **kw)
+        # A stat-based cap check sees a tiny size; the fd-based check does not.
+        return types.SimpleNamespace(st_size=1, st_mode=st.st_mode)
+
+    monkeypatch.setattr(pathlib.Path, "stat", lying_stat)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(big),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert "limit" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_symlink_swap_between_resolve_and_open_rejected(monkeypatch, tmp_path):
+    # WR-02: symlink swap between resolve and read — O_NOFOLLOW on the open
+    # must reject the swapped link instead of silently following it. The file
+    # is a regular file at check time; the swap happens inside resolve().
+    import pathlib
+    payload = tmp_path / "payload.txt"
+    payload.write_text("original", encoding="utf-8")
+    target = tmp_path / "target.txt"
+    target.write_text("swapped-secret", encoding="utf-8")
+    real_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def resolve_then_swap(self, *a, **kw):
+        r = real_resolve(self, *a, **kw)
+        if not swapped["done"] and self.name == "payload.txt":
+            payload.unlink()
+            os.symlink(target, payload)
+            swapped["done"] = True
+        return r
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(payload),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
 def test_prompt_explicit_wins_over_prompt_file(monkeypatch, tmp_path):
     # D-08 precedence: an explicit non-empty prompt wins and the file is
     # never read (a missing file must not matter).
