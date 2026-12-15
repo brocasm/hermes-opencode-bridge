@@ -75,6 +75,14 @@
 - [x] **WAKE-18**: Polling is strictly read-only — no duplicate prompt, no session write, no gate answer.
 - [x] **WAKE-19**: Docs state the residual race (a child may still appear after the window; callers must re-enumerate before re-prompting). REST `api` mode unchanged; no change to `launch_session`/`watch_session`/`answer_form` contracts.
 
+### Tool-call argument integrity (Phase 16, Gitea #16 — prefix recorded: `TGATE-01..05`)
+
+- [ ] **TGATE-01**: A tool_call to `prompt_session` carrying accented text over 500 chars reaches the agent prompt intact, with no scratch file involved (issue acceptance 1).
+- [ ] **TGATE-02**: A tool_call to `answer_form` with an accented `reason` consumes the form and `list_pending_forms` returns count 0 (issue acceptance 2).
+- [ ] **TGATE-03**: Either real string parameter schemas or a bridge-side file/stdin helper removes the need for the ad-hoc scratch-script workaround (issue acceptance 3).
+- [ ] **TGATE-04**: Skill `gsd-opencode-pilot` fallback section updated; the scratch-script workaround removed from the active procedure (issue acceptance 4).
+- [ ] **TGATE-05**: Faulty serialization layer identified with evidence (code location), and remedied in-repo or escalated cross-repo with that evidence; bridge-side remedy shipped regardless (issue acceptance 5 + DoR routing rule).
+
 ### Testing
 
 - [ ] **TEST-03**: v1.1 features verified against the real local installation — new watcher regression suite green (issue #5 acceptance criteria), resume live smoke in a throwaway herdr workspace (closed afterward, verified gone), and repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
@@ -154,3 +162,8 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-17 | Phase 15 | Complete |
 | WAKE-18 | Phase 15 | Complete |
 | WAKE-19 | Phase 15 | Complete |
+| TGATE-01 | Phase 16 | Pending |
+| TGATE-02 | Phase 16 | Pending |
+| TGATE-03 | Phase 16 | Pending |
+| TGATE-04 | Phase 16 | Pending |
+| TGATE-05 | Phase 16 | Pending |
