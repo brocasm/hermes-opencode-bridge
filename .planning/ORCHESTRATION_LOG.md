@@ -319,5 +319,5 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
   - **WR-03** (`tools.py:1500-1502`) : un poll dégradé-mais-successful écrase les dernières valeurs observées par `None`, contredisant D-03 (« LAST observed seq »).
   - **IN-01** : condition morte `settled or` à :1513. **IN-02** : `created` non-numérique → collapse silencieux à 0 (ordre newest-first dégradé sans signal).
 - **Disposition PM (règle zéro-dette)** : WR-01/WR-02/WR-03 sont des défauts de contrat dégradé réels avec fixes suggérées bornées et testables → voie `critical_warning` : fixer avec commits TDD séparés + tests nommés, **jamais `deferred` sans raison ni `skipped`** ; IN-01/IN-02 à trier de même (fix sûr ou `deferred` avec raison explicite au ledger). Au contrôle, le root est `working` (seq 578, disposition en vol — aucun fixer visible dans `list_sessions`, à revérifier au wake) ; aucun re-prompt du root tant qu'il travaille.
-- **Suivi redéplacé sur le root** : probe settled-only (handle réel dans la notification de complétion) — un seul waiter actif.
+- **Suivi redéplacé sur le root** : probe settled-only `proc_a1129a19701a` (pid 578241, budget 3600 s) — un seul waiter actif.
 - **Reste** : fixes review + disposition ledger `open: 0` → re-review si requis → security gate → STOP PO. Réconciliation artefacts toujours différée.
