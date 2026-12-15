@@ -1,0 +1,38 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_fresh_children_numeric_string_created_sorts_bool_excluded ________
+
+    def test_fresh_children_numeric_string_created_sorts_bool_excluded():
+        # IN-02: a numeric-string `created` (e.g. "10") is parsed as a float for
+        # ordering — newest-first sorting must not silently degrade to 0 just
+        # because the timestamp arrived as a string. bool is excluded (True is
+        # not a timestamp); non-numeric strings still degrade to 0.
+        payload = {"data": [
+            {"id": "ses_a", "parentID": "ses_parent", "created": "10"},
+            {"id": "ses_b", "parentID": "ses_parent", "created": 5},
+            {"id": "ses_c", "parentID": "ses_parent", "created": "abc"},
+            {"id": "ses_d", "parentID": "ses_parent", "created": True},
+            {"id": "ses_e", "parentID": "ses_parent", "created": 7},
+        ]}
+        rows = tools._fresh_children(payload, "ses_parent")
+        ids = [r["id"] for r in rows]
+        # newest-first: "10" (→10.0) > 7 > 5 > 0-degraded group (tiebreak id-desc)
+>       assert ids[0] == "ses_a", f"numeric-string created not sorted by value: {ids}"
+E       AssertionError: numeric-string created not sorted by value: ['ses_e', 'ses_b', 'ses_d', 'ses_c', 'ses_a']
+E       assert 'ses_e' == 'ses_a'
+E         
+E         - ses_a
+E         ?     ^
+E         + ses_e
+E         ?     ^
+
+tests/test_prompt_session.py:752: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_fresh_children_numeric_string_created_sorts_bool_excluded - AssertionError: numeric-string created not sorted by value: ['ses_e', 'ses_b', 'ses_d', 'ses_c', 'ses_a']
+assert 'ses_e' == 'ses_a'
+  
+  - ses_a
+  ?     ^
+  + ses_e
+  ?     ^
+1 failed in 0.20s

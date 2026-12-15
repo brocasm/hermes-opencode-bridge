@@ -734,6 +734,29 @@ def _fresh_child_payload():
     ]}
 
 
+def test_fresh_children_numeric_string_created_sorts_bool_excluded():
+    # IN-02: a numeric-string `created` (e.g. "10") is parsed as a float for
+    # ordering — newest-first sorting must not silently degrade to 0 just
+    # because the timestamp arrived as a string. bool is excluded (True is
+    # not a timestamp); non-numeric strings still degrade to 0.
+    payload = {"data": [
+        {"id": "ses_a", "parentID": "ses_parent", "created": "10"},
+        {"id": "ses_b", "parentID": "ses_parent", "created": 5},
+        {"id": "ses_c", "parentID": "ses_parent", "created": "abc"},
+        {"id": "ses_d", "parentID": "ses_parent", "created": True},
+        {"id": "ses_e", "parentID": "ses_parent", "created": 7},
+    ]}
+    rows = tools._fresh_children(payload, "ses_parent")
+    ids = [r["id"] for r in rows]
+    # newest-first: "10" (→10.0) > 7 > 5 > 0-degraded group (tiebreak id-desc)
+    assert ids[0] == "ses_a", f"numeric-string created not sorted by value: {ids}"
+    assert ids[1] == "ses_e"
+    assert ids[2] == "ses_b"
+    assert ids[3:] == ["ses_d", "ses_c"]  # 0-group tiebroken id-descending
+    # created stays sort-only (never in the output — D-05 shape)
+    assert all("created" not in r for r in rows)
+
+
 def test_fresh_children_newest_first_and_shape(monkeypatch):
     # D-05/WAKE-16: fresh_children is [{id, agent, title}] (exactly those
     # keys), newest created first with id-descending tiebreak; completed
