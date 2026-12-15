@@ -5,14 +5,14 @@ milestone_name: Session Wake & Resume
 current_phase: 15
 current_phase_name: Prompt Settle Window
 status: executing
-stopped_at: Phase 15 complete (4 waves TDD + verify passed + review disposition open:0 + security SECURED + Nyquist validated) — FU-1 #15 done, ready for PO merge; FU-2 #16 next
-last_updated: "2026-12-15T11:58:00.000Z"
+stopped_at: "Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase"
+last_updated: "2026-12-15T14:28:14.525Z"
 last_activity: 2026-12-15
 last_activity_desc: Phase 15 complete — prompt_session settle window (WAKE-14..19 Complete), suite 418 passed / 16 skipped, tool count 14; reconciliation PM 2026-12-15 (ROADMAP/REQUIREMENTS/STATE aligned on disk truth)
-state_head: 6e8300533953d9a224c487cc9760278717038fec
+state_head: 3d44e07cf7b3658148ceecb4017fd3c9671a1b1d
 progress:
-  total_phases: 7
-  completed_phases: 4
+  total_phases: 8
+  completed_phases: 8
   total_plans: 28
   completed_plans: 28
   percent: 100
@@ -191,6 +191,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-12T14:30:00.000Z
-Stopped at: Phase 14 complete, ready to verify Phase 10
-Resume file: .planning/phases/14-read-only-session-messages-tool/14-01-PLAN.md
+Last session: 2026-12-15T14:28:14.300Z
+Stopped at: Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase
+Resume file: .planning/phases/16-tool-call-argument-integrity/16-CONTEXT.md
