@@ -35,13 +35,27 @@ class FakeHerdr:
     """
 
     def __init__(self, agents=(), get_seq=7, get_rc=0, prompt_rc=0,
-                 prompt_stderr=""):
+                 prompt_stderr="", post_get_seq=None, post_get_rc=0,
+                 get_agent_session=None):
         self.agents = list(agents)
         self.get_seq = get_seq
         self.get_rc = get_rc
         self.prompt_rc = prompt_rc
         self.prompt_stderr = prompt_stderr
+        # Settle-window configuration (15-02): the pre-prompt snapshot keeps
+        # get_rc/get_seq (plus optional typed get_agent_session); every
+        # `agent get` AFTER the initial `agent prompt` is served from
+        # post_get_seq — a per-call list of {state_change_seq, agent_status,
+        # agent_session?} snapshots indexed by post-prompt get count (last
+        # entry repeats). post_get_rc fails those polls. Default (no
+        # post_get_seq): every post-prompt get reports state_change_seq
+        # bumped by one — dispatch observable on the first poll.
+        self.post_get_seq = post_get_seq
+        self.post_get_rc = post_get_rc
+        self.get_agent_session = get_agent_session
         self.invocations = []
+        self._prompted = False
+        self._post_count = 0
 
     @property
     def list_calls(self):
@@ -65,16 +79,43 @@ class FakeHerdr:
                    "type": "agent_list"}
             return FakeProcess(stdout=json.dumps(env), returncode=0)
         if step == "agent" and sub == "get":
-            if self.get_rc != 0:
+            if not self._prompted:
+                if self.get_rc != 0:
+                    return FakeProcess(stdout="", stderr="get boom",
+                                       returncode=self.get_rc)
+                agent = {"name": argv[3],
+                         "agent_status": "idle",
+                         "state_change_seq": self.get_seq}
+                if self.get_agent_session is not None:
+                    agent["agent_session"] = self.get_agent_session
+                env = {"id": "cli:agent:get",
+                       "result": {"agent": agent},
+                       "type": "agent_updated"}
+                return FakeProcess(stdout=json.dumps(env), returncode=0)
+            # Post-prompt poll (settle window): configured failure mode first.
+            self._post_count += 1
+            if self.post_get_rc != 0:
                 return FakeProcess(stdout="", stderr="get boom",
-                                   returncode=self.get_rc)
+                                   returncode=self.post_get_rc)
+            if self.post_get_seq is not None:
+                snap = self.post_get_seq[min(self._post_count - 1,
+                                             len(self.post_get_seq) - 1)]
+                seq = snap.get("state_change_seq", self.get_seq + 1)
+                status = snap.get("agent_status", "idle")
+                agent = {"name": argv[3], "agent_status": status,
+                         "state_change_seq": seq}
+                if snap.get("agent_session") is not None:
+                    agent["agent_session"] = snap["agent_session"]
+            else:
+                agent = {"name": argv[3],
+                         "agent_status": "idle",
+                         "state_change_seq": self.get_seq + 1}
             env = {"id": "cli:agent:get",
-                   "result": {"agent": {"name": argv[3],
-                                        "agent_status": "idle",
-                                        "state_change_seq": self.get_seq}},
+                   "result": {"agent": agent},
                    "type": "agent_updated"}
             return FakeProcess(stdout=json.dumps(env), returncode=0)
         if step == "agent" and sub == "prompt":
+            self._prompted = True
             if self.prompt_rc != 0:
                 return FakeProcess(stdout="", stderr=self.prompt_stderr,
                                    returncode=self.prompt_rc)
@@ -240,4 +281,157 @@ def test_pre_prompt_get_failure_leaves_before_none(monkeypatch):
     assert out["status"] == "ok"
     assert out["sent"] is True
     assert out["state_change_seq_before"] is None
+    assert len(fake.prompt_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 15 plan 15-02: bounded settle window (WAKE-14/15/17, D-02/D-03/D-04)
+# ---------------------------------------------------------------------------
+
+def test_settle_success_seq_advances(monkeypatch):
+    # WAKE-14/15: post-prompt gets 10, 10, 11 against pre-prompt 10 →
+    # settled on the strict `>` bump; polling stops at the 11 tick.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"},
+                      {"state_change_seq": 10, "agent_status": "idle"},
+                      {"state_change_seq": 11, "agent_status": "busy"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+    assert out["status"] == "ok"
+    assert out["sent"] is True
+    assert out["settled"] is True
+    assert out["state_change_seq_before"] == 10
+    assert out["state_change_seq_after"] == 11
+    assert out["agent_status"] == "busy"
+    assert "reason" not in out
+    # Exactly one prompt send; get polling stopped after the settling tick
+    # (1 pre-prompt + 3 post-prompt gets, no further polls).
+    assert len(fake.prompt_calls) == 1
+    assert len(fake.get_calls) == 4
+
+
+def test_settle_timeout_never_bumps(monkeypatch):
+    # WAKE-17/D-04: seq never exceeds before → timeout shape, never raises.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "busy"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out["status"] == "ok"
+    assert out["sent"] is True
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    assert out["state_change_seq_before"] == 10
+    assert out["state_change_seq_after"] == 10
+    assert out["agent_status"] == "busy"
+    assert len(fake.prompt_calls) == 1
+
+
+def test_settle_response_fields_both_paths(monkeypatch):
+    # WAKE-15/D-03/D-04: both paths carry the installed 7 keys PLUS
+    # state_change_seq_after, agent_status and settled.
+    installed = {"status", "sent", "agent_name", "session_id",
+                 "state_change_seq_before", "mode", "note"}
+    added = {"state_change_seq_after", "agent_status", "settled"}
+    _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+    settled = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+    assert installed <= set(settled) and added <= set(settled)
+    assert settled["mode"] == "herdr"
+    assert settled["settled"] is True
+    assert "reason" not in settled
+    _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+    timeout = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert installed <= set(timeout) and added <= set(timeout)
+    assert timeout["settled"] is False
+    assert timeout["reason"] == "settle_timeout"
+
+
+def test_settle_adjacency_seq_equal_is_not_settled(monkeypatch):
+    # SPEC adjacency edge: seq == before for the whole window is NOT settled;
+    # before+1 on the first post-prompt get IS settled (strict `>`).
+    _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 60}))
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    bumped = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+    assert out["settled"] is True
+    assert out["state_change_seq_after"] == 11
+    assert len(bumped.prompt_calls) == 1
+
+
+def test_settle_timeout_validation_rejects_invalid_values_before_herdr(monkeypatch):
+    # D-02 / SPEC unclassified-1 / Phase-14 IN-01 bool-first discipline:
+    # invalid settle_timeout_ms → structured error with ZERO herdr
+    # invocations; explicit None resolves to the default and succeeds.
+    for bad in (0, -1, True, False, "3000", 1.5):
+        fake = _install(monkeypatch, FakeHerdr())
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi",
+             "settle_timeout_ms": bad}))
+        assert out["status"] == "error", f"value {bad!r} must be rejected"
+        assert out.get("detail")
+        assert fake.invocations == [], f"value {bad!r} must not reach herdr"
+    fake = _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": None}))
+    assert out["status"] == "ok"
+    assert out["settled"] is True
+
+
+def test_settle_schema_exposes_default_3000():
+    # D-02 additive schema: settle_timeout_ms integer default 3000 with a
+    # non-empty description; existing properties and required unchanged.
+    props = schemas.PROMPT_SESSION_SCHEMA["properties"]
+    settle = props["settle_timeout_ms"]
+    assert settle["type"] == "integer"
+    assert settle["default"] == 3000
+    assert settle.get("description")
+    assert props["agent_name"]["type"] == "string"
+    assert props["session_id"]["type"] == "string"
+    assert props["prompt"]["type"] == "string"
+    assert schemas.PROMPT_SESSION_SCHEMA["required"] == ["prompt"]
+
+
+def test_settle_elapsed_within_bound(monkeypatch):
+    # WAKE-17 prohibition: never blocks past the configured bound (hard
+    # tolerance 0.2s); the sleep before the next poll is clamped to the
+    # remaining deadline.
+    import time as _time
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+    start = _time.monotonic()
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    elapsed = _time.monotonic() - start
+    assert out["settled"] is False
+    assert elapsed < 0.120 + 0.2, f"elapsed {elapsed:.3f}s exceeds bound"
+
+
+def test_settle_poll_count_bounded_by_deadline(monkeypatch):
+    # D-02 interval: a fixed 250 ms poll interval with remaining-time clamp
+    # cannot spin unbounded — post-prompt gets stay within the 120 ms bound
+    # (>=1, <=4) and the single initial prompt is never duplicated.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out["settled"] is False
+    post_gets = len(fake.get_calls) - 1  # minus the pre-prompt snapshot get
+    assert 1 <= post_gets <= 4, f"unbounded polling: {post_gets} post gets"
     assert len(fake.prompt_calls) == 1
