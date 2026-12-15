@@ -1452,6 +1452,10 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
             gseq = gagent.get("state_change_seq")
             last_seq = gseq
             last_status = gagent.get("status") or gagent.get("agent_status")
+            if not observed_session_id:
+                # Additive backfill source (Open Question 2); only applied to
+                # the response when the caller supplied no session_id (T-15-08).
+                observed_session_id = _session_id_from_agent(gagent)
             if (before is not None and isinstance(gseq, int)
                     and not isinstance(gseq, bool) and gseq > before):
                 settled = True
@@ -1464,7 +1468,11 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
 
     response = {
         "status": "ok", "sent": True, "agent_name": target,
-        "session_id": session_id, "state_change_seq_before": before,
+        # Additive backfill: observed agent_session fills session_id ONLY when
+        # the caller supplied none — a caller-supplied value is never
+        # overwritten (T-15-08, Research Open Question 2).
+        "session_id": session_id or observed_session_id,
+        "state_change_seq_before": before,
         "mode": "herdr",
         "state_change_seq_after": last_seq,
         "agent_status": last_status,

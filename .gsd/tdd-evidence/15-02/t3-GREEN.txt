@@ -1,0 +1,9 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py -x -q  +  full suite
+DATE: 2026-12-15T09:56:22Z
+--- file:
+.........................                                                [100%]
+25 passed in 1.63s
+--- full suite:
+.............................ss......................................... [ 86%]
+.....................................................s                   [100%]
+398 passed, 16 skipped in 32.03s
