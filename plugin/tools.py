@@ -1346,6 +1346,54 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+def _fresh_children(sessions, session_id):
+    """Pure fresh-child classifier for the post-settle GET /session scan.
+
+    D-05/D-06 (15-03): single-level ``parentID`` match — NO watcher import
+    (watcher is a CLI module; only its algorithm is referenced). ``sessions``
+    is the parsed GET /session payload (bare list or ``{"data": [...]}``
+    wrapper); unusable input (non-list, falsy ``session_id``) yields ``[]`` —
+    nothing is ever fabricated.
+
+    An entry is fresh iff: it is a dict; ``parentID`` is a str equal to
+    ``session_id``; ``outcome`` is falsy (a terminal outcome is never fresh);
+    ``id`` is a non-empty str and not the parent itself. Returns
+    ``[{"id", "agent", "title"}]`` (exactly those keys) sorted by ``created``
+    descending with an id-descending tiebreak; ``created`` is sort-only
+    (non-numeric/bool → 0) and never appears in the output. A single fresh
+    child stays a one-element array (D-05 array-always).
+    """
+    if not session_id:
+        return []
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data")
+    if not isinstance(sessions, list):
+        return []
+    rows = []
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("id")
+        if sid == session_id:  # the parent itself is never a child
+            continue
+        pid = entry.get("parentID")
+        if not isinstance(pid, str) or pid != session_id:
+            continue
+        if entry.get("outcome"):  # truthy outcome → completed, not fresh
+            continue
+        if not isinstance(sid, str) or not sid:
+            continue
+        created = entry.get("created")
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            created = 0
+        rows.append((created, sid,
+                     {"id": sid,
+                      "agent": entry.get("agent"),
+                      "title": entry.get("title")}))
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [row[2] for row in rows]
+
+
 def prompt_session(params: dict | None = None, **kwargs) -> str:
     """Send a prompt to an EXISTING bridge agent (generic, no wrapper script).
 
@@ -1490,6 +1538,30 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     }
     if not settled:
         response["reason"] = "settle_timeout"
+    # Single read-only child scan AFTER the settle loop (D-05, WAKE-16):
+    # exactly one GET /session via _client.build_client() (runtime
+    # service.json Basic auth). Any failure (client build/get/raise_for_
+    # status/json) or zero fresh children degrades to child_enumeration
+    # "inconclusive" — never an error, never "no delegation" (T-15-10);
+    # settle fields are never touched. No session id → inconclusive with NO
+    # HTTP request at all. No POST/form/permission route is ever issued
+    # (D-07, T-15-09); no retry, never raises.
+    effective_session_id = session_id or observed_session_id
+    if not effective_session_id:
+        response["child_enumeration"] = "inconclusive"
+    else:
+        fresh = None
+        try:
+            with _client.build_client() as c:
+                resp = c.get("/session")
+                resp.raise_for_status()
+                fresh = _fresh_children(resp.json(), effective_session_id)
+        except Exception:
+            fresh = None
+        if fresh:
+            response["fresh_children"] = fresh
+        else:
+            response["child_enumeration"] = "inconclusive"
     return json.dumps(response)
 
 
