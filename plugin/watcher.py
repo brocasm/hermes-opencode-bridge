@@ -44,6 +44,7 @@ REST-native and this watcher keeps working unchanged.
 """
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -137,6 +138,17 @@ POLL_INTERVAL_S = 2.0
 # caused reconnect churn on a live-but-quiet session (Pitfall 2 / T-9-06).
 SSE_READ_TIMEOUT_S = 25.0
 MAX_CONSECUTIVE_ERRORS = 15
+
+# Issue #8 (permission settle window): before ANY permission escalation wake,
+# the watcher sleeps this many seconds (bounded by the watch monotonic
+# deadline and displacement), then RE-corroborates the frame's own pending
+# permission AND the pending forms — a gate resolved in the TOCTOU window
+# between the initial corroboration and the wake no longer fires a false
+# blocked wake. Overridable at runtime via the ``HERMES_PERMISSION_SETTLE_S``
+# env var (non-negative finite float; invalid/unset falls back to this
+# constant, read at call time by ``_permission_settle_s()``). The settle is
+# GET-only: it never POSTs and never auto-answers anything.
+PERMISSION_SETTLE_S = 5.0
 
 # WAKE-11 (10-05 / D-07): the stale poller's OWN cadence. It is independent of
 # the SSE error budget — it never feeds or reads MAX_CONSECUTIVE_ERRORS
@@ -1553,6 +1565,78 @@ def _record_auto_answer(watch_id, request_id):
         pass
 
 
+def _permission_settle_s():
+    """Settle window in seconds: ``HERMES_PERMISSION_SETTLE_S`` when it parses
+    as a non-negative finite float, else ``PERMISSION_SETTLE_S`` (issue #8).
+
+    Read at CALL time (never bound at import) so tests and ops can override
+    without re-importing. A malformed, negative, non-finite or unset value
+    falls back to the module constant — the settle window can never be
+    poisoned into a negative sleep or a NaN. Never raises.
+    """
+    raw = os.environ.get("HERMES_PERMISSION_SETTLE_S")
+    if raw is None:
+        return PERMISSION_SETTLE_S
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return PERMISSION_SETTLE_S
+    if not math.isfinite(value) or value < 0.0:
+        return PERMISSION_SETTLE_S
+    return value
+
+
+def _settle_and_recheck_permission(client, session_id, request_id, deadline,
+                                   watch_id, generation):
+    """Bounded settle window + re-corroboration before a permission wake (issue #8).
+
+    Sleeps ``min(max(0, _permission_settle_s()), max(0, deadline - now))`` —
+    never past the watch's monotonic deadline — then checks, in order:
+
+    1. deadline expired → ``"timeout"`` (the caller emits timeout semantics,
+       never a blocked wake past the deadline);
+    2. displaced (takeover/cancel, WAKE-07) → ``"cancelled"``;
+    3. otherwise re-corroborate BOTH the frame's own pending permission
+       (``_corroborate_permission_pending`` — ``request_id`` ONLY, never a
+       sticky id; CR-01/WR-01.04/WAKE-07) and the pending forms
+       (``_pending_form_state``), returning:
+
+       - ``"empty"``            — permission corroboration ``empty`` AND the
+         form check confirmed empty: the gate is gone, suppress the wake;
+       - ``"form"``             — form confirmed pending: wake the blocked
+         form path (AF-7: never auto-answered, zero POSTs);
+       - ``"form_unconfirmed"`` — permission empty but the form check
+         unreadable: fail closed as a permission escalation;
+       - ``"present"``          — the gate is still pending: wake once;
+       - ``"unconfirmed"``      — permission corroboration unreadable (or an
+         invalid/missing ``request_id``): fail closed, zero POSTs.
+
+    READ-ONLY and total: no POST ever, never raises, bounded by the existing
+    per-route attempt counts. A malformed frame (``request_id`` None/invalid)
+    has nothing to corroborate and fails closed as ``"unconfirmed"`` — the
+    settle never suppresses it and never invents an id.
+    """
+    sleep_s = min(max(0.0, _permission_settle_s()),
+                  max(0.0, deadline - time.monotonic()))
+    if sleep_s > 0:
+        time.sleep(sleep_s)
+    if time.monotonic() >= deadline:
+        return "timeout"
+    if _displaced(watch_id, generation):
+        return "cancelled"
+    corroboration = _corroborate_permission_pending(client, session_id, request_id)
+    if corroboration == "empty":
+        has_form, form_confirmed = _pending_form_state(client, session_id)
+        if has_form and form_confirmed:
+            return "form"
+        if not form_confirmed:
+            return "form_unconfirmed"
+        return "empty"
+    if corroboration == "present":
+        return "present"
+    return "unconfirmed"
+
+
 def _pending_form_state(client, session_id):
     """Pending-form check returning ``(has_form, confirmed)`` (D-07/T-9-04).
 
@@ -2251,6 +2335,48 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                             _advance_cursor(cursor, ev)
                             write_cursor(watch_id, cursor)
                             return None
+                # Issue #8 (permission settle window): BEFORE the escalation
+                # wake, sleep PERMISSION_SETTLE_S bounded by the deadline and
+                # displacement, then RE-corroborate the frame's own rid AND
+                # the pending forms. Exactly ONE settle per permission wake,
+                # regardless of pre_arm_present. GET-only, never raises.
+                _settle_rid = request.get("id") if isinstance(request, dict) else None
+                _settle = _settle_and_recheck_permission(client, ev_sid,
+                                                         _settle_rid, deadline,
+                                                         watch_id, generation)
+                if _settle == "timeout":
+                    # Budget expired mid-settle: timeout semantics, never a
+                    # blocked wake past the deadline (issue #8).
+                    return 2, _timeout_result(arc)
+                if _settle == "cancelled":
+                    # Displaced mid-settle: cancelled non-event (WAKE-07/08).
+                    return 2, _arc_result(_mk_result("cancelled", None,
+                                                     "watch cancelled or replaced (no action)"), arc)
+                if _settle == "empty":
+                    # Gate gone during the settle window: clear the sticky
+                    # id, advance the cursor (the frame cannot re-fire), keep
+                    # listening — no wake, no gate tail (issue #8).
+                    perm_state["permission_id"] = None
+                    _advance_cursor(cursor, ev)
+                    write_cursor(watch_id, cursor)
+                    return None
+                if _settle == "form":
+                    # Form confirmed pending at the settle re-check: the
+                    # blocked FORM path (AF-7 — never auto-answered, zero
+                    # POSTs, no permission_id on the wake; issue #8).
+                    _advance_cursor(cursor, ev)
+                    write_cursor(watch_id, cursor)
+                    if tree_state is not None:
+                        tree_state["fired_session_id"] = ev_sid
+                    _res = _mk_result("blocked", "blocked",
+                                      "permission gate pending: settle re-check "
+                                      "found a pending form (AF-7, zero POSTs)",
+                                      form_confirmed=True)
+                    _res["gate"] = "form"
+                    return 0, _arc_result(_res, arc)
+                # "present" / "unconfirmed" / "form_unconfirmed": fall through
+                # to the existing blocked permission escalation wake
+                # (fail-closed, zero POSTs, own rid or omitted when malformed).
                 # escalate (or a malformed frame): the triggering gate was
                 # NOT auto-answered; fail closed with zero POSTs and steer to
                 # the answer-permission CLI path (D-11).
@@ -2405,6 +2531,65 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         perm_state["permission_id"] = None
                         _suppress = True
                 if outcome == "escalate" and not _suppress:
+                    # Issue #8 (permission settle window): bounded settle +
+                    # re-corroboration of the member's own rid AND the pending
+                    # forms before the arm-time escalation wake. Exactly ONE
+                    # settle, GET-only, never raises. The five-key tree.sweep
+                    # shape is never mutated by the settle.
+                    _settle_rid = request.get("id") if isinstance(request, dict) else None
+                    _settle = _settle_and_recheck_permission(client, member,
+                                                             _settle_rid, deadline,
+                                                             watch_id, generation)
+                    if _settle == "timeout":
+                        # Budget expired mid-settle: timeout semantics, never
+                        # a blocked wake past the deadline (issue #8).
+                        return 2, _timeout_result(arc)
+                    if _settle == "cancelled":
+                        # Displaced mid-settle: cancelled non-event (WAKE-07/08).
+                        return 2, _arc_result(_mk_result("cancelled", None,
+                                                         "watch cancelled or replaced (no action)"), arc)
+                    if _settle == "empty":
+                        # Gate gone during the settle window: suppress the
+                        # wake, audit the auto-answer (if any), re-sweep ONCE
+                        # and fall through when nothing remains (issue #8).
+                        perm_state["permission_id"] = None
+                        if outcome == "auto_answered":
+                            _record_auto_answer(watch_id, perm_state.get("permission_id"))
+                        tree_state["sweep"] = _sweep_tree_gates(client, session_id, watched)
+                        _hit2 = tree_state["sweep"].get("hit")
+                        if isinstance(_hit2, dict):
+                            if _hit2.get("gate") == "permission":
+                                member2 = _hit2.get("session_id")
+                                req2 = _first_pending_permission_request(client, member2)
+                                _pid = req2.get("id") if isinstance(req2, dict) else None
+                                if _pid is not None:
+                                    perm_state["permission_id"] = _pid
+                                _res = _mk_result("blocked", "blocked",
+                                                  "arm-time tree sweep: permission gate "
+                                                  "pending and not auto-answered",
+                                                  form_confirmed=False)
+                                _res["gate"] = "permission"
+                                _res["auto_answered"] = False
+                                if _pid is not None:
+                                    _res["permission_id"] = _pid
+                                return 0, _arc_result(_res, arc)
+                            # A form remains: 10-04's blocked wake, byte-for-byte.
+                            return 0, _arc_result(_mk_result("blocked", "blocked",
+                                                             _SWEEP_BLOCKED_DETAIL,
+                                                             form_confirmed=True), arc)
+                        # No remaining hit: fall through to the root
+                        # _check_api with no wake (issue #8).
+                    elif _settle == "form":
+                        # Form confirmed pending at the settle re-check: the
+                        # blocked FORM path (AF-7 — never auto-answered, zero
+                        # POSTs, no permission_id; issue #8).
+                        _res = _mk_result("blocked", "blocked",
+                                          _SWEEP_BLOCKED_DETAIL,
+                                          form_confirmed=True)
+                        _res["gate"] = "form"
+                        return 0, _arc_result(_res, arc)
+                    # "present" / "unconfirmed" / "form_unconfirmed": keep the
+                    # existing fail-closed blocked permission wake below.
                     _res = _mk_result("blocked", "blocked",
                                       "arm-time tree sweep: permission gate "
                                       "pending and not auto-answered",
@@ -2439,15 +2624,43 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
                         _pid = req2.get("id") if isinstance(req2, dict) else None
                         if _pid is not None:
                             perm_state["permission_id"] = _pid
-                        _res = _mk_result("blocked", "blocked",
-                                          "arm-time tree sweep: permission gate "
-                                          "pending and not auto-answered",
-                                          form_confirmed=False)
-                        _res["gate"] = "permission"
-                        _res["auto_answered"] = False
-                        if _pid is not None:
-                            _res["permission_id"] = _pid
-                        return 0, _arc_result(_res, arc)
+                        # Issue #8 (permission settle window): the remaining
+                        # gate gets its own bounded settle + re-corroboration
+                        # before its escalation wake (GET-only, never raises;
+                        # the five-key tree.sweep shape is never mutated).
+                        _settle2 = _settle_and_recheck_permission(client, member2,
+                                                                  _pid, deadline,
+                                                                  watch_id, generation)
+                        if _settle2 == "timeout":
+                            return 2, _timeout_result(arc)
+                        if _settle2 == "cancelled":
+                            return 2, _arc_result(_mk_result("cancelled", None,
+                                                             "watch cancelled or replaced (no action)"), arc)
+                        if _settle2 == "empty":
+                            # Gone during the settle window: the re-sweep-once
+                            # budget is spent — fall through to the root
+                            # _check_api with no wake (issue #8).
+                            perm_state["permission_id"] = None
+                        elif _settle2 == "form":
+                            # Form confirmed pending at the settle re-check:
+                            # blocked FORM path (AF-7, zero POSTs; issue #8).
+                            _res = _mk_result("blocked", "blocked",
+                                              _SWEEP_BLOCKED_DETAIL,
+                                              form_confirmed=True)
+                            _res["gate"] = "form"
+                            return 0, _arc_result(_res, arc)
+                        # "present" / "unconfirmed" / "form_unconfirmed": keep
+                        # the existing fail-closed blocked permission wake.
+                        else:
+                            _res = _mk_result("blocked", "blocked",
+                                              "arm-time tree sweep: permission gate "
+                                              "pending and not auto-answered",
+                                              form_confirmed=False)
+                            _res["gate"] = "permission"
+                            _res["auto_answered"] = False
+                            if _pid is not None:
+                                _res["permission_id"] = _pid
+                            return 0, _arc_result(_res, arc)
                     # A form remains: 10-04's blocked wake, byte-for-byte.
                     return 0, _arc_result(_mk_result("blocked", "blocked",
                                                      _SWEEP_BLOCKED_DETAIL,
