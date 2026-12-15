@@ -490,6 +490,33 @@ def test_settle_hung_poll_timeout_clamped_to_remaining_window(monkeypatch):
         assert 0.05 <= t <= 0.15, f"poll timeout {t} not clamped to remaining window"
 
 
+def test_settle_non_int_before_snapshot_degrades_to_never_settles(monkeypatch):
+    # WR-02: the pre-prompt snapshot is validated symmetrically with the poll
+    # guard (int, not bool). A non-int seq (e.g. the string "7") is an
+    # unprovable snapshot → the documented `before is None` never-settles
+    # path; it must NOT raise TypeError inside every poll (silently swallowed)
+    # and must NOT echo the raw non-int in state_change_seq_before.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq="7",
+        post_get_seq=[{"state_change_seq": 8, "agent_status": "busy"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out["status"] == "ok"
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    assert out["state_change_seq_before"] is None  # unprovable → None, never "7"
+    assert out["state_change_seq_after"] == 8  # last observed poll still reported
+    assert len(fake.prompt_calls) == 1
+    # bool snapshots degrade the same way (bool-first discipline, Phase-14 IN-01)
+    fake_bool = _install(monkeypatch, FakeHerdr(
+        get_seq=True,
+        post_get_seq=[{"state_change_seq": 2, "agent_status": "idle"}]))
+    out_bool = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out_bool["settled"] is False
+    assert out_bool["state_change_seq_before"] is None
+
+
 # ---------------------------------------------------------------------------
 # Phase 15 plan 15-02 task 3: edge pins (before-None, poll failure,
 # session_id backfill/preserve, residual-race note) — Pitfall 2, SPEC
