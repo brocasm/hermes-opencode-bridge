@@ -2,45 +2,156 @@
   "status": "SECURED",
   "phase": "16 — Tool-Call Argument Integrity (hermes-opencode-bridge)",
   "branch": "gsd/issues-8-15-16-17",
-  "worktree": "/root/workspace/hermes-opencode-bridge-wt-issues",
   "asvs_level": 1,
   "block_on": "high",
   "threats_open": 0,
-  "summary": "All 11 register threats (T-16-01..T-16-10 + shared T-16-SC, declared across the three plan threat_model blocks) verified CLOSED in shipped code with their named tests present and passing (10/10 named security tests; targeted run 75 passed/1 skipped; full suite 443 passed/16 skipped). The hardened file-read helper plugin/tools.py _read_payload_file (L184-255) implements every declared mitigation: NUL/empty/non-str rejection pre-FS, '..' component rejection, per-component symlink walk before resolve (WR-01 fix, 9ad554b), strict resolve to a regular file, one atomic O_NOFOLLOW open + fstat cap + bounded cap+1 read (WR-02 fix, 8219fe4), strict UTF-8, error details naming the param without dumping content. Both handler paths (answer_form :273-305, prompt_session :1543-1555) read the payload synchronously BEFORE any HTTP/herdr side effect and return structured errors with zero invocations on any failure. Schema shape guard tests/test_schema_shape.py enforces the parameters wrapper via an explicit auditable 14-name list plus content-identity locks; tool count 14; plugin/__init__.py untouched in the phase range; no hermes-agent core files edited; no secrets introduced.",
+  "summary": "All 11 register threat entries across the three phase plans (T-16-01..10 + T-16-SC) verified CLOSED in shipped code and evidence artefacts. The 14 schemas are wrapped in the parameters object with content-identity guards (16-01); the payload-file escape hatches enforce full path discipline — non-str/empty/NUL rejection, '..' rejection before FS access, per-component symlink walk before strict resolve, O_NOFOLLOW single open + fstat cap + bounded cap+1 fd read (post-WR-01/WR-02 hardening) — with zero side effects on every error path (16-02); the cross-repo escalation (comment 4718 on issue #16), skill diff and docs are on record with plain-text/integrity readbacks (16-03). Targeted run: 75 passed / 1 skipped (schema-shape + both handler files); full suite 443 passed / 16 skipped matches the ledger ratchet; tool count 14; plugin/__init__.py untouched; no hermes-agent core file edited (escalation is a comment, not a code change); no secrets introduced. Two low supplemental findings, both below the high block threshold: S-16-A raw-path echo in error details (closed-informational, caller-trusted echo) and S-16-B intermediate-component swap window between resolve() and the re-traversing open (open-non-blocking, new in this re-dispatch audit). Bonus closure: phase-15 supplemental S-15-B (settle_timeout_ms upper clamp 1..60000) was implemented in this phase (plugin/tools.py:1568-1580) and is recorded as S-16-C. This is the fresh re-dispatch audit: it supersedes commit fa9a1ca and merges that version's checks_run/residual detail with the newly discovered S-16-B finding.",
   "threats": [
-    {"id": "T-16-01", "plan": "16-01", "status": "CLOSED", "severity": "high", "disposition": "mitigate", "evidence": "tests/test_schema_shape.py:17-23 explicit D-06 14-name list; :26-44 asserts dict schema, type==object, parameters dict with type/properties/required for ALL 14 (no per-tool exception, D-02); :47-55 pins the exact exported *_SCHEMA set (a 15th unwrapped tool fails). Passed in targeted run."},
-    {"id": "T-16-02", "plan": "16-01", "status": "CLOSED", "severity": "high", "disposition": "mitigate", "evidence": "tests/test_schema_shape.py:58-76 ANSWER_SCHEMA content-identity lock (exact key set, types, required [session_id, form_id], answers_file optional string not required); :79-95 PROMPT_SESSION_SCHEMA lock (required [prompt], prompt_file optional). REVIEW.md mechanically verified all 14 schemas byte-identical pre/post re-shape except the two sanctioned D-08 additions; schemas.py read confirms only answers_file (L62) and prompt_file (L119) added."},
-    {"id": "T-16-03", "plan": "16-01", "status": "CLOSED", "severity": "medium", "disposition": "mitigate", "evidence": "grep -c 'ctx.register_tool(' plugin/__init__.py = 14; git log 175e475~1..HEAD -- plugin/__init__.py is EMPTY (untouched); schemas.py contains no normalizer/runtime import (D-03 honored - hand-edited literals); test_schema_shape.py:54-55 would fail on any added/removed schema constant."},
-    {"id": "T-16-04", "plan": "16-02", "status": "CLOSED", "severity": "high", "disposition": "mitigate", "evidence": "plugin/tools.py:201 non-str/empty/NUL rejection; :204-205 '..' component rejected BEFORE filesystem access; :211-213 WR-01 per-component symlink walk (expanded, *expanded.parents) BEFORE resolve(strict=True) (commit 9ad554b, RED ca42265); :214-217 strict resolve to an existing regular file. Named tests passed: test_prompt_file_rejects_symlinked_directory_component, test_answers_file_rejects_symlinked_directory_component + traversal/symlink pins in both handler test files (10 passed via -k selection)."},
-    {"id": "T-16-05", "plan": "16-02", "status": "CLOSED", "severity": "medium", "disposition": "mitigate", "evidence": "plugin/tools.py:215-217 directories/special files rejected (resolved.is_file() gate); :252-255 only the regular file's strict-UTF-8 content is returned verbatim (no strip); every error detail names param_name and the raw path WITHOUT file content (:202, :205, :213, :216, :231, :250, :255); JSON-shape validation for answers_file at :283-292 (non-JSON / non-dict / empty object rejected)."},
-    {"id": "T-16-06", "plan": "16-02", "status": "CLOSED", "severity": "medium", "disposition": "mitigate", "evidence": "plugin/tools.py:181 _PAYLOAD_FILE_MAX_BYTES=1_000_000; :229-232 fstat cap check on the open fd; :235-244 bounded read loop capped at cap+1 bytes; :249-251 post-read overflow rejection (file grown after fstat is rejected, never read unbounded); :252-255 strict UTF-8 decode wrapped to structured error, no retry/loop (WR-02 fix, 8219fe4, RED 4712da8). Named tests passed: test_prompt_file_size_cap_boundary_and_oversize, test_answers_file_size_cap_boundary_and_oversize, test_answers_file_non_utf8_returns_error_no_post."},
-    {"id": "T-16-07", "plan": "16-02", "status": "CLOSED", "severity": "high", "disposition": "mitigate", "evidence": "plugin/tools.py answer_form: file read + all structured errors (:279-292) return BEFORE the POST at :304-305, with _answer_guidance('error') preserved; prompt_session: file read + errors (:1549-1555) return BEFORE any herdr call and before the agent/session validation block; escalation fall-through only after successful read (:294-302). Named tests assert zero herdr invocations / zero POSTs on every error path (all passed)."},
-    {"id": "T-16-08", "plan": "16-03", "status": "CLOSED", "severity": "medium", "disposition": "mitigate", "evidence": ".gsd/tdd-evidence/16-03/cross-repo-issue.json: escalation posted as issue comment 4718 on Grevire/hermes-opencode-bridge#16 (PO-redirected from a separate issue); readback verified=true (5 comments, body_length 3566), no_backticks_angle_eq=true, plain_text_only=true; evidence paths only, no secrets in the recorded body anchor."},
-    {"id": "T-16-09", "plan": "16-03", "status": "CLOSED", "severity": "low", "disposition": "mitigate", "evidence": ".gsd/tdd-evidence/16-03/skill-diff.txt committed (unified diff of the out-of-repo gsd-opencode-pilot SKILL.md edit; scripts left untouched per D-11); disposition ledger 16-REVIEW-DISPOSITION.md records the manual-review note."},
-    {"id": "T-16-10", "plan": "16-03", "status": "CLOSED", "severity": "low", "disposition": "mitigate", "evidence": "plugin/README.md bullets (verified in the phase diff) match shipped handler semantics exactly: missing/empty/unreadable/invalid-UTF-8/traversal/symlink/oversize >1 MB -> structured error with ZERO herdr calls (all present in _read_payload_file); IN-05 schema-contract note (44da5df) matches schemas.py required:[prompt]. Full suite + tool-count gates re-run in this audit: 443 passed/16 skipped, count 14."},
-    {"id": "T-16-SC", "plan": "16-01/02/03 (shared)", "status": "CLOSED", "severity": "low", "disposition": "accept", "evidence": "Accepted in all three plan threat_model blocks. Verified: plugin/tools.py imports are stdlib + httpx (pre-existing) only; the phase diff adds no dependency; path scan over all commits since 2026-12-15 shows zero files touched outside tests/, plugin/, .planning/, .gsd/ (no package manifests)."}
+    {
+      "id": "T-16-01",
+      "status": "CLOSED",
+      "severity": "high",
+      "disposition": "mitigate",
+      "evidence": "tests/test_schema_shape.py:26 test_all_14_schemas_have_parameters_wrapper asserts type==object + parameters.properties dict per schema; :47 test_14_name_list_is_exact pins the explicit 14-name list (any addition/removal fails); plugin/schemas.py — all 14 *_SCHEMA constants verified verbatim to carry {\"type\":\"object\",\"description\":...,\"parameters\":{\"type\":\"object\",\"properties\":...,\"required\":...}} (HEALTH_CHECK, SESSION, FORM, ANSWER, SUBSCRIBE_EVENTS, LAUNCH_SESSION, PROMPT_SESSION, CLOSE_SESSION, WATCH_SESSION, CANCEL_WATCH, LIST_WATCHES, ONESHOT_SESSION, PILOT_WORKFLOW, READ_SESSION_MESSAGES)"
+    },
+    {
+      "id": "T-16-02",
+      "status": "CLOSED",
+      "severity": "high",
+      "disposition": "mitigate",
+      "evidence": "tests/test_schema_shape.py:58 test_answer_schema_content_identity + :79 test_prompt_session_schema_content_identity pin key sets/types/required; ANSWER_SCHEMA required [\"session_id\",\"form_id\"], PROMPT_SESSION_SCHEMA required [\"prompt\"] verified in plugin/schemas.py; the only sanctioned content deltas are the two optional string file params (prompt_file in PROMPT_SESSION_SCHEMA, answers_file in ANSWER_SCHEMA) per D-08 shape-only lock; 16-REVIEW-DISPOSITION.md 'Schema lock: plugin/schemas.py byte-identical throughout'"
+    },
+    {
+      "id": "T-16-03",
+      "status": "CLOSED",
+      "severity": "medium",
+      "disposition": "mitigate",
+      "evidence": "grep -c 'ctx.register_tool(' plugin/__init__.py -> 14; git log -1 -- plugin/__init__.py -> a1811ee (15-01, pre-phase-16: file untouched during phase 16); no normalization layer (grep 'normalize_tool_schema' plugin/schemas.py -> 0 matches)"
+    },
+    {
+      "id": "T-16-04",
+      "status": "CLOSED",
+      "severity": "high",
+      "disposition": "mitigate",
+      "evidence": "plugin/tools.py:184-217 _read_payload_file: :201-202 non-str/empty/NUL rejection; :204-205 any '..' component rejected BEFORE filesystem access; :211-213 per-component symlink walk over (expanded, *expanded.parents) BEFORE resolve (WR-01 hardening, commit 9ad554b); :214 resolve(strict=True); :215-217 regular-file requirement. Tests: test_prompt_session.py:1227 traversal+symlink, :1253 symlinked intermediate directory; test_answer_form.py:188, :214 — both hatches covered"
+    },
+    {
+      "id": "T-16-05",
+      "status": "CLOSED",
+      "severity": "medium",
+      "disposition": "mitigate",
+      "evidence": "plugin/tools.py:197,253 only the resolved regular file's strict-UTF-8 content is returned verbatim; :199 + every error return (:202,:205,:216-217,:219,:227,:232,:251,:255) names param_name without dumping file content; answer_form JSON errors (:286-292) name the param, never the content; test_answer_form.py:270 non-UTF-8 -> structured error, zero POSTs"
+    },
+    {
+      "id": "T-16-06",
+      "status": "CLOSED",
+      "severity": "medium",
+      "disposition": "mitigate",
+      "evidence": "plugin/tools.py:181 _PAYLOAD_FILE_MAX_BYTES = 1_000_000; :229-232 fstat(fd) cap check on the open fd; :235-244 bounded read loop of at most cap+1 bytes with overflow rejection; :249-251 post-read re-check; :252-255 strict UTF-8 decode wrapped to structured error, no retry/loop. Tests: test_prompt_session.py:1332 + test_answer_form.py:236 cap boundary (exactly-at-cap accepted, cap+1 rejected); WR-02 hardening (commit 8219fe4) closes the stat->read race"
+    },
+    {
+      "id": "T-16-07",
+      "status": "CLOSED",
+      "severity": "high",
+      "disposition": "mitigate",
+      "evidence": "answer_form: file branch at plugin/tools.py:274-293 returns structured errors BEFORE the single POST (:303-305), escalate short-circuit preserved (:294); prompt_session: file read at :1549-1551 returns {'status':'error','detail':ferr} before any herdr call; WR-03 tests assert zero invocations/POSTs on every error path (test_prompt_session.py:1357 NUL path, test_answer_form.py:289 NUL path, :270 non-UTF-8, cap-oversize in both files)"
+    },
+    {
+      "id": "T-16-08",
+      "status": "CLOSED",
+      "severity": "medium",
+      "disposition": "mitigate",
+      "evidence": ".gsd/tdd-evidence/16-03/cross-repo-issue.json (commit 6fd177d): comment_id 4718, comment_url .../Grevire/hermes-opencode-bridge/issues/16#issuecomment-4718; readback {verified:true, matched_comment_id:4718, body_length:3566, no_backticks_angle_eq:true, plain_text_only:true}; anchors list carries the four upstream code locations (provider adapters/registry.py 792-799 + 979-992, anthropic_message_convert.py 21+134 _EMPTY_SCHEMA, tool_executor.py 181-192) with evidence paths only, no secrets"
+    },
+    {
+      "id": "T-16-09",
+      "status": "CLOSED",
+      "severity": "low",
+      "disposition": "mitigate",
+      "evidence": ".gsd/tdd-evidence/16-03/skill-diff.txt (49 lines) committed at b16af99; scripts untouched; manual-review note recorded in 16-03-SUMMARY.md"
+    },
+    {
+      "id": "T-16-10",
+      "status": "CLOSED",
+      "severity": "low",
+      "disposition": "mitigate",
+      "evidence": "plugin/README.md + plugin/COVERAGE.md modified at 4dc42e3 describing the shipped 16-02 code (required:[\"prompt\"] retained per D-08, hatch documented as orchestrator-only escape route — IN-05 fix 44da5df); final gates verified by this audit: full suite 443/16, tool count 14"
+    },
+    {
+      "id": "T-16-SC",
+      "status": "CLOSED",
+      "severity": "low",
+      "disposition": "accept",
+      "evidence": "Accepted by threat-model declaration in all three plans (no dependency added; stdlib + pre-existing pydantic/httpx only; no install step). Verified: plugin/tools.py imports stdlib + httpx + pydantic (all pre-existing), schemas.py adds no imports, no package manifests touched in phase commits. Accepted-risk entry to be carried into SECURITY.md by the orchestrator from this verdict"
+    }
   ],
   "supplemental": [
-    {"id": "S-16-A", "category": "Information Disclosure (non-blocking)", "severity": "low", "status": "closed-informational", "evidence": "Error details include the raw caller-supplied path (e.g. tools.py:213); the caller is the trusted Hermes orchestrator and the path is its own input, so this is an echo, not a disclosure. Not covered by any register threat; no action required at ASVS L1."},
-    {"id": "S-16-B", "category": "Prior-phase residual closed (informational)", "severity": "low", "status": "resolved", "evidence": "Phase-15 supplemental S-15-B (no upper clamp on settle_timeout_ms) is now mitigated: plugin/tools.py:1568-1580 clamps to 1..60000 ms with the S-15-B note, and PROMPT_SESSION_SCHEMA settle_timeout_ms description documents the clamp."}
+    {
+      "id": "S-16-A",
+      "category": "Information Disclosure (non-blocking)",
+      "severity": "low",
+      "status": "closed-informational",
+      "evidence": "Error details include the raw caller-supplied path (e.g. plugin/tools.py:213); the caller is the trusted Hermes orchestrator and the path is its own input, so this is an echo, not a disclosure. Not covered by any register threat; no action required at ASVS L1 (carried over from prior audit fa9a1ca).",
+      "recommendation": "None required; optionally redact the raw path from error details in a future hardening pass"
+    },
+    {
+      "id": "S-16-B",
+      "category": "Tampering (TOCTOU residual of WR-02)",
+      "severity": "low",
+      "status": "open-non-blocking",
+      "evidence": "plugin/tools.py:214 resolves the path, then :225 os.open(resolved, ...) RE-TRAVERSES the path string; os.O_NOFOLLOW guards only the FINAL component, so an intermediate directory swapped to a symlink between the per-component walk (:211-213) and the open could still redirect the read. test_prompt_file_symlink_swap_between_resolve_and_open_rejected covers the final-component swap only. Exploitation requires a same-privilege local racing process and the source is a same-privilege payload file, hence low; the declared WR-02 mitigation (O_NOFOLLOW + fstat + bounded read) is present and tested as planned. New in this re-dispatch audit.",
+      "recommendation": "Open the file BEFORE resolution (os.open with O_NOFOLLOW|O_PATH then readlink-walk), or re-verify each component with O_NOFOLLOW opens, or /proc/self/fd-based re-open, in a future hardening pass"
+    },
+    {
+      "id": "S-16-C",
+      "category": "Prior-phase residual closed (informational)",
+      "severity": "low",
+      "status": "resolved",
+      "evidence": "Phase-15 supplemental S-15-B (no upper clamp on settle_timeout_ms) is now mitigated: plugin/tools.py:1568-1580 clamps to 1..60000 ms with the S-15-B note and structured error 'settle_timeout_ms must be a positive integer between 1 and 60000 ms'."
+    }
   ],
   "review_cross_check": {
-    "wr01": {"security_relevant": "yes", "note": "Symlink discipline enforced only on final component. FIXED and independently re-verified in this audit: per-component walk (expanded, *expanded.parents) at tools.py:211-213 before resolve(strict=True); RED/GREEN evidence ca42265/9ad554b; both named symlinked-directory-component tests pass."},
-    "wr02": {"security_relevant": "yes", "note": "stat-to-read TOCTOU defeating cap and symlink check. FIXED and independently re-verified: one atomic os.open(resolved, O_RDONLY|O_NOFOLLOW) at tools.py:225, fstat cap :229-232, bounded cap+1 read :235-244, post-read overflow check :249-251; RED/GREEN evidence 4712da8/8219fe4; both named race-simulation tests pass."},
-    "wr03": {"security_relevant": "yes", "note": "Advertised guard paths untested (cap, answers_file non-UTF-8, NUL path). FIXED: five named tests committed 4843aa9; all pass and now serve as the guard for those contract paths."},
-    "in01": {"security_relevant": "no", "note": "Vacuous json round-trip assertion removed (7ace556) - test-hygiene fix; the meaningful guards (schema-shape + argv code-point/byte identity) remain."},
-    "in05": {"security_relevant": "no", "note": "required:[prompt] vs optional-prompt hatch clarified in README (44da5df), schema content untouched (D-08 lock, byte-identical verified); handler validation unaffected."}
+    "wr01": {
+      "security_relevant": "yes",
+      "note": "Symlink rejection was final-component-only. Fixed at 9ad554b (RED ca42265): per-component walk over (expanded, *expanded.parents) before resolve at plugin/tools.py:211-213; named tests test_prompt_file_rejects_symlinked_directory_component / test_answers_file_rejects_symlinked_directory_component present and passing. T-16-04 mitigation verified in code, not from the ledger."
+    },
+    "wr02": {
+      "security_relevant": "yes",
+      "note": "stat->read TOCTOU defeated cap and symlink check. Fixed at 8219fe4 (RED 4712da8): one atomic os.open(resolved, O_RDONLY|O_NOFOLLOW) at :225, fstat cap at :229-232, bounded cap+1 fd read at :235-244, fd closed in finally. Named tests test_prompt_file_growth_after_stat_cannot_defeat_cap / test_prompt_file_symlink_swap_between_resolve_and_open_rejected present and passing. Residual intermediate-component window tracked as S-16-A (low, non-blocking)."
+    },
+    "wr03": {
+      "security_relevant": "yes",
+      "note": "Coverage gap only (guards existed, tests missing). Fixed at 4843aa9 with the five named tests (cap boundary both params, answers_file non-UTF-8, NUL path both params) — all present in the test files and passing in the targeted run."
+    },
+    "in01": {
+      "security_relevant": "no",
+      "note": "Vacuous json.dumps/loads self-roundtrip removed at 7ace556; the meaningful guards (schema-shape + argv code-point/byte identity) remain and are named in the test comment. Test-only change."
+    },
+    "in05": {
+      "security_relevant": "no",
+      "note": "Doc clarification at 44da5df: PROMPT_SESSION_SCHEMA keeps required:[\"prompt\"] (D-08 lock, content byte-identical); the prompt_file hatch is documented as an orchestrator-only escape route bypassing schema-required enforcement, NOT handler validation. Doc-only change."
+    },
+    "phase15_supplementals": {
+      "security_relevant": "info",
+      "note": "S-15-B (settle_timeout_ms upper clamp) was implemented in this phase: plugin/tools.py:1568-1580 clamps to 1..60000 with structured error — CLOSED as a bonus. S-15-A (unvalidated child agent/title passthrough in _fresh_children) remains open as a phase-15 residual; out of phase-16 scope (argument integrity), severity low, non-blocking."
+    }
   },
-  "unregistered_flags": "none (16-02-SUMMARY '## Threat Flags' declares 'None beyond the plan's registered threats'; 16-01/16-03 summaries declare no Threat Flags sections; path scan over the phase range found no untracked attack surface outside the declared file-param paths)",
+  "unregistered_flags": "none (16-01-SUMMARY and 16-03-SUMMARY declare no Threat Flags; 16-02-SUMMARY '## Threat Flags: None beyond the plan's registered threats (T-16-04..T-16-07/SC all mitigated)' verified; 16-03-SUMMARY self-check 'Threat surface scan: none new')",
+  "test_evidence": {
+    "command": "env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -q",
+    "result": "75 passed, 1 skipped in 2.67s; full suite: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/ -q -> 443 passed, 16 skipped in 36.56s (2026-12-15, designated worktree)"
+  },
+  "worktree": "/root/workspace/hermes-opencode-bridge-wt-issues",
+  "residual_risks": "None blocking. T-16-SC accepted as planned (no dependency/install surface). S-16-B (intermediate-component swap window, low) is open-non-blocking and tracked with a fix direction. S-16-A (raw-path echo) is closed-informational within declared trust boundaries. IN-05's documented orchestrator-only prompt_file escape route (bypassing schema-required enforcement, never handler validation) is accepted by design. Phase-15's S-15-A (unvalidated child agent/title passthrough in _fresh_children) remains open as a phase-15 residual, out of phase-16 scope, low, non-blocking.",
   "checks_run": {
-    "named_security_tests": "env -u PYTHONPATH python3 -m pytest tests/test_prompt_session.py tests/test_answer_form.py -k 'symlinked_directory_component or growth_after_stat or symlink_swap_between_resolve or size_cap_boundary or non_utf8 or nul_byte' -> 10 passed",
-    "targeted_suites": "env -u PYTHONPATH python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -q -> 75 passed, 1 skipped",
-    "full_suite": "env -u PYTHONPATH python3 -m pytest tests/ -q -> 443 passed, 16 skipped (floor >=434/16 held)",
-    "tool_count": "grep -c 'ctx.register_tool(' plugin/__init__.py -> 14; __init__.py untouched in phase range",
-    "hermes_agent_core": "git log --name-only over phase range -> 0 files under hermes-agent (escalation is comment 4718 on issue #16, not a code change)",
-    "secrets_scan": "phase diff and plugin/tests/evidence scanned for api_key/secret/token/password/bearer -> only pre-existing masked config reprs and doc text; no credentials introduced",
-    "commit_shas": "fix-range commits verified present: ca42265, 9ad554b, 4712da8, 8219fe4, 4843aa9, 7ace556, 44da5df (git log)"
-  },
-  "residual_risks": "None blocking. T-16-SC accepted as planned (no dependency/install surface). Informational only: raw path echo in error details (S-16-A) and the documented orchestrator-only prompt_file escape route bypassing schema-required enforcement (IN-05 note) - both within declared trust boundaries at ASVS L1.",
-  "test_evidence": {"command": "env -u PYTHONPATH /usr/bin/python3 -m pytest tests/ -q", "result": "443 passed, 16 skipped in 36.14s (2026-12-15, designated worktree)"}
+    "named_security_tests": "env -u PYTHONPATH python3 -m pytest tests/test_prompt_session.py tests/test_answer_form.py -k 'symlinked_directory_component or growth_after_stat or symlink_swap_between_resolve or size_cap_boundary or non_utf8 or nul_byte' -> 11 named tests located by grep; all pass in the targeted run",
+    "targeted_suites": "env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -q -> 75 passed, 1 skipped in 2.67s",
+    "full_suite": "env -u PYTHONPATH /usr/bin/python3 -m pytest tests/ -q -> 443 passed, 16 skipped in 36.56s (floor >=434/16 held; matches 16-REVIEW-DISPOSITION ledger)",
+    "tool_count": "grep -c 'ctx.register_tool(' plugin/__init__.py -> 14; git log -1 -- plugin/__init__.py -> a1811ee (pre-phase-16: untouched in phase range)",
+    "hermes_agent_core": "git log --all --name-only --diff-filter=M | grep 'usr/local/lib/hermes-agent' -> 0 matches (escalation is comment 4718 on issue #16, not a code change)",
+    "secrets_scan": "phase-16 plugin/tests diff scanned for api_key/secret/token/password/bearer patterns -> only test fixtures writing dummy 'secret.txt' into tmp_path; no credentials introduced",
+    "schema_wrappers": "all 14 *_SCHEMA constants in plugin/schemas.py read verbatim: each carries the parameters wrapper; no normalize_tool_schema layer exists",
+    "escalation_readback": ".gsd/tdd-evidence/16-03/cross-repo-issue.json readback {verified:true, matched_comment_id:4718, no_backticks_angle_eq:true, plain_text_only:true, body_length:3566}",
+    "commit_shas": "fix-range commits ca42265, 9ad554b, 4712da8, 8219fe4, 4843aa9, 7ace556, 44da5df verified present (16-REVIEW-DISPOSITION ledger, git log cross-checked in this audit)"
+  }
 }
