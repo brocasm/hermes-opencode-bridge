@@ -182,6 +182,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 | 261211-wtn | Fix issue #7 smoke test cleanup: tab-close scoped to smoke agent instead of workspace close | 2026-12-12 | 648291a | [261211-wtn-fix-issue-7-smoke-test-cleanup-replace-w](./quick/261211-wtn-fix-issue-7-smoke-test-cleanup-replace-w/) |
 | 261212-byt | WR-01 hardening: reject bool timestamps in is_terminal | 2026-12-12 | 7e64432 | [261212-byt-wr-01-hardening-reject-bool-timestamps-i](./quick/261212-byt-wr-01-hardening-reject-bool-timestamps-i/) |
 | 261212-czy | Disposition 6 Phase-13 review findings: 4 fixed (WR-01/IN-01/IN-02/IN-03), 2 deferred (IN-04/IN-05), 0 open | 2026-12-12 | 07ae2d1 | [261212-czy-phase-13-review-disposition-wr-01-fixed-](./quick/261212-czy-phase-13-review-disposition-wr-01-fixed-/) |
+| 261215-211713 | Fix issue #8: permission settle window before wake (5s default, bounded by deadline; re-corroborate permission+forms) | 2026-12-15 | 795000a | [261215-211713-permission-settle](./quick/261215-211713-permission-settle/) |
 
 ## Deferred Items
 
