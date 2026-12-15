@@ -189,7 +189,8 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
 
     - non-str / empty / NUL-containing path → structured error;
     - any ``..`` component is rejected BEFORE filesystem access (traversal);
-    - symlinks are rejected (no redirect following);
+    - symlinks are rejected in ANY path component (no redirect following —
+      WR-01: an intermediate symlinked directory does not redirect the read);
     - the path must resolve (strictly) to an existing regular file;
     - size is capped at ``_PAYLOAD_FILE_MAX_BYTES``;
     - content must decode as strict UTF-8 and is returned VERBATIM (no strip).
@@ -203,8 +204,12 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
         return None, f"{param_name}: path traversal ('..' component) is not allowed"
     try:
         expanded = path.expanduser()
-        if expanded.is_symlink():
-            return None, f"{param_name}: symlinks are not allowed ({raw_path})"
+        # WR-01: reject symlinked components ANYWHERE in the chain —
+        # ``resolve(strict=True)`` follows intermediate symlinks by design,
+        # so the walk runs on the literal (unresolved) path first.
+        for component in (expanded, *expanded.parents):
+            if component.is_symlink():
+                return None, f"{param_name}: symlinks are not allowed ({raw_path})"
         resolved = expanded.resolve(strict=True)
         if not resolved.is_file():
             return None, (f"{param_name}: payload source must be a regular "

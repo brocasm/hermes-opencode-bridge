@@ -1,0 +1,6 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py tests/test_answer_form.py tests/test_schema_shape.py -q
+DATE: 2026-12-15T16:25:50Z
+TARGET: WR-01 GREEN — per-component symlink walk (WR-01 RED tests + full file-param regression surface)
+EXPECTED: zero exit, all pass
+...........................................................s.........    [100%]
+68 passed, 1 skipped in 2.60s
