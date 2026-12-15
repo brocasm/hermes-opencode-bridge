@@ -1474,7 +1474,13 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     try:
         info = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
         gagent = info.get("agent") if isinstance(info.get("agent"), dict) else {}
-        before = gagent.get("state_change_seq")
+        # WR-02: validate the snapshot symmetrically with the poll guard —
+        # only an int (not bool) is a provable seq. Anything else degrades to
+        # the documented `before is None` never-settles path (D-04, Research
+        # Pitfall 2) instead of a TypeError swallowed on every poll.
+        raw_before = gagent.get("state_change_seq")
+        if isinstance(raw_before, int) and not isinstance(raw_before, bool):
+            before = raw_before
         observed_session_id = _session_id_from_agent(gagent)
     except Exception:
         pass

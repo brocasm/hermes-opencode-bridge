@@ -107,7 +107,11 @@ class FakeHerdr:
             if self.post_get_seq is not None:
                 snap = self.post_get_seq[min(self._post_count - 1,
                                              len(self.post_get_seq) - 1)]
-                seq = snap.get("state_change_seq", self.get_seq + 1)
+                # Lazy default: dict.get evaluates the default eagerly, which
+                # would compute get_seq + 1 even when the snapshot HAS the key
+                # (TypeError for a non-int get_seq — WR-02 RED scenario).
+                seq = (snap["state_change_seq"] if "state_change_seq" in snap
+                       else self.get_seq + 1)
                 status = snap.get("agent_status", "idle")
                 agent = {"name": argv[3], "agent_status": status,
                          "state_change_seq": seq}
