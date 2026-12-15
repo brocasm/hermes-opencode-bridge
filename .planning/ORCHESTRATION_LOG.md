@@ -216,3 +216,11 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 
 
 
+
+### Campagne issues ouvertes — lancement #15 (2026-12-15, PM)
+
+- **Contexte relu** : 4 issues ouvertes sur `Grevire/hermes-opencode-bridge` (#8 rouvourée, #15, #16, #17). Triage : #8 = gate déploiement (E-30 sync + reload, puis re-test E-27/E-29) ; #15 = DoR complète, aucun gate PO pour démarrer ; #16 = bug sérialisation long/non-ASCII, write-set chevauchant #15 (`plugin/tools.py`/`schemas.py`) → séquentiel ; #17 = dépend de l'issue #8 (filet de sécurité poll). Séquencement FU-1 #15 → FU-2 #16 → FU-3 #8 → FU-4 #17, un seul follow-up en vol par worktree (`.planning/FOLLOW-UPS.md` commité `f549b34`).
+- **État arbre installé vs repo** : `watcher.py` SHA repo == installé (`f76f59d4`) ; `tools.py`/`README.md`/`COVERAGE.md` divergent (installé plus ancien : 2074 l. vs repo 2230 l.). Gateway redémarré 2026-12-15 07:17 — le service live charge l'arbre installé de 2026-12-12 10:10. À trancher avant tout re-test #8.
+- **Worktree épinglé** : `/root/workspace/hermes-opencode-bridge-wt-issues`, branche `gsd/issues-8-15-16-17` depuis `origin/dev` `c87139a` + tracker PM `f549b34`.
+- **Orchestrateur lancé** : `gsd-orch-bridge15` / `ses_d8710f68affe5kfVxI9tc24L9s`, pane `w1A:pH`, cwd vérifié, `interactive_ready: true`. Preflight outils natifs : PASS (`cachyos/current` ; `omniroute/combo-reasoning` sans route en direct — les enfants gardent leurs `model_overrides` du `config.json`). Prompt initial resté non soumis dans le TUI (pane visible, 0 message) → re-prompt court `herdr agent prompt` → `working`, seq 183 → 190. Probe **settled-only unique** `proc_d3fe863ce09c` (pid 394127) armé sur le root, budget 3600 s. Attendu : baseline suite, lecture #15, puis spec-phase 15 → discuss → plan → execute TDD → verify/review/security, STOP avant merge/push/PR (PO-owned).
+- **Propriétaire suivant** : PM au wake du probe — vérifier disque/Git (artefacts phase 15, commits, suite baseline/final), ne pas re-prompt un root avec child actif, ne jamais créditer un SHA sans `git cat-file -e`.
