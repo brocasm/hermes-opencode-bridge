@@ -871,3 +871,34 @@ def test_no_session_id_marks_inconclusive_without_scan(monkeypatch):
     assert fake_http.posts == []
 
 
+
+
+def test_prompt_session_never_posts_to_rest_api(monkeypatch):
+    # WAKE-18 / T-15-04: full success path — settled + a fresh child served
+    # — must issue ZERO POSTs to the REST API. prompt_session is herdr-only
+    # (launch/resume exception): POST /session/{id}/prompt is never attempted,
+    # the only HTTP request is the single read-only GET /session child scan,
+    # and no recorded path carries a "/prompt" or "/session/" (write/route)
+    # shape. Read-only guarantee pinned end-to-end (D-07).
+    fake = _install(monkeypatch, FakeHerdr(get_seq=7,
+                                           get_agent_session={"value": "ses_target"}))
+    fake_http = _install_http(monkeypatch, FakeHttp(session_payload=_fresh_child_payload()))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "go", "settle_timeout_ms": 500}))
+    # Full success: settled, and the scan actually resolved the fresh child.
+    assert out["status"] == "ok"
+    assert out["settled"] is True
+    assert out["fresh_children"] == [
+        {"id": "ses_child", "agent": "worker", "title": "delegated"}]
+    # Exactly one herdr prompt (the initial send); every other herdr call a read.
+    assert len(fake.prompt_calls) == 1
+    for call in fake.invocations:
+        assert call[1:3] in (["agent", "get"], ["agent", "prompt"]), \
+            f"non-read herdr invocation: {call!r}"
+    # Zero POSTs — no REST prompt attempt, no form/permission reply.
+    assert fake_http.posts == []
+    # Exactly one GET /session (the child scan), and no write/route shape
+    # in any recorded path.
+    assert fake_http.get_paths == ["/session"]
+    assert not any("/prompt" in p or "/session/" in p for p in fake_http.get_paths), \
+        f"REST prompt/session-route shape requested: {fake_http.get_paths!r}"
