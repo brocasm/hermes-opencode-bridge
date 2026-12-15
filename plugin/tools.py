@@ -192,6 +192,11 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
     - symlinks are rejected in ANY path component (no redirect following —
       WR-01: an intermediate symlinked directory does not redirect the read);
     - the path must resolve (strictly) to an existing regular file;
+    - open-before-validate ordering (S-16-B): the file is opened FIRST (one
+      O_NOFOLLOW fd); the per-component symlink walk, the strict resolve and
+      an fd↔path inode identity check all run AFTER the open, so validation
+      and read share ONE fd — no intermediate-swap window between check and
+      read (any swap fails CLOSED as a structured error);
     - size is capped at ``_PAYLOAD_FILE_MAX_BYTES`` (checked via fstat on the
       open fd + a bounded read — WR-02: no stat→read TOCTOU window);
     - content must decode as strict UTF-8 and is returned VERBATIM (no strip).
@@ -205,9 +210,21 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
         return None, f"{param_name}: path traversal ('..' component) is not allowed"
     try:
         expanded = path.expanduser()
-        # WR-01: reject symlinked components ANYWHERE in the chain —
-        # ``resolve(strict=True)`` follows intermediate symlinks by design,
-        # so the walk runs on the literal (unresolved) path first.
+        # S-16-B: open FIRST, validate AFTER — the read is fd-bound and there
+        # is no window between validation and read. O_NOFOLLOW pins the final
+        # component; an intermediate swap AFTER the open cannot re-point the
+        # fd, and the post-open walk + identity check below fail CLOSED on any
+        # swap that would redirect the read (the pre-fix order walked/resolved
+        # before the re-traversing open, leaving an intermediate-swap window).
+        fd = os.open(expanded, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    try:
+        # WR-01 (re-run post-open): reject symlinked components ANYWHERE in the
+        # chain — ``resolve(strict=True)`` follows intermediate symlinks by
+        # design, so the walk runs on the literal (unresolved) path. An
+        # intermediate swapped to a symlink after the open is caught here and
+        # never followed.
         for component in (expanded, *expanded.parents):
             if component.is_symlink():
                 return None, f"{param_name}: symlinks are not allowed ({raw_path})"
@@ -215,18 +232,19 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
         if not resolved.is_file():
             return None, (f"{param_name}: payload source must be a regular "
                           f"file ({raw_path})")
-    except OSError as e:
-        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
-    # WR-02: validate-and-read collapses into ONE open. O_NOFOLLOW closes the
-    # symlink-swap window (the fd cannot be re-pointed after open); fstat +
-    # the bounded read below close the stat→read cap race — a file that grows
-    # after the size check is rejected, never read unbounded into memory.
-    try:
-        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as e:
-        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
-    try:
-        size = os.fstat(fd).st_size
+        # S-16-B identity check: the opened fd must still be the file the
+        # (symlink-free) path denotes NOW. Any intermediate swap between the
+        # open and here redirects resolve() elsewhere and the inode comparison
+        # fails closed — validation and read share ONE fd.
+        fd_stat = os.fstat(fd)
+        path_stat = os.stat(resolved)
+        if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+            return None, (f"{param_name}: path changed during validation "
+                          f"(symlink swap rejected) ({raw_path})")
+        # WR-02: size via fstat on the open fd + the bounded read below close
+        # the stat→read cap race — a file that grows after the size check is
+        # rejected, never read unbounded into memory.
+        size = fd_stat.st_size
         if size > _PAYLOAD_FILE_MAX_BYTES:
             return None, (f"{param_name}: payload file exceeds the "
                           f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
