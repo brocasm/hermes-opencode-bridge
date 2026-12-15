@@ -282,10 +282,10 @@ Plans:
   5. Polling is strictly read-only: no duplicate prompt, no session write, no gate answer (WAKE-18)
   6. Docs state the residual race (a child may still appear after the window; callers must re-enumerate before re-prompting); REST `api` mode unchanged; `launch_session`/`watch_session`/`answer_form` contracts untouched (WAKE-19)
 **Out of scope:** blanket unconditional sleep (no 8-10s), fire-and-forget removal, auto-answer of permission gates, REST mode changes, PM-side code.
-**Plans**: 2/4 plans executed
+**Plans**: 3/4 plans executed
 - [x] 15-01-PLAN.md — Restore prompt_session verbatim from installed tree as 14th tool (WAKE-14, WAKE-15, WAKE-17, WAKE-18, WAKE-19)
 - [x] 15-02-PLAN.md — Bounded settle window, timeout degradation and edge pins (WAKE-14, WAKE-15, WAKE-17)
-- [ ] 15-03-PLAN.md — Fresh-child enumeration, inconclusive degradation and read-only request log (WAKE-16, WAKE-18, WAKE-15)
+- [x] 15-03-PLAN.md — Fresh-child enumeration, inconclusive degradation and read-only request log (WAKE-16, WAKE-18, WAKE-15)
 - [ ] 15-04-PLAN.md — Docs, coverage ledger, herdr-only contract test and final gates (WAKE-19, WAKE-18, WAKE-17)
 
 ## Progress (v1.1)

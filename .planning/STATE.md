@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: 15-02 complete (03da79b RED + 6fcd1f7 GREEN + 70e16d7 RED + 4fd3c68 GREEN) — bounded settle window live, suite 398/16, ready for 15-03
-last_updated: "2026-12-15T09:58:00.000Z"
+stopped_at: 15-03 complete (d47290a RED + cdf65ff GREEN + fc8c4e2 edge) — fresh-child enumeration + read-only request log live, suite 409/16, ready for 15-04
+last_updated: "2026-12-15T10:30:00.000Z"
 last_activity: 2026-12-15
-last_activity_desc: Plan 15-02 executed — bounded settle window in prompt_session (deadline-bounded herdr agent get polling, settle_timeout_ms bool-first validation default 3000, additive settled/seq_after/agent_status fields, session_id backfill, residual-race note), commits 03da79b/6fcd1f7/70e16d7/4fd3c68, suite 398 passed / 16 skipped; SUMMARY written
+last_activity_desc: Plan 15-03 executed — fresh-child enumeration via one post-settle GET /session scan (pure _fresh_children helper, fresh_children [{id,agent,title}] array-always newest-first, child_enumeration inconclusive on absence/failure/no-session, D-07 read-only request-log proof), commits d47290a/cdf65ff/fc8c4e2, suite 409 passed / 16 skipped; SUMMARY written
 state_head: e606eab92b57b7eb8aa96d6f07111cb3644a03d2
 progress:
   total_phases: 6
