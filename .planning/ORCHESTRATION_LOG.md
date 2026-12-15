@@ -284,3 +284,9 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Spot-check PM indépendant** : `pytest tests/test_prompt_session.py -q` rejoué → **36 passed**. Aucun artefact PM touché.
 - **Root repris** (`working`, seq 446) pour spot-check + dispatch 15-04 ; au contrôle `list_sessions`, aucun executor 15-04 `outcome: null` encore visible (dispatch en vol). Suivi redéplacé sur le root via probe settled-only `proc_add620482cda` (pid 530767, budget 3600 s) — un seul waiter actif, aucun re-prompt tant qu'il travaille.
 - **Reste** : 15-04 (docs/README/COVERAGE + gates finaux) → verify → code-review → security, STOP avant merge/push/PR. Réconciliation artefacts toujours différée.
+
+### Campagne issues ouvertes — wake root #15, executor 15-04 (dernière wave) dispatché (2026-12-15, PM)
+
+- **Wake probe root** `proc_add620482cda` → `idle_after_busy`/`succeeded` consommé — **post-délégation** : le root a dispatché la wave 4 (15-04 docs + gates finaux) puis s'est posé. ID complet via `list_sessions` : **`ses_d86d5e39affemGA1FiQbiU2dV0`** (`gsd-executor`, `inkling-2-mini`/`cachyos`, `outcome: null`, actif, « Execute plan 15-04 phase 15 »). Au contrôle, `plugin/README.md` modifié non commité = l'executor écrit les docs (normal, ne pas toucher).
+- **Suivi déplacé sur l'executor** : probe settled-only (handle réel dans la notification de complétion) — un seul waiter actif, aucun re-prompt du root.
+- **Reste** : retour 15-04 (SUMMARY + gates finaux, suite plancher ≥410) → verify → code-review → security, STOP avant merge/push/PR. Réconciliation artefacts toujours différée.
