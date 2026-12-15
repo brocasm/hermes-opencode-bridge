@@ -88,6 +88,18 @@ LAUNCH_SESSION_SCHEMA = {
     "description": "Launch a new OpenCode agent. Mode via HERMES_LAUNCH_MODE (issue #4): 'herdr' (default) = herdr CLI — ONE shared bridge workspace (label hermes-bridge, auto-created, never closed) holding one named TAB per agent (tab label == agent_name) → bare TUI agent start → optional initial_prompt via agent prompt → poll agent get for session id; reachability probed via `herdr agent list`, HERDR_ENV=1 optional fast-path. Response carries bridge_workspace:true + tab_id; workspace_id is the SHARED bridge workspace — never close it, close the tab instead (close_session). 'api' = REST-native (POST /session + /prompt, no herdr; workspace_id/tab_id/pane_id null, api_agent in response; cwd/agent_args/reasoning_effort ignored but noted). Same JSON contract in both modes (launch_mode field). Fire-and-forget in herdr mode: pair with watch_session on done/blocked; close finished tabs with close_session (idle tabs >24h are GC'd).",
 }
 
+PROMPT_SESSION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "agent_name": {"type": "string", "description": "Existing agent name (tab label, ^[a-z][a-z0-9_-]{0,31}$)"},
+        "session_id": {"type": "string", "description": "OpenCode session id (ses_...); resolved to the agent via herdr agent list when agent_name omitted"},
+        "prompt": {"type": "string", "description": "Instruction to send verbatim (multi-line/quotes/backticks safe)"},
+        "settle_timeout_ms": {"type": "integer", "default": 3000, "description": "Maximum wait for the herdr agent get state_change_seq snapshot to strictly exceed the pre-prompt value (ms; positive integer 1..60000, S-15-B upper clamp); bounded settle window, 250 ms poll interval; on timeout returns settled:false + reason:\"settle_timeout\"."},
+    },
+    "required": ["prompt"],
+    "description": "Send a prompt to an EXISTING agent — the structured replacement for per-campaign scratch wrappers. LAUNCH/RESUME EXCEPTION: herdr first here (API POST /session/{id}/prompt historically could not resume a session blocked on a running shell tool; no proof of a fix in opencode 2.5.1). API-first remains the rule for watch/forms/sessions/close. Prompt is a JSON string argument, never shell-interpolated. For a NEW agent use launch_session (herdr-first initial_prompt). Bounded settle window (issue #15): after the single prompt, polls herdr agent get every 250 ms until state_change_seq strictly exceeds the pre-prompt value or settle_timeout_ms expires (default 3000); the response adds state_change_seq_after, agent_status and settled (+ reason:\"settle_timeout\" on timeout). Residual race: a child may still appear after the window; callers must re-enumerate before re-prompting. Settling proves dispatch observability only — any agent activity bumps state_change_seq, so it is not prompt-specific causality. Returns {status, sent, agent_name, session_id, state_change_seq_before, state_change_seq_after, agent_status, settled, mode: herdr, note}.",
+}
+
 CLOSE_SESSION_SCHEMA = {
     "type": "object",
     "properties": {

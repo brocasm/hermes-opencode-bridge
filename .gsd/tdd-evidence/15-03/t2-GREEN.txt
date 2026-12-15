@@ -1,0 +1,9 @@
+.......                                                                  [100%]
+7 passed, 25 deselected in 0.11s
+--- full suite ---
+............................................................s            [100%]
+405 passed, 16 skipped in 31.63s
+--- grep gates ---
+_fresh_children defs: 1
+watcher imports (unchanged from baseline 7, diff adds 0): 7
+tool count: 0

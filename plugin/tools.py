@@ -1346,6 +1346,275 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+# S-15-A: bound for herdr passthrough fields (agent/title) entering the JSON
+# response — trusted source, but coercion + length cap keep the sink
+# predictable and the response small (Information Disclosure / DoS residual).
+_PASSTHROUGH_STR_LIMIT = 256
+
+
+def _passthrough_str(value):
+    """Coerce a herdr passthrough field to a bounded str. None stays None
+    (omission, never fabrication); non-str values are stringified and
+    truncated to _PASSTHROUGH_STR_LIMIT characters."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    return value[:_PASSTHROUGH_STR_LIMIT]
+
+
+def _fresh_children(sessions, session_id):
+    """Pure fresh-child classifier for the post-settle GET /session scan.
+
+    D-05/D-06 (15-03): single-level ``parentID`` match — NO watcher import
+    (watcher is a CLI module; only its algorithm is referenced). ``sessions``
+    is the parsed GET /session payload (bare list or ``{"data": [...]}``
+    wrapper); unusable input (non-list, falsy ``session_id``) yields ``[]`` —
+    nothing is ever fabricated.
+
+    An entry is fresh iff: it is a dict; ``parentID`` is a str equal to
+    ``session_id``; ``outcome`` is falsy (a terminal outcome is never fresh);
+    ``id`` is a non-empty str and not the parent itself. Returns
+    ``[{"id", "agent", "title"}]`` (exactly those keys) sorted by ``created``
+    descending with an id-descending tiebreak; ``created`` is sort-only
+    (numeric strings parsed as float; non-numeric/bool → 0) and never appears
+    in the output. A single fresh
+    child stays a one-element array (D-05 array-always).
+    """
+    if not session_id:
+        return []
+    if isinstance(sessions, dict):
+        sessions = sessions.get("data")
+    if not isinstance(sessions, list):
+        return []
+    rows = []
+    for entry in sessions:
+        if not isinstance(entry, dict):
+            continue
+        sid = entry.get("id")
+        if sid == session_id:  # the parent itself is never a child
+            continue
+        pid = entry.get("parentID")
+        if not isinstance(pid, str) or pid != session_id:
+            continue
+        if entry.get("outcome"):  # truthy outcome → completed, not fresh
+            continue
+        if not isinstance(sid, str) or not sid:
+            continue
+        created = entry.get("created")
+        # IN-02: numeric strings are parsed for ordering ("10" → 10.0); bool
+        # is excluded (True is not a timestamp); anything non-numeric degrades
+        # to 0 (sort-only, never fabricated into the output).
+        if isinstance(created, bool):
+            created = 0
+        elif not isinstance(created, (int, float)):
+            try:
+                created = float(created)
+            except (TypeError, ValueError):
+                created = 0
+        rows.append((created, sid,
+                     {"id": sid,
+                      "agent": _passthrough_str(entry.get("agent")),
+                      "title": _passthrough_str(entry.get("title"))}))
+    rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return [row[2] for row in rows]
+
+
+def prompt_session(params: dict | None = None, **kwargs) -> str:
+    """Send a prompt to an EXISTING bridge agent (generic, no wrapper script).
+
+    The prompt is a structured string argument, never a shell-interpolated CLI
+    token: multi-line prompts with quotes/backticks/newlines are passed
+    verbatim to `herdr agent prompt <name> <prompt>`. This removes the need for
+    per-campaign scratch wrappers that patched sys.argv just to avoid shell
+    quoting. For a NEW agent use launch_session(initial_prompt=...) instead.
+
+    Accepts agent_name (tab label == agent name) and/or session_id (resolved to
+    the agent via `herdr agent list`). Returns
+    {status, sent, agent_name, session_id, state_change_seq_before, mode,
+     state_change_seq_after, agent_status, settled, reason?} — bounded settle
+    window: polls `herdr agent get` after the single prompt until the seq
+    strictly exceeds the pre-prompt value or settle_timeout_ms expires.
+    """
+    params = params or {}
+    agent_name = params.get("agent_name") or kwargs.get("agent_name")
+    session_id = params.get("session_id") or kwargs.get("session_id")
+    prompt = params.get("prompt", kwargs.get("prompt"))
+    if not isinstance(prompt, str) or not prompt.strip():
+        return json.dumps({"status": "error",
+                           "detail": "prompt must be a non-empty string"})
+    if not agent_name and not session_id:
+        return json.dumps({"status": "error",
+                           "detail": "agent_name or session_id is required"})
+    if agent_name and not _AGENT_NAME_RE.match(agent_name):
+        return json.dumps({"status": "error",
+                           "detail": "agent_name must match ^[a-z][a-z0-9_-]{0,31}$"})
+    if session_id:
+        err = _validate_session_id(session_id)
+        if err:
+            return json.dumps({"status": "error", "detail": err})
+    # settle_timeout_ms: bool-first positive-int validation (Phase-14 IN-01)
+    # BEFORE any herdr call — invalid values never reach the CLI (D-02,
+    # SPEC unclassified-1, T-15-07). S-15-B: upper clamp 60000 ms (60 s) —
+    # an unbounded settle window lets a caller tie up the plugin (DoS).
+    raw_settle = params.get("settle_timeout_ms",
+                            kwargs.get("settle_timeout_ms", 3000))
+    if raw_settle is None:
+        settle_timeout_ms = 3000  # D-02 default bound
+    elif (isinstance(raw_settle, bool) or not isinstance(raw_settle, int)
+            or raw_settle < 1 or raw_settle > 60000):
+        return json.dumps({"status": "error",
+                           "detail": ("settle_timeout_ms must be a positive "
+                                      "integer between 1 and 60000 ms")})
+    else:
+        settle_timeout_ms = raw_settle
+
+    # LAUNCH/RESUME EXCEPTION: herdr first. The API POST /session/{id}/prompt
+    # historically failed to resume a session blocked on a running `shell`
+    # tool call, and opencode v2.5.1 + herdr 0.9.5 carry no proof that this is
+    # fixed. The launch path itself is herdr-first (bare TUI + agent prompt)
+    # for the same reason. So resume follows launch: herdr first, and the API
+    # is NOT attempted here — API-first applies to watch/forms/sessions/close.
+    target = agent_name
+    if shutil.which("herdr") is None:
+        return json.dumps({"status": "error",
+                           "detail": "herdr not on PATH (required for launch/resume path)"})
+    if session_id and not target:
+        try:
+            agents = _herdr_result(["herdr", "agent", "list"], timeout=10.0)
+        except Exception as e:
+            return json.dumps({"status": "error",
+                               "detail": f"herdr agent list failed ({e}); pass agent_name"})
+        for ag in agents.get("agents") or []:
+            if isinstance(ag, dict) and _session_id_from_agent(ag) == session_id and ag.get("name"):
+                target = ag["name"]
+                break
+        if not target:
+            return json.dumps({"status": "error",
+                               "detail": f"no herdr agent found for session_id {session_id!r}; "
+                                         f"pass agent_name"})
+    if not target:
+        return json.dumps({"status": "error",
+                           "detail": "cannot resolve an existing session for prompt"})
+
+    before = None
+    observed_session_id = None
+    try:
+        info = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
+        gagent = info.get("agent") if isinstance(info.get("agent"), dict) else {}
+        # WR-02: validate the snapshot symmetrically with the poll guard —
+        # only an int (not bool) is a provable seq. Anything else degrades to
+        # the documented `before is None` never-settles path (D-04, Research
+        # Pitfall 2) instead of a TypeError swallowed on every poll.
+        raw_before = gagent.get("state_change_seq")
+        if isinstance(raw_before, int) and not isinstance(raw_before, bool):
+            before = raw_before
+        observed_session_id = _session_id_from_agent(gagent)
+    except Exception:
+        pass
+    try:
+        _herdr_result(["herdr", "agent", "prompt", target, prompt], timeout=60.0)
+    except Exception as e:
+        return json.dumps({"status": "error", "agent_name": target,
+                           "detail": f"herdr prompt failed: {e}"})
+    # Bounded settle window (D-02/D-04, WAKE-14): poll `herdr agent get`
+    # until state_change_seq strictly exceeds the pre-prompt value or the
+    # deadline expires. Poll failures never raise (D-04, SPEC unclassified-2);
+    # the deadline is checked before sleeping and the sleep is clamped to the
+    # remaining time (T-15-05). `before` None (pre-prompt get failed) can
+    # never settle (Research Pitfall 2).
+    settle_deadline = time.time() + settle_timeout_ms / 1000.0
+    last_seq = before
+    last_status = None
+    settled = False
+    while True:
+        try:
+            # WR-01 / S-15-C: clamp the per-poll RPC timeout to the remaining
+            # settle window so a hung herdr can never block past the bound
+            # (WAKE-17); 0.05s floor keeps the subprocess timeout meaningful.
+            gr = _herdr_result(["herdr", "agent", "get", target],
+                               timeout=min(10.0, max(0.05,
+                                                     settle_deadline - time.time())))
+            gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+            gseq = gagent.get("state_change_seq")
+            # WR-03 / D-03: overwrite the last observed values only when the
+            # poll actually yielded them — a degraded poll (agent object lacks
+            # the field / null) must not erase what was previously observed.
+            if gseq is not None:
+                last_seq = gseq
+            observed_status = gagent.get("status") or gagent.get("agent_status")
+            if observed_status is not None:
+                last_status = observed_status
+            if not observed_session_id:
+                # Additive backfill source (Open Question 2); only applied to
+                # the response when the caller supplied no session_id (T-15-08).
+                observed_session_id = _session_id_from_agent(gagent)
+            if (before is not None and isinstance(gseq, int)
+                    and not isinstance(gseq, bool) and gseq > before):
+                settled = True
+                break
+        except Exception:
+            pass  # D-04: poll failure falls through to the timeout path
+        # IN-01: `settled or` was provably dead here (settled=True is
+        # immediately followed by break, so it can never be True when this
+        # check runs) — removed. The fast-path pin
+        # test_settle_success_breaks_fast_path_before_deadline guards the
+        # invariant the removal relies on.
+        if time.time() >= settle_deadline:
+            break
+        time.sleep(min(0.25, max(0.0, settle_deadline - time.time())))
+
+    response = {
+        "status": "ok", "sent": True, "agent_name": target,
+        # Additive backfill: observed agent_session fills session_id ONLY when
+        # the caller supplied none — a caller-supplied value is never
+        # overwritten (T-15-08, Research Open Question 2).
+        "session_id": session_id or observed_session_id,
+        "state_change_seq_before": before,
+        "mode": "herdr",
+        "state_change_seq_after": last_seq,
+        "agent_status": last_status,
+        "settled": settled,
+        "note": "Launch/resume exception: herdr first (API /prompt cannot resume "
+                "a session blocked on a running shell tool; no proof of a fix in "
+                "opencode 2.5.1). Settle window: this call returns after the "
+                "dispatch became observable (state_change_seq strictly exceeded "
+                "the pre-prompt value) or after the bounded settle_timeout_ms "
+                "expired. Residual race: a child may still appear after the "
+                "window; callers must re-enumerate before re-prompting. "
+                "Settling proves dispatch observability only — any agent "
+                "activity bumps state_change_seq, so it is not prompt-specific "
+                "causality.",
+    }
+    if not settled:
+        response["reason"] = "settle_timeout"
+    # Single read-only child scan AFTER the settle loop (D-05, WAKE-16):
+    # exactly one GET /session via _client.build_client() (runtime
+    # service.json Basic auth). Any failure (client build/get/raise_for_
+    # status/json) or zero fresh children degrades to child_enumeration
+    # "inconclusive" — never an error, never "no delegation" (T-15-10);
+    # settle fields are never touched. No session id → inconclusive with NO
+    # HTTP request at all. No POST/form/permission route is ever issued
+    # (D-07, T-15-09); no retry, never raises.
+    effective_session_id = session_id or observed_session_id
+    if not effective_session_id:
+        response["child_enumeration"] = "inconclusive"
+    else:
+        fresh = None
+        try:
+            with _client.build_client() as c:
+                resp = c.get("/session")
+                resp.raise_for_status()
+                fresh = _fresh_children(resp.json(), effective_session_id)
+        except Exception:
+            fresh = None
+        if fresh:
+            response["fresh_children"] = fresh
+        else:
+            response["child_enumeration"] = "inconclusive"
+    return json.dumps(response)
+
+
 def close_session(params: dict | None = None, **kwargs) -> str:
     """Close a bridge agent's herdr tab (finished interactive sessions).
 

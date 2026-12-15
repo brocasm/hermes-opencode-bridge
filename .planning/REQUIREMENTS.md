@@ -66,6 +66,15 @@
 - [x] **DOE-07** — Offline suite green + named tests for ordering, concatenation, last_text_only, tool parts and errors; `oneshot_session` contract unchanged.
 - [x] **DOE-08** — `plugin/README.md`, `plugin/COVERAGE.md` and the tool catalog updated; no implementation outside the bridge repo.
 
+### Prompt settle window (Phase 15, Gitea #15 — prefix recorded: `WAKE-14..19`)
+
+- [x] **WAKE-14**: After `sent: true` in herdr mode, `prompt_session` polls `state_change_seq` (via `herdr agent get`) until it exceeds `state_change_seq_before` or the bounded timeout expires.
+- [ ] **WAKE-15**: The response carries `state_change_seq_before`, `state_change_seq_after`, the observed `agent_status`, and a boolean `settled`.
+- [ ] **WAKE-16**: When a fresh `outcome: null` child exists at return time, its `id`/`agent`/`title` are included (best-effort via the bridge session enumeration); absence is reported as inconclusive, never as "no delegation".
+- [x] **WAKE-17**: Timeout returns the same payload with `settled: false` and a reason; it never raises and never blocks past the configured bound (default ≤3s; caller-controlled opt-in parameter, default small).
+- [x] **WAKE-18**: Polling is strictly read-only — no duplicate prompt, no session write, no gate answer.
+- [x] **WAKE-19**: Docs state the residual race (a child may still appear after the window; callers must re-enumerate before re-prompting). REST `api` mode unchanged; no change to `launch_session`/`watch_session`/`answer_form` contracts.
+
 ### Testing
 
 - [ ] **TEST-03**: v1.1 features verified against the real local installation — new watcher regression suite green (issue #5 acceptance criteria), resume live smoke in a throwaway herdr workspace (closed afterward, verified gone), and repo-vs-installed sync + reload + tool-count verification gate before any live-test result is accepted
@@ -139,3 +148,9 @@ v1.1 exclusions (anti-features, locked):
 | DOE-06 | Phase 14 | Complete |
 | DOE-07 | Phase 14 | Complete |
 | DOE-08 | Phase 14 | Complete |
+| WAKE-14 | Phase 15 | Complete |
+| WAKE-15 | Phase 15 | Complete |
+| WAKE-16 | Phase 15 | Complete |
+| WAKE-17 | Phase 15 | Complete |
+| WAKE-18 | Phase 15 | Complete |
+| WAKE-19 | Phase 15 | Complete |

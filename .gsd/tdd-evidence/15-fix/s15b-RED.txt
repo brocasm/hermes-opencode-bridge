@@ -1,0 +1,29 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________ test_settle_timeout_ms_upper_clamp_rejects_before_herdr ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x74662df65be0>
+
+    def test_settle_timeout_ms_upper_clamp_rejects_before_herdr(monkeypatch):
+        # S-15-B: settle_timeout_ms carries an upper clamp (60000 ms = 60 s).
+        # Values above the cap are rejected with a structured error BEFORE any
+        # herdr invocation — an unbounded settle window lets a caller tie up the
+        # plugin (DoS residual). Boundary 60000 is accepted.
+        fake = _install(monkeypatch, FakeHerdr())
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 60001}))
+>       assert out["status"] == "error", "60001 must be rejected by the upper clamp"
+E       AssertionError: 60001 must be rejected by the upper clamp
+E       assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_prompt_session.py:421: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_settle_timeout_ms_upper_clamp_rejects_before_herdr - AssertionError: 60001 must be rejected by the upper clamp
+assert 'ok' == 'error'
+  
+  - error
+  + ok
+1 failed in 0.21s

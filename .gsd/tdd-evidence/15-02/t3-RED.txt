@@ -1,0 +1,29 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py -k 'before_none or mid_poll or backfilled or never_overwritten or residual_race' -q
+DATE: 2026-12-15T09:56:13Z
+TARGET: 5 task-3 edge-pin tests; EXPECTED before-green state per plan/task-2 hand-off:
+- test_settle_before_none_never_settles, test_settle_get_failure_mid_poll_takes_timeout_path, test_caller_session_id_never_overwritten, test_note_...: PASS immediately — task 2 GREEN already implemented before-None degradation, poll-failure timeout path, caller-value preservation and the pinned note wording (plan task 2 steps 3-4 mandated them).
+- test_session_id_backfilled_from_agent_get: FAIL (session_id backfill not yet implemented — the only substantive RED target authorizing the task-3 fix).
+---
+...F..                                                                   [100%]
+=================================== FAILURES ===================================
+__________________ test_session_id_backfilled_from_agent_get ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bdaea58aae0>
+
+    def test_session_id_backfilled_from_agent_get(monkeypatch):
+        # Research Open Question 2 / D-03 additive: caller supplied only
+        # agent_name — the observed agent_session fills session_id.
+        fake = _install(monkeypatch, FakeHerdr(
+            get_agent_session={"value": "ses_observed"}))
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 200}))
+        assert out["status"] == "ok"
+        assert out["agent_name"] == "worker-1"
+>       assert out["session_id"] == "ses_observed"
+E       AssertionError: assert None == 'ses_observed'
+
+tests/test_prompt_session.py:493: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_session_id_backfilled_from_agent_get
+1 failed, 5 passed, 19 deselected in 0.63s
+EXIT: 1

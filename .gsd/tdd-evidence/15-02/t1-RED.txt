@@ -1,0 +1,170 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py -k settle -q
+DATE: 2026-12-15T09:54:25Z
+TARGET: 8 named settle tests (tests/test_prompt_session.py)
+EXPECTED: all 8 FAIL against the 15-01 handler (no settle fields, no settle_timeout_ms validation, no schema property)
+---
+FFFFFFFF                                                                 [100%]
+=================================== FAILURES ===================================
+_______________________ test_settle_success_seq_advances _______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb95675aed0>
+
+    def test_settle_success_seq_advances(monkeypatch):
+        # WAKE-14/15: post-prompt gets 10, 10, 11 against pre-prompt 10 →
+        # settled on the strict `>` bump; polling stops at the 11 tick.
+        fake = _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"},
+                          {"state_change_seq": 10, "agent_status": "idle"},
+                          {"state_change_seq": 11, "agent_status": "busy"}]))
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+        assert out["status"] == "ok"
+        assert out["sent"] is True
+>       assert out["settled"] is True
+               ^^^^^^^^^^^^^^
+E       KeyError: 'settled'
+
+tests/test_prompt_session.py:303: KeyError
+_______________________ test_settle_timeout_never_bumps ________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb956759b20>
+
+    def test_settle_timeout_never_bumps(monkeypatch):
+        # WAKE-17/D-04: seq never exceeds before → timeout shape, never raises.
+        fake = _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "busy"}]))
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+        assert out["status"] == "ok"
+        assert out["sent"] is True
+>       assert out["settled"] is False
+               ^^^^^^^^^^^^^^
+E       KeyError: 'settled'
+
+tests/test_prompt_session.py:323: KeyError
+____________________ test_settle_response_fields_both_paths ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb956759ca0>
+
+    def test_settle_response_fields_both_paths(monkeypatch):
+        # WAKE-15/D-03/D-04: both paths carry the installed 7 keys PLUS
+        # state_change_seq_after, agent_status and settled.
+        installed = {"status", "sent", "agent_name", "session_id",
+                     "state_change_seq_before", "mode", "note"}
+        added = {"state_change_seq_after", "agent_status", "settled"}
+        _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+        settled = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+>       assert installed <= set(settled) and added <= set(settled)
+E       AssertionError: assert ({'agent_name', 'mode', 'note', 'sent', 'session_id', 'state_change_seq_before', ...} <= {'agent_name', 'mode', 'note', 'sent', 'session_id', 'state_change_seq_before', ...} and {'agent_statu...ge_seq_after'} <= {'agent_name'..._before', ...}
+E        +  where {'agent_name', 'mode', 'note', 'sent', 'session_id', 'state_change_seq_before', ...} = set({'agent_name': 'worker-1', 'mode': 'herdr', 'note': 'Launch/resume exception: herdr first (API /prompt cannot resume a...(state_change_seq bumped) and watch_session; a stale idle snapshot right after prompt is expected.', 'sent': True, ...})
+E         
+E         Extra items in the left set:
+E         'agent_status'
+E         'settled'
+E         'state_change_seq_after')
+
+tests/test_prompt_session.py:342: AssertionError
+________________ test_settle_adjacency_seq_equal_is_not_settled ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb956758ef0>
+
+    def test_settle_adjacency_seq_equal_is_not_settled(monkeypatch):
+        # SPEC adjacency edge: seq == before for the whole window is NOT settled;
+        # before+1 on the first post-prompt get IS settled (strict `>`).
+        _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 60}))
+>       assert out["settled"] is False
+               ^^^^^^^^^^^^^^
+E       KeyError: 'settled'
+
+tests/test_prompt_session.py:364: KeyError
+______ test_settle_timeout_validation_rejects_invalid_values_before_herdr ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb95675bbf0>
+
+    def test_settle_timeout_validation_rejects_invalid_values_before_herdr(monkeypatch):
+        # D-02 / SPEC unclassified-1 / Phase-14 IN-01 bool-first discipline:
+        # invalid settle_timeout_ms → structured error with ZERO herdr
+        # invocations; explicit None resolves to the default and succeeds.
+        for bad in (0, -1, True, False, "3000", 1.5):
+            fake = _install(monkeypatch, FakeHerdr())
+            out = json.loads(tools.prompt_session(
+                {"agent_name": "worker-1", "prompt": "hi",
+                 "settle_timeout_ms": bad}))
+>           assert out["status"] == "error", f"value {bad!r} must be rejected"
+E           AssertionError: value 0 must be rejected
+E           assert 'ok' == 'error'
+E             
+E             - error
+E             + ok
+
+tests/test_prompt_session.py:385: AssertionError
+___________________ test_settle_schema_exposes_default_3000 ____________________
+
+    def test_settle_schema_exposes_default_3000():
+        # D-02 additive schema: settle_timeout_ms integer default 3000 with a
+        # non-empty description; existing properties and required unchanged.
+        props = schemas.PROMPT_SESSION_SCHEMA["properties"]
+>       settle = props["settle_timeout_ms"]
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       KeyError: 'settle_timeout_ms'
+
+tests/test_prompt_session.py:399: KeyError
+_______________________ test_settle_elapsed_within_bound _______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb956758e00>
+
+    def test_settle_elapsed_within_bound(monkeypatch):
+        # WAKE-17 prohibition: never blocks past the configured bound (hard
+        # tolerance 0.2s); the sleep before the next poll is clamped to the
+        # remaining deadline.
+        import time as _time
+        fake = _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+        start = _time.monotonic()
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+        elapsed = _time.monotonic() - start
+>       assert out["settled"] is False
+               ^^^^^^^^^^^^^^
+E       KeyError: 'settled'
+
+tests/test_prompt_session.py:421: KeyError
+__________________ test_settle_poll_count_bounded_by_deadline __________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7bb95675b5f0>
+
+    def test_settle_poll_count_bounded_by_deadline(monkeypatch):
+        # D-02 interval: a fixed 250 ms poll interval with remaining-time clamp
+        # cannot spin unbounded — post-prompt gets stay within the 120 ms bound
+        # (>=1, <=4) and the single initial prompt is never duplicated.
+        fake = _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+>       assert out["settled"] is False
+               ^^^^^^^^^^^^^^
+E       KeyError: 'settled'
+
+tests/test_prompt_session.py:434: KeyError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_settle_success_seq_advances - KeyEr...
+FAILED tests/test_prompt_session.py::test_settle_timeout_never_bumps - KeyErr...
+FAILED tests/test_prompt_session.py::test_settle_response_fields_both_paths
+FAILED tests/test_prompt_session.py::test_settle_adjacency_seq_equal_is_not_settled
+FAILED tests/test_prompt_session.py::test_settle_timeout_validation_rejects_invalid_values_before_herdr
+FAILED tests/test_prompt_session.py::test_settle_schema_exposes_default_3000
+FAILED tests/test_prompt_session.py::test_settle_elapsed_within_bound - KeyEr...
+FAILED tests/test_prompt_session.py::test_settle_poll_count_bounded_by_deadline
+8 failed, 12 deselected in 0.19s
+EXIT: 1

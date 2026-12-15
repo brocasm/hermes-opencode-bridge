@@ -134,7 +134,9 @@ Plans:
 - [ ] **Phase 10: Watch Lifecycle Ops** - Cursor-safe watches, registry takeover, cancel_watch, verified log replay, answerable permission gates (completed —)
 - [ ] **Phase 11: Session Resume** - resume_sessions by ID, herdr-tab relaunch, prompt-live-first guard (completed —)
 - [ ] **Phase 12: Real Tests & Smoke v1.1** - Live verification against the real local installation (completed —)
-- [x] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (not started) (completed 2026-12-12)
+- [x] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (completed 2026-12-12)
+- [x] **Phase 14: Read-Only Session Messages Tool** - `read_session_messages` tool (GET-only, DOE-01..08; Gitea #10) (completed 2026-12-12)
+- [x] **Phase 15: Prompt Settle Window** - `prompt_session` (herdr) returns only after the dispatch is observable (bounded settle window; Gitea #15) (completed 2026-12-15)
 
 ## Phase Details
 
@@ -268,13 +270,33 @@ Plans:
 - [x] 14-03-PLAN.md
 - [x] 14-04-PLAN.md
 
+### Phase 15: Prompt Settle Window
+**Mode:** mvp
+**Goal:** `prompt_session` (herdr mode) returns only after the dispatch is observable — a bounded settle window moves the duplicate-prompt race out of every caller skill and into the bridge (Gitea #15).
+**Depends on**: v1.0 Phase 6 (Launch via herdr); reuses `herdr agent get` `state_change_seq` + the bridge `list_sessions` enumeration.
+**Requirements**: WAKE-14 .. WAKE-19 (new; prefix `WAKE-` recorded in REQUIREMENTS.md)
+**Success Criteria** (what must be TRUE):
+  1. After `sent: true`, the tool polls `state_change_seq` until it exceeds `state_change_seq_before` or the bounded timeout expires (WAKE-14)
+  2. Response carries `state_change_seq_before`/`_after`, observed `agent_status`, and boolean `settled` (WAKE-15)
+  3. A fresh `outcome: null` child at return time is included best-effort (id/agent/title); absence reported as inconclusive, never as "no delegation" (WAKE-16)
+  4. Timeout returns the same payload with `settled: false` + reason; never raises; never blocks past the configured bound (default ≤3s; caller-controlled opt-in parameter) (WAKE-17)
+  5. Polling is strictly read-only: no duplicate prompt, no session write, no gate answer (WAKE-18)
+  6. Docs state the residual race (a child may still appear after the window; callers must re-enumerate before re-prompting); REST `api` mode unchanged; `launch_session`/`watch_session`/`answer_form` contracts untouched (WAKE-19)
+**Out of scope:** blanket unconditional sleep (no 8-10s), fire-and-forget removal, auto-answer of permission gates, REST mode changes, PM-side code.
+**Plans**: 4/4 plans executed
+- [x] 15-01-PLAN.md — Restore prompt_session verbatim from installed tree as 14th tool (WAKE-14, WAKE-15, WAKE-17, WAKE-18, WAKE-19)
+- [x] 15-02-PLAN.md — Bounded settle window, timeout degradation and edge pins (WAKE-14, WAKE-15, WAKE-17)
+- [x] 15-03-PLAN.md — Fresh-child enumeration, inconclusive degradation and read-only request log (WAKE-16, WAKE-18, WAKE-15)
+- [x] 15-04-PLAN.md — Docs, coverage ledger, herdr-only contract test and final gates (WAKE-19, WAKE-18, WAKE-17)
+
 ## Progress (v1.1)
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
 | 9. Event Watch & Wake | 5/5 | Complete    | 2026-12-08 |
-| 10. Watch Lifecycle Ops | 11/11 | In Progress | — |
+| 10. Watch Lifecycle Ops | 11/11 | In Progress (executed; verification human_needed — live E-27/E-29 pending reload) | — |
 | 11. Session Resume | 0/1 | Not started | — |
 | 12. Real Tests & Smoke v1.1 | 0/1 | Not started | — |
 | 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |
 | 14. Read-Only Session Messages Tool | 4/4 | Complete    | 2026-12-12 |
+| 15. Prompt Settle Window | 4/4 | Complete | 2026-12-15 |

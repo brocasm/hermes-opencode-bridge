@@ -8,10 +8,10 @@
 |---|---|---|
 | event subscribe (`GET /event`, `types` filter) | INTEGRATE | |
 | event type enum membership (`types` repeated query param) | INTEGRATE | |
-| session list (`GET /session`) | INTEGRATE | |
+| session list (`GET /session`) | INTEGRATE | `prompt_session` (phase 15, WAKE-16) runs exactly one read-only GET after the settle loop resolves (settled or timeout): parentID match against the resolved session id with outcome-falsy fresh children → `fresh_children` [{id, agent, title}]; zero matches, a failed GET, or no resolvable session id → `child_enumeration: "inconclusive"` (never "no delegation", never an error); never writes |
 | session get (`GET /session/{id}`) | INTEGRATE | |
 | session create (`POST /session`) | INTEGRATE | |
-| session prompt (`POST /session/{id}/prompt`) | INTEGRATE | |
+| session prompt (`POST /session/{id}/prompt`) | INTEGRATE | `prompt_session` (phase 15) uses the herdr-first resume exception and never calls this REST prompt route (herdr-only; launch/resume exception — the route historically cannot resume a session blocked on a running shell tool); pinned by `test_prompt_session_never_posts_to_rest_api` |
 | session messages (`GET /session/{id}/message`) | INTEGRATE | parent-supervising wake enrichment (WAKE-12/13-03): reads the parent's newest assistant `type:text` parts with `?order=desc` to populate `parent_last_message` + `parent_last_message_id` — bounded to 600 code points with CR/LF stripped, synthetic `idle` entries and `reasoning` parts skipped, omission-only on failure (never a retry, never a fabricated value). Also `read_session_messages` (phase 14, DOE-01..DOE-08): exactly one GET with no query params, client-side newest-first sort by (time.created, id), synthetic idle and non assistant/user types excluded, text verbatim with opt-in `tool_parts` ({name, status} from `state.status`) and `role` filtering, and `last_text_only` returning the newest assistant text untruncated (structured empty when none) — GET-only, never writes, no pagination, no retry. |
 | pending form list (`GET /session/{id}/form`) | INTEGRATE | |
 | form reply (`POST /session/{id}/form/{form_id}/reply`) | INTEGRATE | |
