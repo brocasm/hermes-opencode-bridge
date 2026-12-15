@@ -1346,6 +1346,23 @@ def launch_session(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+# S-15-A: bound for herdr passthrough fields (agent/title) entering the JSON
+# response — trusted source, but coercion + length cap keep the sink
+# predictable and the response small (Information Disclosure / DoS residual).
+_PASSTHROUGH_STR_LIMIT = 256
+
+
+def _passthrough_str(value):
+    """Coerce a herdr passthrough field to a bounded str. None stays None
+    (omission, never fabrication); non-str values are stringified and
+    truncated to _PASSTHROUGH_STR_LIMIT characters."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        value = str(value)
+    return value[:_PASSTHROUGH_STR_LIMIT]
+
+
 def _fresh_children(sessions, session_id):
     """Pure fresh-child classifier for the post-settle GET /session scan.
 
@@ -1397,8 +1414,8 @@ def _fresh_children(sessions, session_id):
                 created = 0
         rows.append((created, sid,
                      {"id": sid,
-                      "agent": entry.get("agent"),
-                      "title": entry.get("title")}))
+                      "agent": _passthrough_str(entry.get("agent")),
+                      "title": _passthrough_str(entry.get("title"))}))
     rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
     return [row[2] for row in rows]
 
