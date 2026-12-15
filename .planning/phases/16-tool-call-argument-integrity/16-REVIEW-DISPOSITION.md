@@ -83,6 +83,35 @@ TDD evidence: `.gsd/tdd-evidence/16-fix/` (committed with each RED/GREEN commit)
   `answers_file`-side note needed (`ANSWER_SCHEMA` requires only
   `session_id`/`form_id` — that hatch is fully schema-compliant).
 
+### S-16-B — Intermediate-component swap window between walk/resolve and open (security supplemental) — **fixed**
+
+- **Finding:** security audit supplemental S-16-B (low, TOCTOU residual of WR-02):
+  `os.O_NOFOLLOW` covers only the FINAL component; an intermediate directory
+  swapped to a symlink between the per-component walk / `resolve()` and the
+  re-traversing `os.open()` could redirect the read. Recorded in
+  `16-SECURITY-AUDIT.json` (re-dispatch audit, commit `e4c9dff`).
+- **RED:** `540113e` (test(16-fix): S-16-B RED — evidence `S-16-B-RED.txt`:
+  both named tests FAIL pre-fix — the swapped intermediate is followed and the
+  redirected read returns `ok`)
+- **GREEN (closing):** `1987b0c` (fix(16-fix): S-16-B — evidence
+  `S-16-B-GREEN.txt`: 77 passed / 1 skipped targeted run)
+- **Named tests:** `test_prompt_file_intermediate_swap_between_walk_and_open_rejected`,
+  `test_answers_file_intermediate_swap_between_walk_and_open_rejected`
+  (deterministic: the intermediate directory is swapped to a symlink inside the
+  `Path.resolve` hook — after the walk passes, before the open in the pre-fix
+  order)
+- **Fix:** `_read_payload_file` (`plugin/tools.py`) now opens FIRST — one
+  `os.open(expanded, O_RDONLY | O_NOFOLLOW)` fd on the literal path — and runs
+  validation AFTER the open: per-component symlink walk (WR-01 re-run), strict
+  resolve + regular-file check, and a NEW fd↔path inode identity check
+  (`os.fstat(fd)` vs `os.stat(resolved)`) that fails CLOSED on any swap.
+  Validation and read share ONE fd — no window between check and read; any
+  intermediate swap is rejected as a structured error before any side effect.
+  All prior guards intact (NUL/`..`/empty pre-FS rejection, strict UTF-8,
+  1 MB fstat cap + bounded cap+1 read, error-before-side-effect semantics).
+  Audit artefact updated in place: S-16-B `status: closed`,
+  `fixed_at_commit: 1987b0c`.
+
 ## Verification summary
 
 - **Full suite:** `env -u PYTHONPATH /usr/bin/python3 -m pytest tests/ -q` →
