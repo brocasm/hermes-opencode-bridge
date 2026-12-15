@@ -19,7 +19,7 @@ Source of truth: `.planning/` in this worktree. Todo cockpit = live session stat
 
 ## FU-2 — #16 tool_call JSON long/non-ASCII
 
-- Transmission state: **waiting** — transmitted after FU-1 settles (write sets overlap on `plugin/tools.py`/`schemas.py`; serialize).
+- Transmission state: **in-flight** (2026-12-15, PO instruction « push + PR et ensuite lance FU-2 » ; PR #18 #15 mergée = PO-owned, ouverte mergeable). Nouvel orchestrateur `gsd-orch-bridge16` sur le même worktree/branche (base locale = Phase 15 complète non mergée — divergence journalisée).
 - Next action: diagnose faulty layer (schema vs dispatcher) via `/gsd-debug` if root cause unclear, then spec → plan → execute.
 - Verification gate: >500-char accented `prompt_session` reaches agent intact; `answer_form` accented reason consumed; skill fallback updated.
 - PO gates reserved: none expected pre-merge.
