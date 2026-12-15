@@ -1,0 +1,41 @@
+{
+  "task": "16-03 Task 2 — cross-repo escalation (redirected to issue comment per PO decision)",
+  "posted_at": "2026-12-15T15:59:03Z",
+  "comment_id": 4718,
+  "comment_url": "https://gitea.grevire.dev/Grevire/hermes-opencode-bridge/issues/16#issuecomment-4718",
+  "issue": "https://gitea.grevire.dev/Grevire/hermes-opencode-bridge/issues/16",
+  "issue_number": 16,
+  "title": "Tool schema projection drops argument properties, losing long or non-ASCII tool_call arguments",
+  "owner": "Grevire",
+  "repo": "hermes-opencode-bridge",
+  "state": "open",
+  "transport": "gitea MCP via Code Mode tools.gitea.issue_write (method add_comment) + tools.gitea.issue_read (method get_comments) read-back",
+  "readback": {
+    "verified": true,
+    "total_comments_after": 5,
+    "matched_comment_id": 4718,
+    "body_length": 3566,
+    "no_backticks_angle_eq": true,
+    "plain_text_only": true
+  },
+  "anchors": [
+    "provider adapters/registry.py lines 792-799 — silent pass-through of unwrapped schemas",
+    "provider adapters/registry.py lines 979-992 — verbatim projection to the provider payload",
+    "provider adapters/anthropic_message_convert.py lines 21 and 134 — _EMPTY_SCHEMA substitution",
+    "tool_executor.py lines 181-192 — strict json.loads detector (detector, not the fault)"
+  ],
+  "po_decision": "Repo Grevire/hermes-agent does NOT exist on this Gitea instance (all repo-scoped MCP calls 404 'not found' while the same token reads Grevire/hermes-opencode-bridge fine). PO chose to escalate as a comment on issue 16 of Grevire/hermes-opencode-bridge, referencing Hermes core as the external layer.",
+  "followup": "Record finding 'no Grevire/hermes-agent repository exists on this Gitea instance' in 16-03 SUMMARY.md; if the Hermes core repo is provisioned later, mirror this record there.",
+  "bridge_side_evidence": {
+    "commits": ["1c0551d", "2405149"],
+    "wrapped_schemas": 14,
+    "file_params": ["prompt_file (prompt_session)", "answers_file (answer_form)"],
+    "artifacts": [
+      ".planning/phases/16-tool-call-argument-integrity/",
+      ".planning/debug/toolcall-json-parse-issue16.md",
+      "tests/test_schema_shape.py",
+      "tests/test_prompt_session.py",
+      "tests/test_answer_form.py"
+    ]
+  }
+}
