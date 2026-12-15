@@ -1114,17 +1114,17 @@ def test_prompt_integrity_long_accented_payload_roundtrip(monkeypatch):
     assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]["prompt"]["type"] == "string"
     # issue #16 guard: a long, multi-line, accented + emoji prompt must reach
     # `herdr agent prompt` byte-exact as a single argv token — never re-encoded,
-    # truncated, or shell-mangled. json.dumps(ensure_ascii=True) models the
-    # wire serialization the registry performs; the round-trip proves the
-    # code-point content survives, and the argv check proves the hand-off.
+    # truncated, or shell-mangled. The integrity guards are the schema-shape
+    # assertion above and the argv code-point/byte identity assertions below.
+    # IN-01: a json.dumps/json.loads self-roundtrip was removed — it cannot
+    # fail for any string and issue #16's failure occurred DOWNSTREAM of that
+    # layer (registry projection → Anthropic _EMPTY_SCHEMA → model emission),
+    # so the roundtrip proved nothing about the wire path it claimed to model.
     parts = ["l" * 97, "é", "é", "é", "中", "✓", "\n"] * 25
     prompt = "".join(parts)
     assert len(prompt) > 500  # >500 code points incl. accents + emoji
     assert len(prompt.encode("utf-8")) > len(prompt)  # multi-byte content
-    wire = json.dumps({"agent_name": "worker-1", "prompt": prompt},
-                      ensure_ascii=True)
-    params = json.loads(wire)  # round-trip identity (wire path of a tool_call)
-    assert params["prompt"] == prompt
+    params = {"agent_name": "worker-1", "prompt": prompt}
     fake = _install(monkeypatch, FakeHerdr(agents=[]))
     out = json.loads(tools.prompt_session(params))
     assert out["status"] == "ok"
