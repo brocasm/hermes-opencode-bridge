@@ -211,6 +211,28 @@ def test_answers_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
     assert calls == []
 
 
+def test_answers_file_rejects_symlinked_directory_component(monkeypatch, tmp_path):
+    # WR-01: symlink discipline applies to EVERY path component — a symlinked
+    # INTERMEDIATE directory must not redirect the read even when the final
+    # component is a regular file; zero POSTs.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    real = tmp_path / "real"
+    real.mkdir()
+    valid = real / "valid.json"
+    valid.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+    linkdir = tmp_path / "linkdir"
+    os.symlink(real, linkdir)
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(linkdir / "valid.json")}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "answers_file" in out["detail"]
+    assert calls == []
+
+
 def test_explicit_answers_wins_over_answers_file(monkeypatch, tmp_path):
     # D-08 precedence: explicit non-empty answers win; the file (even a
     # missing one) is never read.

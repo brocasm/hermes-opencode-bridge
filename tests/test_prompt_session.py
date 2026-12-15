@@ -1250,6 +1250,27 @@ def test_prompt_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
     assert fake.invocations == []
 
 
+def test_prompt_file_rejects_symlinked_directory_component(monkeypatch, tmp_path):
+    # WR-01: symlink discipline applies to EVERY path component — a symlinked
+    # INTERMEDIATE directory must not redirect the read even when the final
+    # component is a regular file (the docstring's "no redirect following"
+    # claim and T-16-04..T-16-06 reject redirect-following as a class).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    real = tmp_path / "real"
+    real.mkdir()
+    secret = real / "payload.txt"
+    secret.write_text("top-secret payload", encoding="utf-8")
+    linkdir = tmp_path / "linkdir"
+    os.symlink(real, linkdir)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(linkdir / "payload.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
 def test_prompt_explicit_wins_over_prompt_file(monkeypatch, tmp_path):
     # D-08 precedence: an explicit non-empty prompt wins and the file is
     # never read (a missing file must not matter).
