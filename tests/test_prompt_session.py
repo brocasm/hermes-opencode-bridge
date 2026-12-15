@@ -542,6 +542,28 @@ def test_settle_degraded_poll_keeps_last_observed_values(monkeypatch):
     assert len(fake.get_calls) == 4  # pre-prompt snapshot + 3 polls
 
 
+def test_settle_success_breaks_fast_path_before_deadline(monkeypatch):
+    # IN-01 pin: the settled fast-path must break out of the poll loop
+    # immediately. The dead `settled or` operand at the deadline check is
+    # removed as provably dead (settled=True is immediately followed by
+    # break, so it can never be True when the check runs) — this pin guards
+    # the invariant the removal relies on: a successful settle returns well
+    # before the deadline without burning the full window. Refactor pin:
+    # passes before AND after the removal (no behavior change → RED N/A).
+    import time as _time
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+    start = _time.monotonic()
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+    elapsed = _time.monotonic() - start
+    assert out["settled"] is True
+    assert out["state_change_seq_after"] == 11
+    assert elapsed < 1.0, f"settled fast-path waited {elapsed:.3f}s of a 2s window"
+    assert len(fake.get_calls) == 2  # pre-prompt snapshot + one successful poll
+
+
 # ---------------------------------------------------------------------------
 # Phase 15 plan 15-02 task 3: edge pins (before-None, poll failure,
 # session_id backfill/preserve, residual-race note) — Pitfall 2, SPEC
