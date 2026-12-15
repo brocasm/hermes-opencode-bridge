@@ -8,14 +8,14 @@ Source of truth: `.planning/` in this worktree. Todo cockpit = live session stat
 
 - Installed tree `/root/.hermes/plugins/hermes-opencode-bridge/` : `watcher.py` SHA == repo `plugin/watcher.py` (`f76f59d4`); `tools.py`/`README.md`/`COVERAGE.md` differ (installed older: 2074/283 l. vs repo 2230/306 l.). Gateway restarted 2026-12-15 07:17 (pid 353) — plugin loaded after that restart, so the live service is the installed tree as of 2026-12-12 10:10.
 - Phase 10 verification: `human_needed` 7/7 offline; live re-observation (E-27/E-29) still pending. Phase 13/14 in `origin/dev`.
-- `STATE.md` frontmatter is stale (says Phase 10 verifying, `state_head e606eab`) — orchestrator-owned reconciliation, not PM.
+- `STATE.md` frontmatter reconciled by PM 2026-12-15 (current_phase 15, state_head `6e83005`, progress 7/4/28/28) — voir entrée journal « réconciliation artefacts ».
 
 ## FU-1 — #15 prompt_session settle window
 
-- Transmission state: **in-flight** — launch issued at kickoff; exact session id + watcher handle recorded in `.planning/ORCHESTRATION_LOG.md` after launch proof.
-- Next action: orchestrator runs spec → discuss → plan → execute for #15 on the pinned worktree; PM verifies artifacts + commits on disk before disposition.
-- Verification gate: `state_change_seq_before/after`, `settled`, child enumeration at return time; suite floor held (≥373 passed / 16 skipped baseline from Phase 14 close on `origin/dev`); no duplicate prompt.
-- PO gates reserved: merge/PR/publish only. No PO decision needed to start.
+- Transmission state: **done** (executed 2026-12-15, orchestrator `gsd-orch-bridge15` / `ses_d8710f68affe5kfVxI9tc24L9s`, STOP propre seq 671).
+- Verification gate **passed on disk/Git (PM-checked)** : Phase 15 complete — spec `5a870c6`, CONTEXT `34ed211`, RESEARCH `3d83b6d`, plans `97deee4` + plan-check PASS `498ca0b`, 4 waves TDD (suite 373→385→398→409→410), verify **passed 6/6** `569a1fb`, review 0C/3W/2I `f81d047` → zéro-dette **8/8 fixed open: 0** `fba984a`, security **SECURED threats_open 0** `80a0ff8`/`bcb13a7`, Nyquist **validated** `947f1cd` (+gap `190e424`). Suite finale rejouée PM **418 passed / 16 skipped**, registre **14 outils**.
+- Next action: **PO-owned** — push + PR + merge, puis close Gitea #15 ; deploy repo→installed tree + gateway restart ; UAT live settle-window (manual-only consignés en VALIDATION). Aucun merge/push/PR fait par le PM ni l'orchestrateur.
+- PO gates reserved: merge/PR/publish + deploy (E-30 analogue).
 
 ## FU-2 — #16 tool_call JSON long/non-ASCII
 
