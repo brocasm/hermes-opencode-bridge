@@ -1,6 +1,7 @@
 import json
 import sys
 from pathlib import Path
+import httpx
 import pytest
 
 # Plugin source lives in the repo (plugin/) and is the source of truth; the
@@ -525,3 +526,238 @@ def test_note_documents_residual_race_and_observability_causality(monkeypatch):
         assert "residual race" in note
         assert "re-enumerate" in note
         assert "not prompt-specific" in note
+
+
+# ---------------------------------------------------------------------------
+# Phase 15 plan 15-03: fresh-child enumeration after the settle window
+# (WAKE-16/18, D-05/D-06/D-07). FakeHttp is the offline httpx.Client
+# stand-in injected via monkeypatched tools._client.build_client — it
+# records every request path and POST (the read-only proof asserts
+# fake.posts == [], tests/test_tree_watch.py precedent), serves a
+# configured /session payload (bare list or {"data": [...]}) or raises a
+# configured exception. The autouse _http_offline fixture keeps EVERY test
+# in this file offline: the post-settle child scan must never touch a real
+# server; individual tests install their own FakeHttp on top.
+# ---------------------------------------------------------------------------
+
+
+class FakeResponse:
+    """httpx.Response stand-in: raise_for_status honours the status code."""
+
+    def __init__(self, payload=None, status_code=200):
+        self._payload = payload
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            request = httpx.Request("GET", "http://fake/api/session")
+            raise httpx.HTTPStatusError(f"status {self.status_code}",
+                                        request=request, response=self)
+
+    def json(self):
+        return self._payload
+
+
+class FakeHttp:
+    """Offline recorder standing in for ``_client.build_client()``."""
+
+    def __init__(self, session_payload=None, raise_on_get=None,
+                 status_code=200, events=None):
+        # Default: an empty session list → zero fresh children → the scan
+        # resolves to child_enumeration "inconclusive" (never fabricates).
+        self.session_payload = [] if session_payload is None else session_payload
+        self.raise_on_get = raise_on_get
+        self.status_code = status_code
+        self.events = events  # optional shared event log ("scan" per GET /session)
+        self.get_paths = []
+        self.posts = []
+
+    def get(self, url, **kwargs):
+        self.get_paths.append(url)
+        if self.events is not None:
+            self.events.append("scan")
+        if self.raise_on_get is not None:
+            raise self.raise_on_get
+        return FakeResponse(self.session_payload, status_code=self.status_code)
+
+    def post(self, url, *args, **kwargs):
+        # Recorded, never silently served: the read-only proof asserts
+        # posts == [] — any write path fails the assertion.
+        self.posts.append(url)
+        return FakeResponse({}, status_code=200)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _install_http(monkeypatch, fake):
+    """Point ``tools._client.build_client`` at the recorder — never real HTTP."""
+    monkeypatch.setattr(tools._client, "build_client", lambda **kw: fake)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def _http_offline(monkeypatch):
+    """Default offline client for every test in this file (15-03): an empty
+    /session list. Tests that pin scan behaviour install their own FakeHttp."""
+    return _install_http(monkeypatch, FakeHttp())
+
+
+def _fresh_child_payload():
+    """One fresh child under ses_target (outcome absent → falsy → fresh)."""
+    return {"data": [
+        {"id": "ses_target", "agent": "root", "title": "parent", "created": 1},
+        {"id": "ses_child", "parentID": "ses_target", "agent": "worker",
+         "title": "delegated", "outcome": None, "created": 10},
+    ]}
+
+
+def test_fresh_children_newest_first_and_shape(monkeypatch):
+    # D-05/WAKE-16: fresh_children is [{id, agent, title}] (exactly those
+    # keys), newest created first with id-descending tiebreak; completed
+    # (truthy outcome) and foreign-parent entries are excluded; when found,
+    # child_enumeration is absent.
+    fake_http = _install_http(monkeypatch, FakeHttp(session_payload={"data": [
+        {"id": "ses_target", "agent": "root", "title": "parent", "created": 50},
+        {"id": "c_old", "parentID": "ses_target", "outcome": None,
+         "created": 100, "agent": "a", "title": "t1"},
+        {"id": "c_new", "parentID": "ses_target", "created": 300,
+         "agent": "b", "title": "t2"},  # outcome absent → falsy → fresh
+        {"id": "c_done", "parentID": "ses_target", "outcome": "succeeded",
+         "created": 400, "agent": "c", "title": "t3"},
+        {"id": "c_foreign", "parentID": "ses_other", "created": 500,
+         "agent": "d", "title": "t4"},
+    ]}))
+    _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert out["status"] == "ok"
+    assert out["fresh_children"] == [
+        {"id": "c_new", "agent": "b", "title": "t2"},
+        {"id": "c_old", "agent": "a", "title": "t1"},
+    ]
+    assert all(set(c) == {"id", "agent", "title"} for c in out["fresh_children"])
+    assert "child_enumeration" not in out
+    assert fake_http.get_paths == ["/session"]  # exactly one scan
+    assert fake_http.posts == []
+
+
+def test_single_fresh_child_is_still_an_array(monkeypatch):
+    # D-05 array-always pin (supersedes the SPEC edge-row object variant):
+    # one fresh child is still a one-element array.
+    _install_http(monkeypatch, FakeHttp(session_payload=_fresh_child_payload()))
+    _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert isinstance(out["fresh_children"], list)
+    assert len(out["fresh_children"]) == 1
+    assert out["fresh_children"][0] == {"id": "ses_child", "agent": "worker",
+                                        "title": "delegated"}
+
+
+def test_no_fresh_child_is_inconclusive(monkeypatch):
+    # SPEC empty / D-05: zero fresh children → child_enumeration
+    # "inconclusive" (never "no delegation", never an error); settle fields
+    # untouched; no fresh_children key.
+    _install_http(monkeypatch, FakeHttp(session_payload={"data": [
+        {"id": "ses_target", "agent": "root", "title": "parent", "created": 1},
+        {"id": "c_done", "parentID": "ses_target", "outcome": "succeeded",
+         "created": 2, "agent": "c", "title": "t"},
+        {"id": "c_foreign", "parentID": "ses_other", "created": 3,
+         "agent": "d", "title": "t"},
+    ]}))
+    _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert out["status"] == "ok"
+    assert out["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in out
+    assert out["settled"] is True  # settle fields unaffected
+
+
+def test_child_scan_failure_is_inconclusive(monkeypatch):
+    # SPEC unclassified-3 / D-05: scan failure (client build/get/raise) →
+    # child_enumeration "inconclusive", status ok, no exception, settled
+    # unchanged — never an error, never "no delegation".
+    _install_http(monkeypatch, FakeHttp(raise_on_get=httpx.ConnectError("boom")))
+    _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert out["status"] == "ok"
+    assert out["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in out
+    assert out["settled"] is True
+
+
+def test_fresh_children_filters_outcome_and_parent_mismatch(monkeypatch):
+    # D-05 defensive matrix (T-15-11): malformed/non-dict entries, missing
+    # or non-str parentID, empty parentID, foreign parent, truthy outcomes,
+    # missing/empty id, parent-itself entry — all excluded; the one fresh
+    # entry with outcome "" (falsy) qualifies; nothing ever raises.
+    _install_http(monkeypatch, FakeHttp(session_payload={"data": [
+        "not-a-dict",
+        42,
+        {"id": "ses_target", "parentID": "ses_target", "agent": "root"},  # parent itself
+        {"agent": "noparent", "title": "missing parentID"},
+        {"id": "bad_pid", "parentID": 123, "agent": "x"},          # non-str parentID
+        {"id": "empty_pid", "parentID": "", "agent": "x"},          # empty parentID
+        {"id": "foreign", "parentID": "ses_other", "agent": "x"},  # another session
+        {"id": "done", "parentID": "ses_target", "outcome": "succeeded", "agent": "x"},
+        {"id": "failed", "parentID": "ses_target", "outcome": "failed", "agent": "x"},
+        {"parentID": "ses_target", "agent": "no-id"},               # id missing
+        {"id": "", "parentID": "ses_target", "agent": "empty-id"},  # id empty
+        {"id": "c_fresh", "parentID": "ses_target", "outcome": "",
+         "agent": "worker", "title": "fresh", "created": 7},        # falsy outcome → fresh
+    ]}))
+    _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert out["status"] == "ok"
+    assert out["fresh_children"] == [{"id": "c_fresh", "agent": "worker",
+                                      "title": "fresh"}]
+
+
+def test_child_scan_supports_bare_list_and_data_wrapper(monkeypatch):
+    # Pattern 4 defensive unwrap: a bare JSON list and a {"data": [...]}
+    # wrapper carrying the same fresh child produce the same fresh_children.
+    child = {"id": "ses_child", "parentID": "ses_target", "agent": "worker",
+             "title": "delegated", "outcome": None, "created": 10}
+    _install_http(monkeypatch, FakeHttp(session_payload=[child]))
+    _install(monkeypatch, FakeHerdr())
+    bare = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    _install_http(monkeypatch, FakeHttp(session_payload={"data": [child]}))
+    _install(monkeypatch, FakeHerdr())
+    wrapped = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 500}))
+    assert bare["fresh_children"] == wrapped["fresh_children"] == [
+        {"id": "ses_child", "agent": "worker", "title": "delegated"}]
+
+
+def test_child_scan_failure_does_not_affect_settled(monkeypatch):
+    # SPEC unclassified-3: settled happy path + scan failure → settled stays
+    # True, seq strictly advanced, child_enumeration "inconclusive".
+    _install_http(monkeypatch, FakeHttp(raise_on_get=httpx.ConnectError("boom")))
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_target",
+         "prompt": "hi", "settle_timeout_ms": 2000}))
+    assert out["status"] == "ok"
+    assert out["settled"] is True
+    assert out["state_change_seq_after"] > out["state_change_seq_before"]
+    assert out["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in out
+    assert len(fake.prompt_calls) == 1
+
