@@ -192,7 +192,8 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
     - symlinks are rejected in ANY path component (no redirect following —
       WR-01: an intermediate symlinked directory does not redirect the read);
     - the path must resolve (strictly) to an existing regular file;
-    - size is capped at ``_PAYLOAD_FILE_MAX_BYTES``;
+    - size is capped at ``_PAYLOAD_FILE_MAX_BYTES`` (checked via fstat on the
+      open fd + a bounded read — WR-02: no stat→read TOCTOU window);
     - content must decode as strict UTF-8 and is returned VERBATIM (no strip).
 
     Error details name ``param_name`` but never dump file content.
@@ -214,16 +215,40 @@ def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | Non
         if not resolved.is_file():
             return None, (f"{param_name}: payload source must be a regular "
                           f"file ({raw_path})")
-        size = resolved.stat().st_size
     except OSError as e:
         return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
-    if size > _PAYLOAD_FILE_MAX_BYTES:
+    # WR-02: validate-and-read collapses into ONE open. O_NOFOLLOW closes the
+    # symlink-swap window (the fd cannot be re-pointed after open); fstat +
+    # the bounded read below close the stat→read cap race — a file that grows
+    # after the size check is rejected, never read unbounded into memory.
+    try:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    try:
+        size = os.fstat(fd).st_size
+        if size > _PAYLOAD_FILE_MAX_BYTES:
+            return None, (f"{param_name}: payload file exceeds the "
+                          f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
+        # Bounded read: at most cap+1 bytes. Overflow is rejected, so the
+        # cap holds even if the file grew between fstat and read.
+        limit = _PAYLOAD_FILE_MAX_BYTES + 1
+        chunks = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    finally:
+        os.close(fd)
+    if len(data) > _PAYLOAD_FILE_MAX_BYTES:
         return None, (f"{param_name}: payload file exceeds the "
                       f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
-    try:
-        data = resolved.read_bytes()
-    except OSError as e:
-        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
     try:
         return data.decode("utf-8"), None
     except UnicodeDecodeError:

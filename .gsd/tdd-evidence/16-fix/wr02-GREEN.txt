@@ -1,0 +1,6 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py tests/test_answer_form.py tests/test_schema_shape.py -q
+DATE: 2026-12-15T16:26:26Z
+TARGET: WR-02 GREEN — one atomic open (O_NOFOLLOW) + fstat cap check + bounded cap+1 fd read; WR-02 RED tests pass + full file-param regression surface
+EXPECTED: zero exit, all pass
+.............................................................s.........  [100%]
+70 passed, 1 skipped in 2.65s
