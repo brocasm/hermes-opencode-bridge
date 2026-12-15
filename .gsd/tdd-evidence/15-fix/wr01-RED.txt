@@ -1,0 +1,51 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________ test_settle_hung_poll_timeout_clamped_to_remaining_window ___________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7ea0111e9640>
+
+    def test_settle_hung_poll_timeout_clamped_to_remaining_window(monkeypatch):
+        # WR-01 / S-15-C: a hung herdr poll must not block past the settle bound.
+        # The per-poll subprocess timeout is clamped to the remaining window
+        # (min(10.0, max(0.05, deadline - now))); the fake simulates the hang by
+        # sleeping the granted timeout and raising TimeoutExpired. A poll that
+        # outlives the window still returns within the bound.
+        import time as _time
+        fake = _install(monkeypatch, FakeHerdr(
+            get_seq=10,
+            post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+        calls = []
+        real_run = fake.run
+    
+        def hanging_run(argv, **kwargs):
+            calls.append((list(argv), kwargs.get("timeout")))
+            granted = kwargs.get("timeout")
+            if (granted is not None and fake._prompted
+                    and len(argv) > 2 and argv[2] == "get"):
+                _time.sleep(min(0.25, granted))  # simulate the hung RPC
+                raise tools.subprocess.TimeoutExpired(cmd=argv, timeout=granted)
+            return real_run(argv, **kwargs)
+    
+        monkeypatch.setattr(tools.subprocess, "run", hanging_run)
+        start = _time.monotonic()
+        out = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+        elapsed = _time.monotonic() - start
+        assert out["status"] == "ok"
+        assert out["settled"] is False
+        assert elapsed < 0.120 + 0.25, f"hung poll outlived the bound: {elapsed:.3f}s"
+        gets = [(a, t) for a, t in calls if a[1:3] == ["agent", "get"]]
+        assert len(gets) >= 2  # pre-prompt snapshot + at least one hung poll
+        pre_timeout, poll_timeouts = gets[0][1], [t for _, t in gets[1:]]
+        assert pre_timeout == 10.0  # snapshot outside the window keeps the 10s RPC timeout
+        for t in poll_timeouts:
+            assert t is not None
+>           assert 0.05 <= t <= 0.15, f"poll timeout {t} not clamped to remaining window"
+E           AssertionError: poll timeout 10.0 not clamped to remaining window
+E           assert 10.0 <= 0.15
+
+tests/test_prompt_session.py:490: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_settle_hung_poll_timeout_clamped_to_remaining_window - AssertionError: poll timeout 10.0 not clamped to remaining window
+assert 10.0 <= 0.15
+1 failed in 0.45s
