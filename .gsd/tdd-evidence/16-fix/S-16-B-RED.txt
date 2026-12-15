@@ -1,0 +1,101 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py::test_prompt_file_intermediate_swap_between_walk_and_open_rejected tests/test_answer_form.py::test_answers_file_intermediate_swap_between_walk_and_open_rejected -q
+DATE: 2026-12-15T17:33:13Z
+TARGET: S-16-B RED — intermediate-component swap window between the per-component symlink walk / resolve() and the re-traversing os.open() (O_NOFOLLOW covers only the FINAL component). Simulated deterministically: the intermediate directory is swapped to a symlink inside the Path.resolve hook (after the walk passes, before the open in the pre-fix order).
+EXPECTED: non-zero exit — pre-fix code follows the swapped intermediate and returns 'ok' with the redirected content
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+______ test_prompt_file_intermediate_swap_between_walk_and_open_rejected _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f1550b92c90>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-52/test_prompt_file_intermediate_0')
+
+    def test_prompt_file_intermediate_swap_between_walk_and_open_rejected(monkeypatch, tmp_path):
+        # S-16-B: TOCTOU residual of WR-02 — the intermediate-component swap
+        # window. The per-component walk and resolve() run BEFORE the re-traversing
+        # os.open(), and O_NOFOLLOW only covers the FINAL component: an intermediate
+        # directory swapped to a symlink in that window could redirect the read.
+        # Simulated deterministically: the swap happens inside the Path.resolve
+        # hook (after the walk has passed, before the open in the pre-fix order).
+        # The read must NEVER follow the swapped intermediate — structured error
+        # naming prompt_file, zero herdr calls.
+        import pathlib
+        import shutil
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        payload = sub / "payload.txt"
+        payload.write_text("original", encoding="utf-8")
+        evil = tmp_path / "evil"
+        evil.mkdir()
+        (evil / "payload.txt").write_text("evil-redirected", encoding="utf-8")
+        real_resolve = pathlib.Path.resolve
+        swapped = {"done": False}
+    
+        def resolve_then_swap(self, *a, **kw):
+            if not swapped["done"] and self == payload:
+                swapped["done"] = True
+                # Race: intermediate directory swapped to a symlink at resolve time.
+                shutil.rmtree(sub)
+                os.symlink(evil, sub)
+            return real_resolve(self, *a, **kw)
+    
+        monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(payload),
+                                               "settle_timeout_ms": 200}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_prompt_session.py:1366: AssertionError
+______ test_answers_file_intermediate_swap_between_walk_and_open_rejected ______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f1550be96d0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-52/test_answers_file_intermediate0')
+
+    def test_answers_file_intermediate_swap_between_walk_and_open_rejected(monkeypatch, tmp_path):
+        # S-16-B: TOCTOU residual of WR-02 — the intermediate-component swap
+        # window (answers_file side). An intermediate directory swapped to a
+        # symlink between the validation walk and the re-traversing open must not
+        # redirect the read. Simulated deterministically inside the Path.resolve
+        # hook; structured error naming answers_file, ZERO POSTs.
+        import pathlib
+        import shutil
+        calls, state = _mock_form_client(monkeypatch, pending=[
+            {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+             "fields": [{"id": "q", "label": "Q"}]}])
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        answers = sub / "answers.json"
+        answers.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+        evil = tmp_path / "evil"
+        evil.mkdir()
+        (evil / "answers.json").write_text(json.dumps({"q": "evil"}), encoding="utf-8")
+        real_resolve = pathlib.Path.resolve
+        swapped = {"done": False}
+    
+        def resolve_then_swap(self, *a, **kw):
+            if not swapped["done"] and self == answers:
+                swapped["done"] = True
+                # Race: intermediate directory swapped to a symlink at resolve time.
+                shutil.rmtree(sub)
+                os.symlink(evil, sub)
+            return real_resolve(self, *a, **kw)
+    
+        monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+        out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                            "form_id": "form_1",
+                                            "answers_file": str(answers)}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_answer_form.py:269: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_prompt_file_intermediate_swap_between_walk_and_open_rejected
+FAILED tests/test_answer_form.py::test_answers_file_intermediate_swap_between_walk_and_open_rejected
+2 failed in 0.16s

@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 import httpx
@@ -156,12 +157,15 @@ def test_schema_declares_prompt_session_contract():
     # required stay unchanged.
     schema = schemas.PROMPT_SESSION_SCHEMA
     assert schema["type"] == "object"
-    assert set(schema["properties"]) == {"agent_name", "session_id", "prompt",
-                                         "settle_timeout_ms"}
-    assert schema["required"] == ["prompt"]
-    assert schema["properties"]["prompt"]["type"] == "string"
+    props = schema["parameters"]["properties"]
+    # Plan 16-02 (D-08): the sanctioned optional `prompt_file` property is
+    # the ONE permitted content addition; every other pin is unchanged.
+    assert set(props) == {"agent_name", "session_id", "prompt", "prompt_file",
+                          "settle_timeout_ms"}
+    assert schema["parameters"]["required"] == ["prompt"]
+    assert props["prompt"]["type"] == "string"
     # The prompt is documented as the verbatim instruction (multi-line safe).
-    assert "verbatim" in schema["properties"]["prompt"]["description"]
+    assert "verbatim" in props["prompt"]["description"]
 
 
 def test_prompt_required_non_empty(monkeypatch):
@@ -433,7 +437,7 @@ def test_settle_timeout_ms_upper_clamp_rejects_before_herdr(monkeypatch):
 def test_settle_schema_exposes_default_3000():
     # D-02 additive schema: settle_timeout_ms integer default 3000 with a
     # non-empty description; existing properties and required unchanged.
-    props = schemas.PROMPT_SESSION_SCHEMA["properties"]
+    props = schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]
     settle = props["settle_timeout_ms"]
     assert settle["type"] == "integer"
     assert settle["default"] == 3000
@@ -441,7 +445,7 @@ def test_settle_schema_exposes_default_3000():
     assert props["agent_name"]["type"] == "string"
     assert props["session_id"]["type"] == "string"
     assert props["prompt"]["type"] == "string"
-    assert schemas.PROMPT_SESSION_SCHEMA["required"] == ["prompt"]
+    assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["required"] == ["prompt"]
 
 
 def test_settle_elapsed_within_bound(monkeypatch):
@@ -1101,3 +1105,319 @@ def test_prompt_session_never_posts_to_rest_api(monkeypatch):
     assert fake_http.get_paths == ["/session"]
     assert not any("/prompt" in p or "/session/" in p for p in fake_http.get_paths), \
         f"REST prompt/session-route shape requested: {fake_http.get_paths!r}"
+
+
+def test_prompt_integrity_long_accented_payload_roundtrip(monkeypatch):
+    # issue #16 guard: the schema must expose prompt as a string under
+    # parameters (schema-guided emission guard, TGATE-01/D-01 — fails RED
+    # today because no schema has a parameters wrapper yet).
+    assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]["prompt"]["type"] == "string"
+    # issue #16 guard: a long, multi-line, accented + emoji prompt must reach
+    # `herdr agent prompt` byte-exact as a single argv token — never re-encoded,
+    # truncated, or shell-mangled. The integrity guards are the schema-shape
+    # assertion above and the argv code-point/byte identity assertions below.
+    # IN-01: a json.dumps/json.loads self-roundtrip was removed — it cannot
+    # fail for any string and issue #16's failure occurred DOWNSTREAM of that
+    # layer (registry projection → Anthropic _EMPTY_SCHEMA → model emission),
+    # so the roundtrip proved nothing about the wire path it claimed to model.
+    parts = ["l" * 97, "é", "é", "é", "中", "✓", "\n"] * 25
+    prompt = "".join(parts)
+    assert len(prompt) > 500  # >500 code points incl. accents + emoji
+    assert len(prompt.encode("utf-8")) > len(prompt)  # multi-byte content
+    params = {"agent_name": "worker-1", "prompt": prompt}
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session(params))
+    assert out["status"] == "ok"
+    calls = fake.prompt_calls
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[:3] == ["herdr", "agent", "prompt"]
+    assert argv[4] == prompt  # code-point equality
+    assert argv[4].encode("utf-8") == prompt.encode("utf-8")  # byte equality
+    assert len(argv[4]) == len(prompt)
+
+    # Short accented companion rides the same path identically (TGATE-01).
+    short_prompt = "résumé ✓\nsecond line"
+    fake2 = _install(monkeypatch, FakeHerdr(agents=[]))
+    out2 = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": short_prompt}))
+    assert out2["status"] == "ok"
+    assert fake2.prompt_calls[0][4] == short_prompt
+
+    # Empty/null prompts rejected before any herdr invocation (unchanged gate).
+    fake3 = FakeHerdr(agents=[])
+    monkeypatch.setattr(tools.subprocess, "run", fake3.run)
+    for bad in ({}, {"prompt": ""}, {"prompt": "   "}, {"prompt": None}):
+        out3 = json.loads(tools.prompt_session(
+            {"agent_name": "worker-1", **bad}))
+        assert out3["status"] == "error"
+        assert out3["detail"] == "prompt must be a non-empty string"
+    assert fake3.invocations == []
+
+
+# --- TGATE-03 escape hatch: prompt_file (plan 16-02, D-07/D-08/D-09) -------
+# Payload longer than the 500-code-point issue threshold, accented, with an
+# emoji and a trailing newline: exact code-point/byte identity must survive
+# the disk read and arrive as the SINGLE herdr agent-prompt argv token.
+_PROMPT_FILE_PAYLOAD = ("rapport d'activité été 🚀 — café, façade, résumé " * 12) + "\n"
+
+
+def test_prompt_file_reads_payload_verbatim(monkeypatch, tmp_path):
+    payload = _PROMPT_FILE_PAYLOAD
+    assert len(payload) >= 500  # issue #16 threshold guard
+    p = tmp_path / "prompt.txt"
+    p.write_text(payload, encoding="utf-8")
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(p),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    # Exact identity: code points AND UTF-8 bytes, trailing newline included.
+    assert fake.prompt_calls[0][4] == payload
+    assert fake.prompt_calls[0][4].encode("utf-8") == payload.encode("utf-8")
+
+
+def test_prompt_file_missing_returns_error_no_herdr(monkeypatch, tmp_path):
+    # D-07: a missing payload file is a structured error, never silent success.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(tmp_path / "does-not-exist.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_empty_returns_error_no_herdr(monkeypatch, tmp_path):
+    # SPEC Edge Coverage empty/TGATE-03: empty AND whitespace-only files both
+    # error (the existing non-empty guard applies to the READ content) with
+    # zero herdr invocations.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    whitespace = tmp_path / "whitespace.txt"
+    whitespace.write_text("   \n", encoding="utf-8")
+    for p in (empty, whitespace):
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(p),
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+    assert fake.invocations == []
+
+
+def test_prompt_file_unreadable_non_utf8_or_directory_returns_error_no_herdr(monkeypatch, tmp_path):
+    # D-09: invalid UTF-8 bytes and directory targets are structured errors,
+    # never herdr calls.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"\xff\xfe bad")
+    for target in (str(bad), str(tmp_path)):
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": target,
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+        assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
+    # D-09 / T-16-04: a `..` component is rejected BEFORE resolution even
+    # though the target exists, and symlinks are rejected outright.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    secret = sub / "secret.txt"
+    secret.write_text("top-secret payload", encoding="utf-8")
+    traversal = str(tmp_path / "sub" / ".." / "secret.txt")
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": traversal,
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    link = tmp_path / "link.txt"
+    os.symlink(secret, link)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(link),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_rejects_symlinked_directory_component(monkeypatch, tmp_path):
+    # WR-01: symlink discipline applies to EVERY path component — a symlinked
+    # INTERMEDIATE directory must not redirect the read even when the final
+    # component is a regular file (the docstring's "no redirect following"
+    # claim and T-16-04..T-16-06 reject redirect-following as a class).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    real = tmp_path / "real"
+    real.mkdir()
+    secret = real / "payload.txt"
+    secret.write_text("top-secret payload", encoding="utf-8")
+    linkdir = tmp_path / "linkdir"
+    os.symlink(real, linkdir)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(linkdir / "payload.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_growth_after_stat_cannot_defeat_cap(monkeypatch, tmp_path):
+    # WR-02: TOCTOU cap race — the file grows between the cap check and the
+    # read. The bounded fd read (fstat on the open fd + at most cap+1 bytes)
+    # must still reject the oversize payload, never read it unbounded into
+    # memory. Simulated deterministically: Path.stat lies about the size
+    # (concurrent growth after the check); the real file stays oversize.
+    import types
+    import pathlib
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * (tools._PAYLOAD_FILE_MAX_BYTES + 10))
+    real_stat = pathlib.Path.stat
+
+    def lying_stat(self, *a, **kw):
+        st = real_stat(self, *a, **kw)
+        # A stat-based cap check sees a tiny size; the fd-based check does not.
+        return types.SimpleNamespace(st_size=1, st_mode=st.st_mode)
+
+    monkeypatch.setattr(pathlib.Path, "stat", lying_stat)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(big),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert "limit" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_symlink_swap_between_resolve_and_open_rejected(monkeypatch, tmp_path):
+    # WR-02: symlink swap between resolve and read — O_NOFOLLOW on the open
+    # must reject the swapped link instead of silently following it. The file
+    # is a regular file at check time; the swap happens inside resolve().
+    import pathlib
+    payload = tmp_path / "payload.txt"
+    payload.write_text("original", encoding="utf-8")
+    target = tmp_path / "target.txt"
+    target.write_text("swapped-secret", encoding="utf-8")
+    real_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def resolve_then_swap(self, *a, **kw):
+        r = real_resolve(self, *a, **kw)
+        if not swapped["done"] and self.name == "payload.txt":
+            payload.unlink()
+            os.symlink(target, payload)
+            swapped["done"] = True
+        return r
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(payload),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_intermediate_swap_between_walk_and_open_rejected(monkeypatch, tmp_path):
+    # S-16-B: TOCTOU residual of WR-02 — the intermediate-component swap
+    # window. The per-component walk and resolve() run BEFORE the re-traversing
+    # os.open(), and O_NOFOLLOW only covers the FINAL component: an intermediate
+    # directory swapped to a symlink in that window could redirect the read.
+    # Simulated deterministically: the swap happens inside the Path.resolve
+    # hook (after the walk has passed, before the open in the pre-fix order).
+    # The read must NEVER follow the swapped intermediate — structured error
+    # naming prompt_file, zero herdr calls.
+    import pathlib
+    import shutil
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    payload = sub / "payload.txt"
+    payload.write_text("original", encoding="utf-8")
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "payload.txt").write_text("evil-redirected", encoding="utf-8")
+    real_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def resolve_then_swap(self, *a, **kw):
+        if not swapped["done"] and self == payload:
+            swapped["done"] = True
+            # Race: intermediate directory swapped to a symlink at resolve time.
+            shutil.rmtree(sub)
+            os.symlink(evil, sub)
+        return real_resolve(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(payload),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_size_cap_boundary_and_oversize(monkeypatch, tmp_path):
+    # WR-03: the 1 MB cap is an advertised contract path (README: oversize
+    # paths return a structured error with ZERO herdr calls). Boundary:
+    # exactly-at-cap is ACCEPTED (payload delivered verbatim); cap+1 is a
+    # structured error naming prompt_file + the limit, with no herdr call.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    at_cap = tmp_path / "at-cap.txt"
+    at_cap.write_bytes(b"a" * tools._PAYLOAD_FILE_MAX_BYTES)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(at_cap),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    assert fake.prompt_calls[0][4] == "a" * tools._PAYLOAD_FILE_MAX_BYTES
+    over = tmp_path / "over-cap.txt"
+    over.write_bytes(b"a" * (tools._PAYLOAD_FILE_MAX_BYTES + 1))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(over),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert "limit" in out["detail"]
+    assert len(fake.prompt_calls) == 1  # oversize file: no herdr call
+
+
+def test_prompt_file_nul_byte_path_rejected_no_herdr(monkeypatch, tmp_path):
+    # WR-03: the NUL-byte path guard is an advertised contract path — a path
+    # containing \x00 is a structured error naming prompt_file BEFORE any
+    # filesystem access and any herdr call (zero invocations).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    good = tmp_path / "good.txt"
+    good.write_text("payload", encoding="utf-8")
+    nul_path = str(good) + "\x00.txt"
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": nul_path,
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_explicit_wins_over_prompt_file(monkeypatch, tmp_path):
+    # D-08 precedence: an explicit non-empty prompt wins and the file is
+    # never read (a missing file must not matter).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt": "explicit prompt",
+                                           "prompt_file": str(tmp_path / "does-not-exist.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    assert fake.prompt_calls[0][4] == "explicit prompt"
+

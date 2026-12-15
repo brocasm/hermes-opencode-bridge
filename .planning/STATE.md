@@ -2,20 +2,20 @@
 gsd_state_version: "1.0"
 milestone: v1.1
 milestone_name: Session Wake & Resume
-current_phase: 15
-current_phase_name: Prompt Settle Window
+current_phase: 16
+current_phase_name: Tool-Call Argument Integrity
 status: executing
-stopped_at: Phase 15 complete (4 waves TDD + verify passed + review disposition open:0 + security SECURED + Nyquist validated) — FU-1 #15 done, ready for PO merge; FU-2 #16 next
-last_updated: "2026-12-15T11:58:00.000Z"
+stopped_at: "Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase"
+last_updated: "2026-12-15T15:09:03.595Z"
 last_activity: 2026-12-15
-last_activity_desc: Phase 15 complete — prompt_session settle window (WAKE-14..19 Complete), suite 418 passed / 16 skipped, tool count 14; reconciliation PM 2026-12-15 (ROADMAP/REQUIREMENTS/STATE aligned on disk truth)
-state_head: 6e8300533953d9a224c487cc9760278717038fec
+last_activity_desc: Phase 16 execution started
+state_head: 380fb3d689d3b1f0009946ab8872219da881c7db
 progress:
-  total_phases: 7
-  completed_phases: 4
-  total_plans: 28
+  total_phases: 8
+  completed_phases: 8
+  total_plans: 31
   completed_plans: 28
-  percent: 100
+  percent: 90
 ---
 
 # Project State
@@ -25,14 +25,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-05)
 
 **Core value:** Hermes orchestrates OpenCode sessions and GSD workflows end-to-end without manual intervention, escalating with sourced recommendations only when confidence is low.
-**Current focus:** Phase 15 — Prompt Settle Window (complete 2026-12-15; next: FU-2 #16)
+**Current focus:** Phase 16 — Tool-Call Argument Integrity
 
 ## Current Position
 
-Phase: 15 — Prompt Settle Window
-Plan: 4/4 complete
-Status: Complete — verify passed (6/6), review disposition open: 0 (8/8 fixed), security SECURED (threats_open 0), Nyquist validated; suite 418 passed / 16 skipped, tool count 14. Merge/push/PR = PO-owned.
-Last activity: 2026-12-15 — Phase 15 complete; PM reconciliation (ROADMAP Phase 13/14/15 rows, Progress table, REQUIREMENTS traceability WAKE-15/16, this frontmatter) aligned on disk truth
+Phase: 16 (Tool-Call Argument Integrity) — EXECUTING
+Plan: 1 of 3
+Status: Executing Phase 16
+Last activity: 2026-12-15 — Phase 16 execution started
 Note: Re-verification GREEN offline (2026-12-09T21:52:53Z, verdict human_needed 7/7, gaps_remaining [], regressions []) — phase gate NOT closed: status routes to /gsd-verify-work 10 (human UAT, then re-run verify until passed). Five human items (never automated, never claimed done): (1) installed-tree sync + `hermes gateway restart` from a shell OUTSIDE the gateway process (E-30) + `hermes gateway status`; (2) A1 safe-class field observation → pin SAFE_CLASS_PINNED=True with the observed allowlist (currently False at watcher.py L1006 — legitimate deny-all, GATE-01 auto-answer inert); (3) WAKE-09 live recovery re-probe (A2: 0 replayable entries observed at execution-time probe); (4) E-27/E-29 live gate-criterion re-observation after reload (mechanism CLOSED offline, named acceptance tests green); (5) live opt-in suites post-reload (16 skips → passes; TEST-03/Phase-12 scope). #2388 revert condition met (gap closure + green re-verification) → all six phase-10 requirement IDs flipped back to Complete (WAKE-07/GATE-01 = the two gap IDs; WAKE-08/09/10/11 were verified at 5/7 prior and their "Gaps Found" rows were stale from the blanket revert — verifier Requirements Coverage: all six ✓ SATISFIED). Carried-over review findings (old WR-01..03, IN-01..05; new IN-01/02/04 DEFERRED, IN-03 ACCEPTED) dispositioned in 10-REVIEW-DISPOSITION.md — follow-up review/fix lane decision needed before phase close (no gate impact). History: gap-closure waves 1-3 executed 2026-12-09 (10-09 corroboration, 10-10 arm-boundary suppression, 10-11 CLI argv repair); 10-10 carries a recorded TDD process deviation (bundled test+feat commits, no `.gsd/tdd-evidence/10-10/`); 10-11 held the TDD discipline (evidence `.gsd/tdd-evidence/10-11/`, one Rule-3 deviation).
 CAVEAT (E-27, mechanism CLOSED offline — live pending): a live tree-watch test after 10-04 woke spuriously on a replayed `permission.asked` from an already-terminal child while the arm-time sweep correctly reported `permissions: 0` — the sweep is exonerated, the defect was in the event-replay/cursor path (WAKE-07/10-01, WAKE-09/10-07). The pilot's phase-gate criterion (MAIN-COURANTE.md, `b4e0dc3`): arming a tree watch on a root whose child has a recent permission must produce NO wake. Mechanism CLOSED offline — wake-time corroboration (10-09) + arm-boundary suppression (10-10; named two-clause acceptance test; commits `6cb9713`/`dc5f15e`/`bc3257f`) + review regressions CR-01/WR-01..04 fixed @ dd71f68; re-verification confirms Truth 1 ✓ VERIFIED. LIVE re-observation remains human item 4 after `hermes gateway restart` — never claim live. Interim supervision per the pilot: SSE `--until done` on the active child + `STATE.md` inotify + liveness probe; no `blocked` tree watch armed on the root.
 
@@ -191,6 +191,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-12T14:30:00.000Z
-Stopped at: Phase 14 complete, ready to verify Phase 10
-Resume file: .planning/phases/14-read-only-session-messages-tool/14-01-PLAN.md
+Last session: 2026-12-15T14:28:14.300Z
+Stopped at: Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase
+Resume file: .planning/phases/16-tool-call-argument-integrity/16-CONTEXT.md

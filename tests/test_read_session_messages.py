@@ -122,11 +122,11 @@ def _call(monkeypatch, payload, params, status=200):
 
 def test_schema_declares_doe01_parameters():
     s = schemas.READ_SESSION_MESSAGES_SCHEMA
-    props = s["properties"]
+    props = s["parameters"]["properties"]
     assert set(props.keys()) == {"session_id", "limit", "role",
                                  "last_text_only", "include_tool_parts",
                                  "full_text"}
-    assert s["required"] == ["session_id"]
+    assert s["parameters"]["required"] == ["session_id"]
     assert props["limit"]["default"] == 5
     assert props["role"]["default"] == "all"
     assert props["last_text_only"]["default"] is False

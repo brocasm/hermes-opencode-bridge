@@ -1,0 +1,14 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -k "parameters_wrapper or content_identity or name_list or prompt_integrity or accented_reason" -q  (selection) + env -u PYTHONPATH /usr/bin/python3 -m pytest tests/ -q  (full suite)
+DATE: 2026-12-15T15:16:30Z
+TARGET: GREEN — all 14 schemas wrapped in parameters; RED guards now passing
+EXPECTED: 6 passed (selection); 424 passed / 16 skipped (full suite; baseline 418/16 + 6 new)
+
+== Task-1 selection ==
+......                                                                   [100%]
+6 passed, 51 deselected in 0.12s
+
+== Full suite tail ==
+........................................................................ [ 98%]
+.......s                                                                 [100%]
+424 passed, 16 skipped in 32.48s
+EXIT=0

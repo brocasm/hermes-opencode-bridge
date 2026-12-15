@@ -137,6 +137,7 @@ Plans:
 - [x] **Phase 13: Wake Classification Correctness** - Parent-supervising detection and stale-idle-after-re-prompt fix (completed 2026-12-12)
 - [x] **Phase 14: Read-Only Session Messages Tool** - `read_session_messages` tool (GET-only, DOE-01..08; Gitea #10) (completed 2026-12-12)
 - [x] **Phase 15: Prompt Settle Window** - `prompt_session` (herdr) returns only after the dispatch is observable (bounded settle window; Gitea #15) (completed 2026-12-15)
+- [x] **Phase 16: Tool-Call Argument Integrity** - long/non-ASCII arguments to `prompt_session`/`answer_form` reach the handler intact; bridge-side file/stdin helper removes the scratch-script workaround (Gitea #16) (completed 2026-12-15)
 
 ## Phase Details
 
@@ -289,6 +290,30 @@ Plans:
 - [x] 15-03-PLAN.md — Fresh-child enumeration, inconclusive degradation and read-only request log (WAKE-16, WAKE-18, WAKE-15)
 - [x] 15-04-PLAN.md — Docs, coverage ledger, herdr-only contract test and final gates (WAKE-19, WAKE-18, WAKE-17)
 
+### Phase 16: Tool-Call Argument Integrity
+**Mode:** mvp
+**Goal:** Long (>500 chars) and non-ASCII (accented) arguments to `prompt_session`/`answer_form` reach the plugin handlers intact through the Hermes tool_call path, and a bridge-side file/stdin helper removes the scratch-script workaround (Gitea #16, DoR comment 4587).
+**Depends on**: Phase 15 (prompt_session settle window present as installed); diagnosis artefact `.planning/debug/toolcall-json-parse-issue16.md`.
+**Requirements**: TGATE-01 .. TGATE-05 (new; prefix `TGATE-` recorded in REQUIREMENTS.md)
+**Success Criteria** (what must be TRUE):
+  1. tool_call to `prompt_session` with accented text over 500 chars reaches the agent intact without any scratch file (TGATE-01)
+  2. tool_call to `answer_form` with an accented reason consumes the form and `list_pending_forms` returns count 0 (TGATE-02)
+  3. Real string parameter schemas and/or a bridge-side file/stdin helper remove the need for the ad-hoc scratch script (TGATE-03)
+  4. Skill `gsd-opencode-pilot` fallback section updated; scratch-script workaround removed from active procedure (TGATE-04)
+  5. Faulty layer identified with code-location evidence; remedied or escalated cross-repo with that evidence; bridge-side remedy shipped regardless (TGATE-05)
+**Out of scope:** Hermes core changes in-repo (cross-repo issue instead), orchestrator GSD logic, Voicerouter code, merge/push/PR (PO-owned).
+**Plans**: 3 plans
+
+Plans:
+**Wave 1**
+- [x] 16-01-PLAN.md — Wrap all 14 tool schemas under parameters + schema-shape and payload-integrity guards (TGATE-01, TGATE-02, TGATE-05)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [x] 16-02-PLAN.md — prompt_file/answers_file escape hatches with path validation, schema pins and tests (TGATE-01, TGATE-02, TGATE-03)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [x] 16-03-PLAN.md — Skill fallback rewrite, cross-repo escalation issue, docs and final gates (TGATE-03, TGATE-04, TGATE-05)
+
 ## Progress (v1.1)
 
 | Phase | Plans Complete | Status | Completed |
@@ -300,3 +325,4 @@ Plans:
 | 13. Wake Classification Correctness | 4/4 | Complete    | 2026-12-12 |
 | 14. Read-Only Session Messages Tool | 4/4 | Complete    | 2026-12-12 |
 | 15. Prompt Settle Window | 4/4 | Complete | 2026-12-15 |
+| 16. Tool-Call Argument Integrity | 3/3 | Complete | 2026-12-15 |

@@ -1,0 +1,65 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py::test_prompt_file_rejects_symlinked_directory_component tests/test_answer_form.py::test_answers_file_rejects_symlinked_directory_component -q
+DATE: 2026-12-15T16:25:24Z
+TARGET: WR-01 RED — symlinked INTERMEDIATE directory component must be rejected (current code lstats only the final component and resolve() follows intermediates)
+EXPECTED: non-zero exit, assertion failures only (read succeeds through symlinked dir pre-fix)
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+____________ test_prompt_file_rejects_symlinked_directory_component ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x774661b4e810>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-34/test_prompt_file_rejects_symli0')
+
+    def test_prompt_file_rejects_symlinked_directory_component(monkeypatch, tmp_path):
+        # WR-01: symlink discipline applies to EVERY path component — a symlinked
+        # INTERMEDIATE directory must not redirect the read even when the final
+        # component is a regular file (the docstring's "no redirect following"
+        # claim and T-16-04..T-16-06 reject redirect-following as a class).
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        real = tmp_path / "real"
+        real.mkdir()
+        secret = real / "payload.txt"
+        secret.write_text("top-secret payload", encoding="utf-8")
+        linkdir = tmp_path / "linkdir"
+        os.symlink(real, linkdir)
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(linkdir / "payload.txt"),
+                                               "settle_timeout_ms": 200}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_prompt_session.py:1268: AssertionError
+___________ test_answers_file_rejects_symlinked_directory_component ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x77466167f7a0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-34/test_answers_file_rejects_syml0')
+
+    def test_answers_file_rejects_symlinked_directory_component(monkeypatch, tmp_path):
+        # WR-01: symlink discipline applies to EVERY path component — a symlinked
+        # INTERMEDIATE directory must not redirect the read even when the final
+        # component is a regular file; zero POSTs.
+        calls, state = _mock_form_client(monkeypatch, pending=[
+            {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+             "fields": [{"id": "q", "label": "Q"}]}])
+        real = tmp_path / "real"
+        real.mkdir()
+        valid = real / "valid.json"
+        valid.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+        linkdir = tmp_path / "linkdir"
+        os.symlink(real, linkdir)
+        out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                            "form_id": "form_1",
+                                            "answers_file": str(linkdir / "valid.json")}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_answer_form.py:230: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_prompt_file_rejects_symlinked_directory_component
+FAILED tests/test_answer_form.py::test_answers_file_rejects_symlinked_directory_component
+2 failed in 0.33s

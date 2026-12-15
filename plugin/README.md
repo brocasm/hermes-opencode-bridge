@@ -24,6 +24,9 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
      fallback using `DEFAULT_PORT` (4096).
 
 ## Tools
+
+Every registered tool schema uses the `{type, description, parameters: {type, properties, required}}` wrapper (Phase 16, hermes-opencode-bridge issue #16), so `tool_call` arguments are schema-guided — declared properties reach the model instead of an empty-schema placeholder. The registered tool count is unchanged (14).
+
 - `health_check` — GET `/api/session`, returns connectivity/session count.
 - `list_sessions` — list OpenCode sessions with agent/outcome metadata.
 - `list_pending_forms` — list pending ask-user forms for a session.
@@ -63,9 +66,10 @@ Python Hermes Agent plugin that orchestrates the local `opencode serve` HTTP API
 
 ## answer_form
 
-`answer_form(session_id, form_id, answers, escalate?, recommendation?, reason?)` — POSTs the reply to `/api/session/{session_id}/form/{form_id}/reply` with body `{"answer": answers}`.
+`answer_form(session_id, form_id, answers, answers_file?, escalate?, recommendation?, reason?)` — POSTs the reply to `/api/session/{session_id}/form/{form_id}/reply` with body `{"answer": answers}`.
 
 Contract:
+- `answers_file` (string, optional): path to a UTF-8 JSON file holding the non-empty answers object (Phase 16 file escape hatch, issue #16). Used only when `answers` is absent or empty — an explicit non-empty `answers` wins. Missing, empty, unreadable, invalid-JSON, traversal (`..` component), or symlink paths return the structured error payload with guidance BEFORE any HTTP call; never a silent escalate or auto-answer. `escalate: true` still escalates without reading the file.
 - If `escalate` is truthy OR `answers` is missing/empty → returns `{status: escalate, recommendation, reason}` WITHOUT POSTing. Never auto-answers on low confidence.
 - Success → `{status: ok, replied: true}`.
 - Server rejection → `{status: error, detail, http_status}`.
@@ -229,7 +233,7 @@ The wake contract is a **deployment** property: a live result from a stale insta
 
 ## prompt_session
 
-`prompt_session(agent_name?|session_id?, prompt, settle_timeout_ms?)` — send a prompt to an EXISTING bridge agent; registered as tool `prompt_session`. The structured replacement for per-campaign scratch wrappers: the prompt is a JSON string argument passed verbatim as ONE `herdr agent prompt <target> <prompt>` argv token (multi-line/quotes/backticks safe, never shell-interpolated). For a NEW agent use `launch_session(initial_prompt=...)` instead.
+`prompt_session(agent_name?|session_id?, prompt, prompt_file?, settle_timeout_ms?)` — send a prompt to an EXISTING bridge agent; registered as tool `prompt_session`. The structured replacement for per-campaign scratch wrappers: the prompt is a JSON string argument passed verbatim as ONE `herdr agent prompt <target> <prompt>` argv token (multi-line/quotes/backticks safe, never shell-interpolated). For a NEW agent use `launch_session(initial_prompt=...)` instead.
 
 **herdr-only** — LAUNCH/RESUME EXCEPTION: herdr first, and the REST API is NOT attempted here (`POST /session/{id}/prompt` historically cannot resume a session blocked on a running shell tool; no proof of a fix in opencode 2.5.1). REST `api` mode is unchanged: `prompt_session` never runs in api mode and api mode carries no settle fields.
 
@@ -237,7 +241,8 @@ The wake contract is a **deployment** property: a live result from a stale insta
 - `agent_name` (string, optional): existing agent name (tab label), must match `^[a-z][a-z0-9_-]{0,31}$`.
 - `session_id` (string, optional): OpenCode session id (`ses_...`); resolved to the agent via `herdr agent list` when `agent_name` omitted. A strict `ses_...` shape gate runs BEFORE any herdr call.
 - At least one of `agent_name` / `session_id` is required.
-- `prompt` (string, required): non-empty; sent verbatim as a single argv token.
+- `prompt` (string): non-empty; sent verbatim as a single argv token. When absent or empty, `prompt_file` supplies the payload — an explicit non-empty `prompt` wins. **Schema contract note (IN-05):** `PROMPT_SESSION_SCHEMA` keeps `required: ["prompt"]` (D-08 lock — no required-list change sanctioned in phase 16), so omitting `prompt` is intentionally OUTSIDE the schema contract: the `prompt_file` hatch is an advanced escape route reachable only by an orchestrator-driven call that deliberately omits the required argument (a schema-guided model always emits the inline `prompt`). It bypasses schema-required enforcement — NOT the handler's validation (the file path discipline, UTF-8, and cap guards all still apply).
+- `prompt_file` (string, optional): path to a UTF-8 file whose entire contents are sent verbatim as the single herdr prompt argv token (Phase 16 file escape hatch, issue #16). The read is synchronous and bounded: missing, empty, unreadable, invalid-UTF-8, traversal (`..` component), symlink, or oversize (> 1 MB) paths return a structured error with ZERO herdr calls.
 - `settle_timeout_ms` (integer, default **3000**): the settle-window bound in ms. Positive integer only — bool, float, string, 0 or negative return a structured error BEFORE any herdr call (validated before `shutil.which` and any RPC). Explicit `null` resolves to the default.
 
 ### Behavior (bounded settle window — WAKE-14/15/17)

@@ -176,6 +176,103 @@ def list_pending_forms(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+# TGATE-03 payload-file escape hatch (plan 16-02, D-09): hard size cap so a
+# runaway file cannot tie up the plugin.
+_PAYLOAD_FILE_MAX_BYTES = 1_000_000
+
+
+def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | None]:
+    """Validate + synchronously read a TGATE-03 payload file (D-09).
+
+    Returns ``(content, None)`` on success or ``(None, error_detail)`` on any
+    failure. Path discipline (T-16-04..T-16-06):
+
+    - non-str / empty / NUL-containing path → structured error;
+    - any ``..`` component is rejected BEFORE filesystem access (traversal);
+    - symlinks are rejected in ANY path component (no redirect following —
+      WR-01: an intermediate symlinked directory does not redirect the read);
+    - the path must resolve (strictly) to an existing regular file;
+    - open-before-validate ordering (S-16-B): the file is opened FIRST (one
+      O_NOFOLLOW fd); the per-component symlink walk, the strict resolve and
+      an fd↔path inode identity check all run AFTER the open, so validation
+      and read share ONE fd — no intermediate-swap window between check and
+      read (any swap fails CLOSED as a structured error);
+    - size is capped at ``_PAYLOAD_FILE_MAX_BYTES`` (checked via fstat on the
+      open fd + a bounded read — WR-02: no stat→read TOCTOU window);
+    - content must decode as strict UTF-8 and is returned VERBATIM (no strip).
+
+    Error details name ``param_name`` but never dump file content.
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+        return None, f"{param_name} must be a non-empty string path"
+    path = Path(raw_path)
+    if ".." in path.parts:
+        return None, f"{param_name}: path traversal ('..' component) is not allowed"
+    try:
+        expanded = path.expanduser()
+        # S-16-B: open FIRST, validate AFTER — the read is fd-bound and there
+        # is no window between validation and read. O_NOFOLLOW pins the final
+        # component; an intermediate swap AFTER the open cannot re-point the
+        # fd, and the post-open walk + identity check below fail CLOSED on any
+        # swap that would redirect the read (the pre-fix order walked/resolved
+        # before the re-traversing open, leaving an intermediate-swap window).
+        fd = os.open(expanded, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    try:
+        # WR-01 (re-run post-open): reject symlinked components ANYWHERE in the
+        # chain — ``resolve(strict=True)`` follows intermediate symlinks by
+        # design, so the walk runs on the literal (unresolved) path. An
+        # intermediate swapped to a symlink after the open is caught here and
+        # never followed.
+        for component in (expanded, *expanded.parents):
+            if component.is_symlink():
+                return None, f"{param_name}: symlinks are not allowed ({raw_path})"
+        resolved = expanded.resolve(strict=True)
+        if not resolved.is_file():
+            return None, (f"{param_name}: payload source must be a regular "
+                          f"file ({raw_path})")
+        # S-16-B identity check: the opened fd must still be the file the
+        # (symlink-free) path denotes NOW. Any intermediate swap between the
+        # open and here redirects resolve() elsewhere and the inode comparison
+        # fails closed — validation and read share ONE fd.
+        fd_stat = os.fstat(fd)
+        path_stat = os.stat(resolved)
+        if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+            return None, (f"{param_name}: path changed during validation "
+                          f"(symlink swap rejected) ({raw_path})")
+        # WR-02: size via fstat on the open fd + the bounded read below close
+        # the stat→read cap race — a file that grows after the size check is
+        # rejected, never read unbounded into memory.
+        size = fd_stat.st_size
+        if size > _PAYLOAD_FILE_MAX_BYTES:
+            return None, (f"{param_name}: payload file exceeds the "
+                          f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
+        # Bounded read: at most cap+1 bytes. Overflow is rejected, so the
+        # cap holds even if the file grew between fstat and read.
+        limit = _PAYLOAD_FILE_MAX_BYTES + 1
+        chunks = []
+        remaining = limit
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    finally:
+        os.close(fd)
+    if len(data) > _PAYLOAD_FILE_MAX_BYTES:
+        return None, (f"{param_name}: payload file exceeds the "
+                      f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, f"{param_name}: file is not valid UTF-8"
+
+
 def answer_form(params: dict | None = None, **kwargs) -> str:
     params = params or {}
     session_id = params.get("session_id") or kwargs.get("session_id")
@@ -191,6 +288,27 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
     if err:
         return json.dumps({"status": "error", "detail": err,
                            **_answer_guidance("error")})
+    answers_file = params.get("answers_file") if "answers_file" in params else kwargs.get("answers_file")
+    if not escalate and not answers and answers_file is not None:
+        # TGATE-03 escape hatch (D-07/D-08/D-09): explicit non-empty answers
+        # win; otherwise read the file synchronously BEFORE any HTTP call.
+        # Errors are structured (guidance tail preserved) — never a silent
+        # escalate, never a POST (T-16-04..T-16-06).
+        content, ferr = _read_payload_file(answers_file, "answers_file")
+        if ferr is not None:
+            return json.dumps({"status": "error", "detail": ferr,
+                               **_answer_guidance("error")})
+        try:
+            parsed = json.loads(content)
+        except ValueError:
+            return json.dumps({"status": "error",
+                               "detail": "answers_file content is not valid JSON",
+                               **_answer_guidance("error")})
+        if not isinstance(parsed, dict) or not parsed:
+            return json.dumps({"status": "error",
+                               "detail": "answers_file must contain a non-empty JSON object",
+                               **_answer_guidance("error")})
+        answers = parsed
     if escalate or not answers:
         return json.dumps({
             "status": "escalate",
@@ -1440,6 +1558,16 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
     session_id = params.get("session_id") or kwargs.get("session_id")
     prompt = params.get("prompt", kwargs.get("prompt"))
+    prompt_file = params.get("prompt_file") if "prompt_file" in params else kwargs.get("prompt_file")
+    if prompt_file is not None and (not isinstance(prompt, str) or not prompt.strip()):
+        # TGATE-03 escape hatch (D-07/D-08/D-09): an explicit non-empty prompt
+        # wins; otherwise read the file synchronously BEFORE any herdr call.
+        # Whitespace-only file content still fails the existing guard below
+        # (byte-identical error style, zero herdr invocations).
+        content, ferr = _read_payload_file(prompt_file, "prompt_file")
+        if ferr is not None:
+            return json.dumps({"status": "error", "detail": ferr})
+        prompt = content
     if not isinstance(prompt, str) or not prompt.strip():
         return json.dumps({"status": "error",
                            "detail": "prompt must be a non-empty string"})

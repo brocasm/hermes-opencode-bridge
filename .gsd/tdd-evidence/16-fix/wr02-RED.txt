@@ -1,0 +1,81 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py::test_prompt_file_growth_after_stat_cannot_defeat_cap tests/test_prompt_session.py::test_prompt_file_symlink_swap_between_resolve_and_open_rejected -q
+DATE: 2026-12-15T16:26:13Z
+TARGET: WR-02 RED — stat→read TOCTOU (cap race + symlink swap) must be closed by one atomic O_NOFOLLOW open + fstat + bounded read
+EXPECTED: non-zero exit, assertion failures only (unbounded read_bytes follows both races pre-fix)
+FF                                                                       [100%]
+=================================== FAILURES ===================================
+_____________ test_prompt_file_growth_after_stat_cannot_defeat_cap _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70625e8efbc0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-36/test_prompt_file_growth_after_0')
+
+    def test_prompt_file_growth_after_stat_cannot_defeat_cap(monkeypatch, tmp_path):
+        # WR-02: TOCTOU cap race — the file grows between the cap check and the
+        # read. The bounded fd read (fstat on the open fd + at most cap+1 bytes)
+        # must still reject the oversize payload, never read it unbounded into
+        # memory. Simulated deterministically: Path.stat lies about the size
+        # (concurrent growth after the check); the real file stays oversize.
+        import types
+        import pathlib
+        big = tmp_path / "big.bin"
+        big.write_bytes(b"x" * (tools._PAYLOAD_FILE_MAX_BYTES + 10))
+        real_stat = pathlib.Path.stat
+    
+        def lying_stat(self, *a, **kw):
+            st = real_stat(self, *a, **kw)
+            # A stat-based cap check sees a tiny size; the fd-based check does not.
+            return types.SimpleNamespace(st_size=1, st_mode=st.st_mode)
+    
+        monkeypatch.setattr(pathlib.Path, "stat", lying_stat)
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(big),
+                                               "settle_timeout_ms": 200}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_prompt_session.py:1296: AssertionError
+_______ test_prompt_file_symlink_swap_between_resolve_and_open_rejected ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70625e907d70>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-36/test_prompt_file_symlink_swap_0')
+
+    def test_prompt_file_symlink_swap_between_resolve_and_open_rejected(monkeypatch, tmp_path):
+        # WR-02: symlink swap between resolve and read — O_NOFOLLOW on the open
+        # must reject the swapped link instead of silently following it. The file
+        # is a regular file at check time; the swap happens inside resolve().
+        import pathlib
+        payload = tmp_path / "payload.txt"
+        payload.write_text("original", encoding="utf-8")
+        target = tmp_path / "target.txt"
+        target.write_text("swapped-secret", encoding="utf-8")
+        real_resolve = pathlib.Path.resolve
+        swapped = {"done": False}
+    
+        def resolve_then_swap(self, *a, **kw):
+            r = real_resolve(self, *a, **kw)
+            if not swapped["done"] and self.name == "payload.txt":
+                payload.unlink()
+                os.symlink(target, payload)
+                swapped["done"] = True
+            return r
+    
+        monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(payload),
+                                               "settle_timeout_ms": 200}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'ok' == 'error'
+E         
+E         - error
+E         + ok
+
+tests/test_prompt_session.py:1327: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_prompt_file_growth_after_stat_cannot_defeat_cap
+FAILED tests/test_prompt_session.py::test_prompt_file_symlink_swap_between_resolve_and_open_rejected
+2 failed in 0.33s

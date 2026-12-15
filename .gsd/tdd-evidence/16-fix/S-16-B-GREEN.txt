@@ -1,0 +1,7 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py tests/test_answer_form.py tests/test_schema_shape.py -q
+DATE: 2026-12-15T17:34:09Z
+TARGET: S-16-B GREEN — open-before-validate in _read_payload_file: ONE O_NOFOLLOW fd opened FIRST; post-open per-component symlink walk + strict resolve + fd<->path inode identity check fail CLOSED on any intermediate swap; bounded fstat cap read unchanged. S-16-B RED tests pass + full WR-01/02/03 file-param regression surface.
+EXPECTED: zero exit, all pass
+................................................................s....... [ 92%]
+......                                                                   [100%]
+77 passed, 1 skipped in 2.57s
