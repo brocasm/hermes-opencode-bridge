@@ -1527,7 +1527,12 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
                 break
         except Exception:
             pass  # D-04: poll failure falls through to the timeout path
-        if settled or time.time() >= settle_deadline:
+        # IN-01: `settled or` was provably dead here (settled=True is
+        # immediately followed by break, so it can never be True when this
+        # check runs) — removed. The fast-path pin
+        # test_settle_success_breaks_fast_path_before_deadline guards the
+        # invariant the removal relies on.
+        if time.time() >= settle_deadline:
             break
         time.sleep(min(0.25, max(0.0, settle_deadline - time.time())))
 
