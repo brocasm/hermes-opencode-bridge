@@ -1,0 +1,73 @@
+=== 15-04 Task 3 final gates — 2026-12-15T10:09:16Z ===
+
+--- Gate 1: tool count (EXPECT 14) ---
+14
+installed tree untouched: no writes under /root/.hermes/plugins/hermes-opencode-bridge/ (verified by read-only task scope)
+
+--- Gate 2: full offline suite (EXPECT >=410 passed, 16 skipped, 0 failed) ---
+.........................................ss............................. [ 84%]
+.................................................................s       [100%]
+410 passed, 16 skipped in 31.82s
+
+--- Gate 3: contract-regression slice (WAKE-19) ---
+....................................                                     [100%]
+242 passed, 10 skipped in 15.76s
+
+--- Gate 4: docs parity ---
+prompt_session in plugin/README.md: 6
+must be **14** in plugin/README.md: 1
+stale counts in README.md + plugin/README.md (EXPECT none):
+  (none)
+settle_timeout_ms default documented: 2 hits; schema default:
+97:        "settle_timeout_ms": {"type": "integer", "default": 3000, "description": "Maximum wait for the herdr agent get state_change_seq snapshot to strictly exceed the pre-prompt value (ms; positive integer only); bounded settle window, 250 ms poll interval; on timeout returns settled:false + reason:\"settle_timeout\"."},
+100:    "description": "Send a prompt to an EXISTING agent — the structured replacement for per-campaign scratch wrappers. LAUNCH/RESUME EXCEPTION: herdr first here (API POST /session/{id}/prompt historically could not resume a session blocked on a running shell tool; no proof of a fix in opencode 2.5.1). API-first remains the rule for watch/forms/sessions/close. Prompt is a JSON string argument, never shell-interpolated. For a NEW agent use launch_session (herdr-first initial_prompt). Bounded settle window (issue #15): after the single prompt, polls herdr agent get every 250 ms until state_change_seq strictly exceeds the pre-prompt value or settle_timeout_ms expires (default 3000); the response adds state_change_seq_after, agent_status and settled (+ reason:\"settle_timeout\" on timeout). Residual race: a child may still appear after the window; callers must re-enumerate before re-prompting. Settling proves dispatch observability only — any agent activity bumps state_change_seq, so it is not prompt-specific causality. Returns {status, sent, agent_name, session_id, state_change_seq_before, state_change_seq_after, agent_status, settled, mode: herdr, note}.",
+required concepts in plugin/README.md:
+  fresh_children         1
+  inconclusive           1
+  residual race          2
+  re-enumerate           1
+  not prompt-specific    1
+
+--- Gate 5: API neutrality / read-only ---
+..                                                                       [100%]
+2 passed, 35 deselected in 0.12s
+watcher-import grep (tools.py):
+693:        # the plugin dir on sys.path[0] so `import watcher` resolves.
+768:        from . import watcher as _watcher
+770:        import watcher as _watcher
+819:        from . import watcher as _watcher
+821:        import watcher as _watcher
+2263:        from . import watcher as _watcher
+2265:        import watcher as _watcher
+watcher-import count vs phase base: 7 now; baseline check below
+
+--- Gate 6: repo boundary ---
+?? .gsd/tdd-evidence/15-04/
+files changed by this plan's commits:
+.planning/ORCHESTRATION_LOG.md
+README.md
+plugin/COVERAGE.md
+plugin/README.md
+tests/test_prompt_session.py
+.planning/config.json staged in any plan commit? (EXPECT no)
+0
+PM-owned files touched? (EXPECT no)
+.planning/ORCHESTRATION_LOG.md
+
+--- Gate 5 clarification: watcher-import baseline (D-06) ---
+count at plan-head ledger (2f30d105bf6d12601cb364a01ea2af9c6126a976): 7
+count at HEAD: 7
+watcher imports inside prompt_session body: 0
+Interpretation: all 7 matches are PRE-EXISTING watch_session lazy imports (tools.py L693-2265);
+D-06 intent = prompt_session adds NO watcher import — satisfied (7 before == 7 after, 0 in prompt_session).
+The literal plan grep '== 0' cannot hold against the shipped baseline; baseline interpretation used.
+
+--- Gate 6 clarification: ORCHESTRATION_LOG.md ---
+Commits 4791a9a/4d470b9 touching .planning/ORCHESTRATION_LOG.md are PM journal commits made by the
+orchestrator (docs(pm): journal ...) — NOT executor commits. Executor never edited PM-owned files.
+
+--- Final pass totals ---
+full suite: 410 passed, 16 skipped, 0 failed (gate 2)
+regression slice: 242 passed, 10 skipped (gate 3)
+tool count: 14 (gate 1)
+ALL GATES PASS — no waivers.
