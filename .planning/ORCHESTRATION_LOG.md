@@ -386,3 +386,11 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 - **Directive** (prompt contrat 11/12, `/root/.hermes/profiles/gsd-pm/cache/scratch/prompt_bridge16.txt`) : STEP 0 diagnostic obligatoire de la couche fautive (schémas `prompt_session`/`answer_form` vs dispatcher Hermes) AVANT tout fix ; `/gsd-debug` si racine inconnue ou externe (alors remède bridge-side + issue cross-repo avec preuves). Puis phase 16 : spec→discuss→plan→execute TDD→verify/review/security, disposition zéro-dette `open: 0` incluse, suite floor **418 passed / 16 skipped** (ratchet), STOP avant merge/push/PR.
 - **Base locale** : branche `gsd/issues-8-15-16-17` = Phase 15 complète non mergée (PR #18 ouverte, merge PO) + 2 commits PM (`94061c8`, `86a8fe1`) poussés. Divergence assumée : si le PO merge PR #18 pendant FU-2, rebase explicite à décider au wake.
 - **Propriétaire suivant** : PM au wake du probe — vérifier diagnostic + artefacts phase 16 + commits sur disque avant tout crédit.
+
+### Campagne issues ouvertes — clean post-merge PR #18 (2026-12-15, PM, sur instruction PO « tu peux clean »)
+
+- **Preuves MCP (pas de rapport agent)** : PR #18 `merged: true`, `merged_by: brocasm`, `merged_at: 2026-12-15T14:14:38Z`, merge commit `46cc1d1` sur `dev` ; issue #15 `state: closed`, `closed_at` identique (fermeture auto par `Closes #15`).
+- **Branches** : `git ls-remote --heads` vide pour `gsd/issues-8-15-16-17` — branche distante supprimée par Gitea au merge. Locale : conservée volontairement (worktree FU-2 `wt-issues` dessus, `gsd-orch-bridge16` `working`), **1 commit devant `origin/dev`** après fetch (`a67dc97` journal FU-2, inclus dans le head mergé de la PR comme HEAD/PR au moment du merge) ; tree propre au contrôle. Après clôture FU-2, la branche locale pourra être supprimée proprement (worktree retiré hors session vivante).
+- **Tabs/orchestrateurs** : `close_session gsd-orch-bridge15` → `closed: false` / « no matching bridge tab » (déjà fermé, confirmé `agent_not_found` plus tôt) — rien à purger. FU-2 (`w1A:pM`, `ses_d85f31259ffe337f9AoS8jJJac`) intacte, `working`.
+- **Issues commentées** : #15 (close-out), #16 (clean, FU-2 continue), #8 (clean, gate déploiement inchangé).
+- **Reste PO-owned** : deploy repo→installed + gateway restart, UAT live settle-window, re-test live E-27/E-29 (#8).
