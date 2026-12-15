@@ -757,6 +757,26 @@ def test_fresh_children_numeric_string_created_sorts_bool_excluded():
     assert all("created" not in r for r in rows)
 
 
+def test_fresh_children_passthrough_agent_title_bounded_and_str():
+    # S-15-A: agent/title passthrough from herdr entries is coerced to str
+    # and length-bounded before it enters the JSON response (trusted source,
+    # bounded sink — Information Disclosure / DoS residual). None stays None
+    # (omission, never fabrication).
+    payload = {"data": [
+        {"id": "ses_x", "parentID": "ses_parent",
+         "agent": {"nested": "dict"}, "title": "x" * 1000},
+        {"id": "ses_y", "parentID": "ses_parent",
+         "agent": None, "title": None},
+    ]}
+    rows = tools._fresh_children(payload, "ses_parent")
+    by_id = {r["id"]: r for r in rows}
+    assert isinstance(by_id["ses_x"]["agent"], str)  # dict coerced, not leaked raw
+    assert len(by_id["ses_x"]["title"]) == 256  # bounded truncation
+    assert by_id["ses_x"]["title"] == "x" * 256
+    assert by_id["ses_y"]["agent"] is None  # None stays None (no fabrication)
+    assert by_id["ses_y"]["title"] is None
+
+
 def test_fresh_children_newest_first_and_shape(monkeypatch):
     # D-05/WAKE-16: fresh_children is [{id, agent, title}] (exactly those
     # keys), newest created first with id-descending tiebreak; completed
