@@ -57,14 +57,16 @@ def test_14_name_list_is_exact():
 
 def test_answer_schema_content_identity():
     # D-04 content-identity lock: the re-shape moves content under
-    # parameters but must not drop or alter anything. (The sanctioned
-    # `answers_file` addition in plan 16-02 will extend this pin
-    # deliberately.)
+    # parameters but must not drop or alter anything. Plan 16-02 adds the
+    # ONE sanctioned D-08 property `answers_file` (optional string, NOT
+    # required); every other pin below is unchanged.
     p = schemas.ANSWER_SCHEMA["parameters"]["properties"]
-    assert set(p) == {"session_id", "form_id", "answers", "escalate",
-                      "recommendation", "reason"}
+    assert set(p) == {"session_id", "form_id", "answers", "answers_file",
+                      "escalate", "recommendation", "reason"}
     assert schemas.ANSWER_SCHEMA["parameters"]["required"] == ["session_id",
                                                                "form_id"]
+    assert p["answers_file"]["type"] == "string"
+    assert "answers_file" not in schemas.ANSWER_SCHEMA["parameters"]["required"]
     assert p["session_id"]["type"] == "string"
     assert p["form_id"]["type"] == "string"
     assert p["answers"]["type"] == "object"
@@ -75,12 +77,15 @@ def test_answer_schema_content_identity():
 
 
 def test_prompt_session_schema_content_identity():
-    # D-04 content-identity lock for the TGATE-01 path. (The sanctioned
-    # `prompt_file` addition in plan 16-02 will extend this pin
-    # deliberately.)
+    # D-04 content-identity lock for the TGATE-01 path. Plan 16-02 adds the
+    # ONE sanctioned D-08 property `prompt_file` (optional string, NOT
+    # required); every other pin below is unchanged.
     p = schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]
-    assert set(p) == {"agent_name", "session_id", "prompt", "settle_timeout_ms"}
+    assert set(p) == {"agent_name", "session_id", "prompt", "prompt_file",
+                      "settle_timeout_ms"}
     assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["required"] == ["prompt"]
+    assert p["prompt_file"]["type"] == "string"
+    assert "prompt_file" not in schemas.PROMPT_SESSION_SCHEMA["parameters"]["required"]
     assert p["prompt"]["type"] == "string"
     # The prompt is documented as the verbatim instruction (multi-line safe).
     assert "verbatim" in p["prompt"]["description"]

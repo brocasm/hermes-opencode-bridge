@@ -124,3 +124,103 @@ def test_answer_form_accented_reason_consumes_form_and_pending_count_zero(monkey
 def test_live_answer_form():
     out = json.loads(tools.answer_form({"session_id": "ses_live", "form_id": "form_live", "answers": {"q": "a"}}))
     assert out["status"] in ("ok", "error")
+
+
+# --- TGATE-03 escape hatch: answers_file (plan 16-02, D-07/D-08/D-09) ------
+
+
+def test_answers_file_reads_json_payload_verbatim(monkeypatch, tmp_path):
+    # Exact identity: accented UTF-8 JSON object from disk reaches the POST
+    # body verbatim, the pending form is consumed (count 1 -> 0), exactly
+    # one POST occurs (TGATE-02 boundary + TGATE-03 encoding).
+    payload = json.dumps({"q": "réponse accentuée", "long": "é" * 600},
+                         ensure_ascii=False)
+    p = tmp_path / "answers.json"
+    p.write_text(payload, encoding="utf-8")
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(p)}))
+    assert out["status"] == "ok"
+    assert out["replied"] is True
+    assert len(calls) == 1  # exactly one POST
+    assert calls[0]["path"] == "/session/ses_1/form/form_1/reply"
+    assert calls[0]["json"] == {"answer": {"q": "réponse accentuée",
+                                           "long": "é" * 600}}
+    after = json.loads(tools.list_pending_forms({"session_id": "ses_1"}))
+    assert after["status"] == "ok"
+    assert after["count"] == 0
+    assert after["empty"] is True
+
+
+def test_answers_file_missing_empty_or_invalid_returns_error_no_post(monkeypatch, tmp_path):
+    # D-07: missing / empty / whitespace-only / invalid JSON / non-object /
+    # empty-object payloads are ALL structured errors with the guidance tail
+    # — never a silent escalate, never a POST.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    empty = tmp_path / "empty.json"
+    empty.write_text("", encoding="utf-8")
+    whitespace = tmp_path / "whitespace.json"
+    whitespace.write_text("  \n", encoding="utf-8")
+    badjson = tmp_path / "bad.json"
+    badjson.write_text("{not json", encoding="utf-8")
+    arr = tmp_path / "arr.json"
+    arr.write_text("[1, 2]", encoding="utf-8")
+    emptyobj = tmp_path / "emptyobj.json"
+    emptyobj.write_text("{}", encoding="utf-8")
+    cases = [str(tmp_path / "missing.json"), str(empty), str(whitespace),
+             str(badjson), str(arr), str(emptyobj)]
+    for i, path in enumerate(cases):
+        out = json.loads(tools.answer_form({"session_id": f"ses_{i}",
+                                            "form_id": f"form_{i}",
+                                            "answers_file": path}))
+        assert out["status"] == "error", (path, out)
+        assert out.get("detail")
+        # Guidance tail preserved on every file-path error (contract).
+        assert "rearm" in out and "next_action" in out
+    assert calls == []
+
+
+def test_answers_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
+    # D-09 / T-16-04: `..` rejected before resolution even with an existing
+    # target; symlinks rejected outright; zero POSTs.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    valid = sub / "valid.json"
+    valid.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+    traversal = str(tmp_path / "sub" / ".." / "valid.json")
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": traversal}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    link = tmp_path / "link.json"
+    os.symlink(valid, link)
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(link)}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert calls == []
+
+
+def test_explicit_answers_wins_over_answers_file(monkeypatch, tmp_path):
+    # D-08 precedence: explicit non-empty answers win; the file (even a
+    # missing one) is never read.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers": {"q": "explicit"},
+                                        "answers_file": str(tmp_path / "missing.json")}))
+    assert out["status"] == "ok"
+    assert len(calls) == 1
+    assert calls[0]["json"] == {"answer": {"q": "explicit"}}

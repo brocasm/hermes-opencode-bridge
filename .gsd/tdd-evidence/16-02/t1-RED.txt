@@ -1,0 +1,220 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_schema_shape.py tests/test_prompt_session.py tests/test_answer_form.py -k 'prompt_file or answers_file or explicit_wins or content_identity' -q
+DATE: 2026-12-15T15:22:16Z
+TARGET: plan 16-02 Task 1 RED — 10 new tests + 2 updated content-identity pins must FAIL (schema/handler do not yet implement prompt_file/answers_file)
+EXPECTED: non-zero exit, assertion failures only (no collection/import errors)
+FFFF.FF.FFF.                                                             [100%]
+=================================== FAILURES ===================================
+_____________________ test_answer_schema_content_identity ______________________
+
+    def test_answer_schema_content_identity():
+        # D-04 content-identity lock: the re-shape moves content under
+        # parameters but must not drop or alter anything. Plan 16-02 adds the
+        # ONE sanctioned D-08 property `answers_file` (optional string, NOT
+        # required); every other pin below is unchanged.
+        p = schemas.ANSWER_SCHEMA["parameters"]["properties"]
+>       assert set(p) == {"session_id", "form_id", "answers", "answers_file",
+                          "escalate", "recommendation", "reason"}
+E       AssertionError: assert {'answers', '... 'session_id'} == {'answers', '...ndation', ...}
+E         
+E         Extra items in the right set:
+E         'answers_file'
+E         Use -v to get more diff
+
+tests/test_schema_shape.py:64: AssertionError
+_________________ test_prompt_session_schema_content_identity __________________
+
+    def test_prompt_session_schema_content_identity():
+        # D-04 content-identity lock for the TGATE-01 path. Plan 16-02 adds the
+        # ONE sanctioned D-08 property `prompt_file` (optional string, NOT
+        # required); every other pin below is unchanged.
+        p = schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]
+>       assert set(p) == {"agent_name", "session_id", "prompt", "prompt_file",
+                          "settle_timeout_ms"}
+E       AssertionError: assert {'agent_name'...e_timeout_ms'} == {'agent_name'...e_timeout_ms'}
+E         
+E         Extra items in the right set:
+E         'prompt_file'
+E         Use -v to get more diff
+
+tests/test_schema_shape.py:84: AssertionError
+___________________ test_prompt_file_reads_payload_verbatim ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcbb6240>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_prompt_file_reads_payload0')
+
+    def test_prompt_file_reads_payload_verbatim(monkeypatch, tmp_path):
+        payload = _PROMPT_FILE_PAYLOAD
+        assert len(payload) >= 500  # issue #16 threshold guard
+        p = tmp_path / "prompt.txt"
+        p.write_text(payload, encoding="utf-8")
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(p),
+                                               "settle_timeout_ms": 200}))
+>       assert out["status"] == "ok"
+E       AssertionError: assert 'error' == 'ok'
+E         
+E         - ok
+E         + error
+
+tests/test_prompt_session.py:1174: AssertionError
+_______________ test_prompt_file_missing_returns_error_no_herdr ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb2d520>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_prompt_file_missing_retur0')
+
+    def test_prompt_file_missing_returns_error_no_herdr(monkeypatch, tmp_path):
+        # D-07: a missing payload file is a structured error, never silent success.
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(tmp_path / "does-not-exist.txt"),
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+>       assert "prompt_file" in out["detail"]
+E       AssertionError: assert 'prompt_file' in 'prompt must be a non-empty string'
+
+tests/test_prompt_session.py:1189: AssertionError
+___ test_prompt_file_unreadable_non_utf8_or_directory_returns_error_no_herdr ___
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb2e930>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_prompt_file_unreadable_no0')
+
+    def test_prompt_file_unreadable_non_utf8_or_directory_returns_error_no_herdr(monkeypatch, tmp_path):
+        # D-09: invalid UTF-8 bytes and directory targets are structured errors,
+        # never herdr calls.
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        bad = tmp_path / "bad.bin"
+        bad.write_bytes(b"\xff\xfe bad")
+        for target in (str(bad), str(tmp_path)):
+            out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                                   "prompt_file": target,
+                                                   "settle_timeout_ms": 200}))
+            assert out["status"] == "error"
+            assert out.get("detail")
+>           assert "prompt_file" in out["detail"]
+E           AssertionError: assert 'prompt_file' in 'prompt must be a non-empty string'
+
+tests/test_prompt_session.py:1223: AssertionError
+________________ test_prompt_file_rejects_traversal_and_symlink ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb2fbc0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_prompt_file_rejects_trave0')
+
+    def test_prompt_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
+        # D-09 / T-16-04: a `..` component is rejected BEFORE resolution even
+        # though the target exists, and symlinks are rejected outright.
+        fake = _install(monkeypatch, FakeHerdr(agents=[]))
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        secret = sub / "secret.txt"
+        secret.write_text("top-secret payload", encoding="utf-8")
+        traversal = str(tmp_path / "sub" / ".." / "secret.txt")
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": traversal,
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+>       assert "prompt_file" in out["detail"]
+E       AssertionError: assert 'prompt_file' in 'prompt must be a non-empty string'
+
+tests/test_prompt_session.py:1241: AssertionError
+________________ test_answers_file_reads_json_payload_verbatim _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb62ae0>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_answers_file_reads_json_p0')
+
+    def test_answers_file_reads_json_payload_verbatim(monkeypatch, tmp_path):
+        # Exact identity: accented UTF-8 JSON object from disk reaches the POST
+        # body verbatim, the pending form is consumed (count 1 -> 0), exactly
+        # one POST occurs (TGATE-02 boundary + TGATE-03 encoding).
+        payload = json.dumps({"q": "réponse accentuée", "long": "é" * 600},
+                             ensure_ascii=False)
+        p = tmp_path / "answers.json"
+        p.write_text(payload, encoding="utf-8")
+        calls, state = _mock_form_client(monkeypatch, pending=[
+            {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+             "fields": [{"id": "q", "label": "Q"}]}])
+        out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                            "form_id": "form_1",
+                                            "answers_file": str(p)}))
+>       assert out["status"] == "ok"
+E       AssertionError: assert 'escalate' == 'ok'
+E         
+E         - ok
+E         + escalate
+
+tests/test_answer_form.py:146: AssertionError
+_______ test_answers_file_missing_empty_or_invalid_returns_error_no_post _______
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb63530>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_answers_file_missing_empt0')
+
+    def test_answers_file_missing_empty_or_invalid_returns_error_no_post(monkeypatch, tmp_path):
+        # D-07: missing / empty / whitespace-only / invalid JSON / non-object /
+        # empty-object payloads are ALL structured errors with the guidance tail
+        # — never a silent escalate, never a POST.
+        calls, state = _mock_form_client(monkeypatch, pending=[
+            {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+             "fields": [{"id": "q", "label": "Q"}]}])
+        empty = tmp_path / "empty.json"
+        empty.write_text("", encoding="utf-8")
+        whitespace = tmp_path / "whitespace.json"
+        whitespace.write_text("  \n", encoding="utf-8")
+        badjson = tmp_path / "bad.json"
+        badjson.write_text("{not json", encoding="utf-8")
+        arr = tmp_path / "arr.json"
+        arr.write_text("[1, 2]", encoding="utf-8")
+        emptyobj = tmp_path / "emptyobj.json"
+        emptyobj.write_text("{}", encoding="utf-8")
+        cases = [str(tmp_path / "missing.json"), str(empty), str(whitespace),
+                 str(badjson), str(arr), str(emptyobj)]
+        for i, path in enumerate(cases):
+            out = json.loads(tools.answer_form({"session_id": f"ses_{i}",
+                                                "form_id": f"form_{i}",
+                                                "answers_file": path}))
+>           assert out["status"] == "error", (path, out)
+E           AssertionError: ('/tmp/pytest-of-root/pytest-28/test_answers_file_missing_empt0/missing.json', {'form_id': 'form_0', 'next_action': 'E...ding form wakes immediately on blocked.', 'rearm': 'drop', 'reason': 'low confidence — orchestrator must decide', ...})
+E           assert 'escalate' == 'error'
+E             
+E             - error
+E             + escalate
+
+tests/test_answer_form.py:181: AssertionError
+_______________ test_answers_file_rejects_traversal_and_symlink ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x70e2fcb60b90>
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-28/test_answers_file_rejects_trav0')
+
+    def test_answers_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
+        # D-09 / T-16-04: `..` rejected before resolution even with an existing
+        # target; symlinks rejected outright; zero POSTs.
+        calls, state = _mock_form_client(monkeypatch, pending=[
+            {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+             "fields": [{"id": "q", "label": "Q"}]}])
+        sub = tmp_path / "sub"
+        sub.mkdir()
+        valid = sub / "valid.json"
+        valid.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+        traversal = str(tmp_path / "sub" / ".." / "valid.json")
+        out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                            "form_id": "form_1",
+                                            "answers_file": traversal}))
+>       assert out["status"] == "error"
+E       AssertionError: assert 'escalate' == 'error'
+E         
+E         - error
+E         + escalate
+
+tests/test_answer_form.py:202: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_schema_shape.py::test_answer_schema_content_identity - Asse...
+FAILED tests/test_schema_shape.py::test_prompt_session_schema_content_identity
+FAILED tests/test_prompt_session.py::test_prompt_file_reads_payload_verbatim
+FAILED tests/test_prompt_session.py::test_prompt_file_missing_returns_error_no_herdr
+FAILED tests/test_prompt_session.py::test_prompt_file_unreadable_non_utf8_or_directory_returns_error_no_herdr
+FAILED tests/test_prompt_session.py::test_prompt_file_rejects_traversal_and_symlink
+FAILED tests/test_answer_form.py::test_answers_file_reads_json_payload_verbatim
+FAILED tests/test_answer_form.py::test_answers_file_missing_empty_or_invalid_returns_error_no_post
+FAILED tests/test_answer_form.py::test_answers_file_rejects_traversal_and_symlink
+9 failed, 3 passed, 55 deselected in 0.30s

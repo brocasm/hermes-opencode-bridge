@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 from pathlib import Path
 import httpx
@@ -157,7 +158,9 @@ def test_schema_declares_prompt_session_contract():
     schema = schemas.PROMPT_SESSION_SCHEMA
     assert schema["type"] == "object"
     props = schema["parameters"]["properties"]
-    assert set(props) == {"agent_name", "session_id", "prompt",
+    # Plan 16-02 (D-08): the sanctioned optional `prompt_file` property is
+    # the ONE permitted content addition; every other pin is unchanged.
+    assert set(props) == {"agent_name", "session_id", "prompt", "prompt_file",
                           "settle_timeout_ms"}
     assert schema["parameters"]["required"] == ["prompt"]
     assert props["prompt"]["type"] == "string"
@@ -1150,4 +1153,112 @@ def test_prompt_integrity_long_accented_payload_roundtrip(monkeypatch):
         assert out3["status"] == "error"
         assert out3["detail"] == "prompt must be a non-empty string"
     assert fake3.invocations == []
+
+
+# --- TGATE-03 escape hatch: prompt_file (plan 16-02, D-07/D-08/D-09) -------
+# Payload longer than the 500-code-point issue threshold, accented, with an
+# emoji and a trailing newline: exact code-point/byte identity must survive
+# the disk read and arrive as the SINGLE herdr agent-prompt argv token.
+_PROMPT_FILE_PAYLOAD = ("rapport d'activité été 🚀 — café, façade, résumé " * 12) + "\n"
+
+
+def test_prompt_file_reads_payload_verbatim(monkeypatch, tmp_path):
+    payload = _PROMPT_FILE_PAYLOAD
+    assert len(payload) >= 500  # issue #16 threshold guard
+    p = tmp_path / "prompt.txt"
+    p.write_text(payload, encoding="utf-8")
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(p),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    # Exact identity: code points AND UTF-8 bytes, trailing newline included.
+    assert fake.prompt_calls[0][4] == payload
+    assert fake.prompt_calls[0][4].encode("utf-8") == payload.encode("utf-8")
+
+
+def test_prompt_file_missing_returns_error_no_herdr(monkeypatch, tmp_path):
+    # D-07: a missing payload file is a structured error, never silent success.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(tmp_path / "does-not-exist.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_empty_returns_error_no_herdr(monkeypatch, tmp_path):
+    # SPEC Edge Coverage empty/TGATE-03: empty AND whitespace-only files both
+    # error (the existing non-empty guard applies to the READ content) with
+    # zero herdr invocations.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    whitespace = tmp_path / "whitespace.txt"
+    whitespace.write_text("   \n", encoding="utf-8")
+    for p in (empty, whitespace):
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": str(p),
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+    assert fake.invocations == []
+
+
+def test_prompt_file_unreadable_non_utf8_or_directory_returns_error_no_herdr(monkeypatch, tmp_path):
+    # D-09: invalid UTF-8 bytes and directory targets are structured errors,
+    # never herdr calls.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"\xff\xfe bad")
+    for target in (str(bad), str(tmp_path)):
+        out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                               "prompt_file": target,
+                                               "settle_timeout_ms": 200}))
+        assert out["status"] == "error"
+        assert out.get("detail")
+        assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_file_rejects_traversal_and_symlink(monkeypatch, tmp_path):
+    # D-09 / T-16-04: a `..` component is rejected BEFORE resolution even
+    # though the target exists, and symlinks are rejected outright.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    secret = sub / "secret.txt"
+    secret.write_text("top-secret payload", encoding="utf-8")
+    traversal = str(tmp_path / "sub" / ".." / "secret.txt")
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": traversal,
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    link = tmp_path / "link.txt"
+    os.symlink(secret, link)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(link),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert out.get("detail")
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
+def test_prompt_explicit_wins_over_prompt_file(monkeypatch, tmp_path):
+    # D-08 precedence: an explicit non-empty prompt wins and the file is
+    # never read (a missing file must not matter).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt": "explicit prompt",
+                                           "prompt_file": str(tmp_path / "does-not-exist.txt"),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    assert fake.prompt_calls[0][4] == "explicit prompt"
 
