@@ -106,7 +106,7 @@
     "gsd-ai-researcher": "omniroute/combo-reasoning",
     "gsd-debugger": "omniroute/combo-review",
     "gsd-plan-checker": "omniroute/combo-review",
-    "gsd-executor": "cachyos/inkling-2-mini",
+    "gsd-executor": "omniroute/combo-coding-local",
     "gsd-code-reviewer": "omniroute/combo-review",
     "gsd-code-fixer": "cachyos/inkling-2-mini",
     "gsd-integration-checker": "omniroute/combo-review",
