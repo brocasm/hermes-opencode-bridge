@@ -521,6 +521,27 @@ def test_settle_non_int_before_snapshot_degrades_to_never_settles(monkeypatch):
     assert out_bool["state_change_seq_before"] is None
 
 
+def test_settle_degraded_poll_keeps_last_observed_values(monkeypatch):
+    # WR-03 / D-03: a poll that SUCCEEDS but yields no seq/status (fields
+    # null/absent from the agent object) must not overwrite the last observed
+    # values with None — the timeout path reports the last real observation.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[
+            {"state_change_seq": None, "agent_status": None},  # degraded poll 1
+            {"state_change_seq": 10, "agent_status": "busy"},  # good poll (seq equal → not settled)
+            {"state_change_seq": None, "agent_status": None},  # degraded poll 2 → timeout
+        ]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 400}))
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    # last observed values survive the degraded polls that followed them
+    assert out["state_change_seq_after"] == 10
+    assert out["agent_status"] == "busy"
+    assert len(fake.get_calls) == 4  # pre-prompt snapshot + 3 polls
+
+
 # ---------------------------------------------------------------------------
 # Phase 15 plan 15-02 task 3: edge pins (before-None, poll failure,
 # session_id backfill/preserve, residual-race note) — Pitfall 2, SPEC
