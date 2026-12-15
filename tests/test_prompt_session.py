@@ -410,6 +410,26 @@ def test_settle_timeout_validation_rejects_invalid_values_before_herdr(monkeypat
     assert out["settled"] is True
 
 
+def test_settle_timeout_ms_upper_clamp_rejects_before_herdr(monkeypatch):
+    # S-15-B: settle_timeout_ms carries an upper clamp (60000 ms = 60 s).
+    # Values above the cap are rejected with a structured error BEFORE any
+    # herdr invocation — an unbounded settle window lets a caller tie up the
+    # plugin (DoS residual). Boundary 60000 is accepted.
+    fake = _install(monkeypatch, FakeHerdr())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 60001}))
+    assert out["status"] == "error", "60001 must be rejected by the upper clamp"
+    assert "60000" in out["detail"]  # error message states the cap
+    assert fake.invocations == [], "clamp must fire before any herdr invocation"
+    # Boundary: 60000 is accepted and settles (first poll advances seq)
+    fake2 = _install(monkeypatch, FakeHerdr(
+        get_seq=1, post_get_seq=[{"state_change_seq": 2, "agent_status": "busy"}]))
+    out2 = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 60000}))
+    assert out2["status"] == "ok"
+    assert out2["settled"] is True
+
+
 def test_settle_schema_exposes_default_3000():
     # D-02 additive schema: settle_timeout_ms integer default 3000 with a
     # non-empty description; existing properties and required unchanged.
