@@ -288,5 +288,5 @@ Main courante Hermes (pilote). Stratégie: OpenViking “stratégie d'orchestrat
 ### Campagne issues ouvertes — wake root #15, executor 15-04 (dernière wave) dispatché (2026-12-15, PM)
 
 - **Wake probe root** `proc_add620482cda` → `idle_after_busy`/`succeeded` consommé — **post-délégation** : le root a dispatché la wave 4 (15-04 docs + gates finaux) puis s'est posé. ID complet via `list_sessions` : **`ses_d86d5e39affemGA1FiQbiU2dV0`** (`gsd-executor`, `inkling-2-mini`/`cachyos`, `outcome: null`, actif, « Execute plan 15-04 phase 15 »). Au contrôle, `plugin/README.md` modifié non commité = l'executor écrit les docs (normal, ne pas toucher).
-- **Suivi déplacé sur l'executor** : probe settled-only (handle réel dans la notification de complétion) — un seul waiter actif, aucun re-prompt du root.
+- **Suivi déplacé sur l'executor** : probe settled-only `proc_4ed997c082bd` (pid 534499, budget 3600 s) — un seul waiter actif, aucun re-prompt du root.
 - **Reste** : retour 15-04 (SUMMARY + gates finaux, suite plancher ≥410) → verify → code-review → security, STOP avant merge/push/PR. Réconciliation artefacts toujours différée.
