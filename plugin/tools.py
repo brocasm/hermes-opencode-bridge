@@ -1455,15 +1455,17 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
             return json.dumps({"status": "error", "detail": err})
     # settle_timeout_ms: bool-first positive-int validation (Phase-14 IN-01)
     # BEFORE any herdr call — invalid values never reach the CLI (D-02,
-    # SPEC unclassified-1, T-15-07).
+    # SPEC unclassified-1, T-15-07). S-15-B: upper clamp 60000 ms (60 s) —
+    # an unbounded settle window lets a caller tie up the plugin (DoS).
     raw_settle = params.get("settle_timeout_ms",
                             kwargs.get("settle_timeout_ms", 3000))
     if raw_settle is None:
         settle_timeout_ms = 3000  # D-02 default bound
     elif (isinstance(raw_settle, bool) or not isinstance(raw_settle, int)
-            or raw_settle < 1):
+            or raw_settle < 1 or raw_settle > 60000):
         return json.dumps({"status": "error",
-                           "detail": "settle_timeout_ms must be a positive integer (ms)"})
+                           "detail": ("settle_timeout_ms must be a positive "
+                                      "integer between 1 and 60000 ms")})
     else:
         settle_timeout_ms = raw_settle
 
