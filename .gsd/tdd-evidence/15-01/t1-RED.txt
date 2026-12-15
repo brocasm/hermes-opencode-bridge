@@ -1,0 +1,236 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py tests/test_install.py -q
+FFFFFFFFFFFF.FF                                                          [100%]
+=================================== FAILURES ===================================
+_________________ test_schema_declares_prompt_session_contract _________________
+
+    def test_schema_declares_prompt_session_contract():
+        # D-01: PROMPT_SESSION_SCHEMA is ported verbatim from the installed tree.
+>       schema = schemas.PROMPT_SESSION_SCHEMA
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'schemas' has no attribute 'PROMPT_SESSION_SCHEMA'. Did you mean: 'CLOSE_SESSION_SCHEMA'?
+
+tests/test_prompt_session.py:103: AttributeError
+________________________ test_prompt_required_non_empty ________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0e98620>
+
+    def test_prompt_required_non_empty(monkeypatch):
+        # Validation-before-call discipline (D-02 / Phase 14 IN-01): zero herdr
+        # invocations for any invalid prompt.
+        fake = _install(monkeypatch, FakeHerdr())
+        for params in ({}, {"prompt": ""}, {"prompt": "   "}):
+>           out = json.loads(tools.prompt_session(params))
+                             ^^^^^^^^^^^^^^^^^^^^
+E           AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:117: AttributeError
+____________________ test_agent_name_or_session_id_required ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0e98860>
+
+    def test_agent_name_or_session_id_required(monkeypatch):
+        fake = _install(monkeypatch, FakeHerdr())
+>       out = json.loads(tools.prompt_session({"prompt": "hi"}))
+                         ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:125: AttributeError
+____________ test_invalid_agent_name_rejected_before_any_herdr_call ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0e9a8d0>
+
+    def test_invalid_agent_name_rejected_before_any_herdr_call(monkeypatch):
+        # Arg/flag injection gate (T-15-01): the regex shape is named in the
+        # error and no herdr call is issued.
+        fake = _install(monkeypatch, FakeHerdr())
+        for name in ("../bad", "Upper", "-flag"):
+>           out = json.loads(tools.prompt_session({"agent_name": name,
+                             ^^^^^^^^^^^^^^^^^^^^
+                                                   "prompt": "hi"}))
+E           AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:135: AttributeError
+____________ test_invalid_session_id_rejected_before_any_herdr_call ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0e9baa0>
+
+    def test_invalid_session_id_rejected_before_any_herdr_call(monkeypatch):
+        # Strict ses_ gate (T-15-01): path-steering and non-ses ids rejected
+        # before any herdr call.
+        fake = _install(monkeypatch, FakeHerdr())
+        for sid in ("../escape", "w14"):
+>           out = json.loads(tools.prompt_session({"session_id": sid,
+                             ^^^^^^^^^^^^^^^^^^^^
+                                                   "prompt": "hi"}))
+E           AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:147: AttributeError
+___________________ test_herdr_missing_on_path_returns_error ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f22a80>
+
+    def test_herdr_missing_on_path_returns_error(monkeypatch):
+        monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+        fake = FakeHerdr()
+        monkeypatch.setattr(tools.subprocess, "run", fake.run)
+>       out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": "go"}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:157: AttributeError
+___________________ test_session_id_resolved_via_agent_list ____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f23110>
+
+    def test_session_id_resolved_via_agent_list(monkeypatch):
+        fake = _install(monkeypatch, FakeHerdr(
+            agents=[{"name": "worker-1",
+                     "agent_session": {"value": "ses_resolved"}}]))
+>       out = json.loads(tools.prompt_session({"session_id": "ses_resolved",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": "go"}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:169: AttributeError
+____________________ test_unknown_session_id_returns_error _____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f239b0>
+
+    def test_unknown_session_id_returns_error(monkeypatch):
+        fake = _install(monkeypatch, FakeHerdr(
+            agents=[{"name": "worker-1",
+                     "agent_session": {"value": "ses_other"}}]))
+>       out = json.loads(tools.prompt_session({"session_id": "ses_missing",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": "go"}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:184: AttributeError
+_______________ test_prompt_passed_verbatim_as_single_argv_token _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f23f50>
+
+    def test_prompt_passed_verbatim_as_single_argv_token(monkeypatch):
+        # D-01/D-07 argv passthrough: no shell interpolation, multi-line/quotes/
+        # backticks arrive byte-identical as ONE argv token. Backstop (must-have):
+        # with agent_name given the tool never calls `herdr agent list`.
+        prompt = 'line one\nline "two" `three` & $FOUR\n'
+        fake = _install(monkeypatch, FakeHerdr())
+>       out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": prompt}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:196: AttributeError
+_________________ test_prompt_failure_returns_structured_error _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f212b0>
+
+    def test_prompt_failure_returns_structured_error(monkeypatch):
+        # Failure path: structured error, no exception escapes, detail carries
+        # the herdr CLI error only (T-15-03: the prompt is never echoed).
+        fake = _install(monkeypatch, FakeHerdr(prompt_rc=2, prompt_stderr="boom"))
+>       out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": "do it"}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:211: AttributeError
+_____________________ test_success_response_contract_keys ______________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f21c10>
+
+    def test_success_response_contract_keys(monkeypatch):
+        # D-01: the installed 7-key contract is preserved exactly.
+        fake = _install(monkeypatch, FakeHerdr(get_seq=7))
+>       raw = tools.prompt_session({"agent_name": "worker-1", "prompt": "go"})
+              ^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:222: AttributeError
+________________ test_pre_prompt_get_failure_leaves_before_none ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7e9ed0f229f0>
+
+    def test_pre_prompt_get_failure_leaves_before_none(monkeypatch):
+        # Best-effort snapshot: a failing pre-prompt `agent get` never raises;
+        # the prompt still goes out and state_change_seq_before stays None.
+        fake = _install(monkeypatch, FakeHerdr(get_rc=1))
+>       out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                         ^^^^^^^^^^^^^^^^^^^^
+                                               "prompt": "go"}))
+E       AttributeError: module 'tools' has no attribute 'prompt_session'. Did you mean: 'close_session'?
+
+tests/test_prompt_session.py:238: AttributeError
+__________________________ test_register_exposes_tool __________________________
+
+    def test_register_exposes_tool():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("h_init", PLUGIN_DIR / "__init__.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        assert callable(mod.register)
+    
+        calls = []
+    
+        class FakeCtx:
+            def register_tool(self, **kwargs):
+                calls.append(kwargs)
+    
+        mod.register(FakeCtx())
+        # Phase 15 D-01 supersedes the phase-14 DOE-08/AC8 13-tool lock:
+        # prompt_session is restored verbatim from the installed tree as the
+        # 14th registered tool (permission tools stay CLI-only, never
+        # registered). The deploy gate asserts this count.
+>       assert len(calls) == 14
+E       AssertionError: assert 13 == 14
+E        +  where 13 = len([{'handler': <function health_check at 0x7e9ed0e86160>, 'name': 'health_check', 'schema': {'description': 'Health chec...).', 'type': 'string'}, ...}, 'required': ['agent_name'], 'type': 'object'}, 'toolset': 'hermes_opencode_bridge'}, ...])
+
+tests/test_install.py:43: AssertionError
+____________________ test_register_exposes_subscribe_events ____________________
+
+    def test_register_exposes_subscribe_events():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("h_init2", PLUGIN_DIR / "__init__.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+    
+        class FakeCtx:
+            def register_tool(self, **kwargs):
+                calls.append(kwargs)
+    
+        mod.register(FakeCtx())
+        assert calls[4]["name"] == "subscribe_events"
+        assert callable(calls[4]["handler"])
+        assert calls[6]["name"] == "watch_session"
+        assert callable(calls[6]["handler"])
+        # Phase 15-01 (D-01): prompt_session at index 7 shifts the closing
+        # registrations by +1 (close_session 7->8, cancel_watch 8->9,
+        # list_watches 9->10, oneshot_session 10->11, pilot_workflow ->12,
+        # read_session_messages 12->13).
+>       assert calls[8]["name"] == "close_session"
+E       AssertionError: assert 'cancel_watch' == 'close_session'
+E         
+E         - close_session
+E         + cancel_watch
+
+tests/test_install.py:86: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_prompt_session.py::test_schema_declares_prompt_session_contract
+FAILED tests/test_prompt_session.py::test_prompt_required_non_empty - Attribu...
+FAILED tests/test_prompt_session.py::test_agent_name_or_session_id_required
+FAILED tests/test_prompt_session.py::test_invalid_agent_name_rejected_before_any_herdr_call
+FAILED tests/test_prompt_session.py::test_invalid_session_id_rejected_before_any_herdr_call
+FAILED tests/test_prompt_session.py::test_herdr_missing_on_path_returns_error
+FAILED tests/test_prompt_session.py::test_session_id_resolved_via_agent_list
+FAILED tests/test_prompt_session.py::test_unknown_session_id_returns_error - ...
+FAILED tests/test_prompt_session.py::test_prompt_passed_verbatim_as_single_argv_token
+FAILED tests/test_prompt_session.py::test_prompt_failure_returns_structured_error
+FAILED tests/test_prompt_session.py::test_success_response_contract_keys - At...
+FAILED tests/test_prompt_session.py::test_pre_prompt_get_failure_leaves_before_none
+FAILED tests/test_install.py::test_register_exposes_tool - AssertionError: as...
+FAILED tests/test_install.py::test_register_exposes_subscribe_events - Assert...
+14 failed, 1 passed in 0.23s
+EXIT=1
