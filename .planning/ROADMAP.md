@@ -305,8 +305,13 @@ Plans:
 **Plans**: 3 plans
 
 Plans:
+**Wave 1**
 - [ ] 16-01-PLAN.md — Wrap all 14 tool schemas under parameters + schema-shape and payload-integrity guards (TGATE-01, TGATE-02, TGATE-05)
+
+**Wave 2** *(blocked on Wave 1 completion)*
 - [ ] 16-02-PLAN.md — prompt_file/answers_file escape hatches with path validation, schema pins and tests (TGATE-01, TGATE-02, TGATE-03)
+
+**Wave 3** *(blocked on Wave 2 completion)*
 - [ ] 16-03-PLAN.md — Skill fallback rewrite, cross-repo escalation issue, docs and final gates (TGATE-03, TGATE-04, TGATE-05)
 
 ## Progress (v1.1)
