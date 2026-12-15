@@ -442,3 +442,86 @@ def test_settle_poll_count_bounded_by_deadline(monkeypatch):
     post_gets = len(fake.get_calls) - 1  # minus the pre-prompt snapshot get
     assert 1 <= post_gets <= 4, f"unbounded polling: {post_gets} post gets"
     assert len(fake.prompt_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 15 plan 15-02 task 3: edge pins (before-None, poll failure,
+# session_id backfill/preserve, residual-race note) — Pitfall 2, SPEC
+# unclassified-2, Research Open Questions 1 & 2, WAKE-19.
+# ---------------------------------------------------------------------------
+
+def test_settle_before_none_never_settles(monkeypatch):
+    # Pitfall 2 / D-04: a failed pre-prompt get leaves before None — the
+    # tool can never claim settled; it resolves to the timeout shape with
+    # the last observed seq, never raising.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_rc=1,
+        post_get_seq=[{"state_change_seq": 5, "agent_status": "idle"}]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out["status"] == "ok"
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    assert out["state_change_seq_before"] is None
+    assert out["state_change_seq_after"] == 5  # last observed
+    assert len(fake.prompt_calls) == 1
+
+
+def test_settle_get_failure_mid_poll_takes_timeout_path(monkeypatch):
+    # SPEC unclassified-2 / D-04: every post-prompt get fails → the timeout
+    # path, bounded and never raising.
+    fake = _install(monkeypatch, FakeHerdr(get_seq=10, post_get_rc=1))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert out["status"] == "ok"
+    assert out["settled"] is False
+    assert out["reason"] == "settle_timeout"
+    post_gets = len(fake.get_calls) - 1
+    assert 1 <= post_gets <= 4, f"unbounded polling: {post_gets} post gets"
+    assert len(fake.prompt_calls) == 1
+
+
+def test_session_id_backfilled_from_agent_get(monkeypatch):
+    # Research Open Question 2 / D-03 additive: caller supplied only
+    # agent_name — the observed agent_session fills session_id.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_agent_session={"value": "ses_observed"}))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert out["agent_name"] == "worker-1"
+    assert out["session_id"] == "ses_observed"
+    assert len(fake.prompt_calls) == 1
+
+
+def test_caller_session_id_never_overwritten(monkeypatch):
+    # T-15-08 / Open Question 2: a caller-supplied session_id is returned
+    # unchanged even when the observed payload differs.
+    fake = _install(monkeypatch, FakeHerdr(
+        get_agent_session={"value": "ses_other"}))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "session_id": "ses_caller",
+         "prompt": "hi", "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert out["session_id"] == "ses_caller"
+    assert len(fake.prompt_calls) == 1
+
+
+def test_note_documents_residual_race_and_observability_causality(monkeypatch):
+    # WAKE-19 / Open Question 1: the note pins the residual race (re-enumerate
+    # before re-prompting) and observability-only causality on BOTH paths.
+    _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 11, "agent_status": "busy"}]))
+    settled = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 2000}))
+    _install(monkeypatch, FakeHerdr(
+        get_seq=10,
+        post_get_seq=[{"state_change_seq": 10, "agent_status": "idle"}]))
+    timeout = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    for out in (settled, timeout):
+        note = out["note"].lower()
+        assert "residual race" in note
+        assert "re-enumerate" in note
+        assert "not prompt-specific" in note
