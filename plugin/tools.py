@@ -176,6 +176,55 @@ def list_pending_forms(params: dict | None = None, **kwargs) -> str:
         return json.dumps({"status": "error", "detail": f"unexpected: {e}"})
 
 
+# TGATE-03 payload-file escape hatch (plan 16-02, D-09): hard size cap so a
+# runaway file cannot tie up the plugin.
+_PAYLOAD_FILE_MAX_BYTES = 1_000_000
+
+
+def _read_payload_file(raw_path, param_name: str) -> tuple[str | None, str | None]:
+    """Validate + synchronously read a TGATE-03 payload file (D-09).
+
+    Returns ``(content, None)`` on success or ``(None, error_detail)`` on any
+    failure. Path discipline (T-16-04..T-16-06):
+
+    - non-str / empty / NUL-containing path → structured error;
+    - any ``..`` component is rejected BEFORE filesystem access (traversal);
+    - symlinks are rejected (no redirect following);
+    - the path must resolve (strictly) to an existing regular file;
+    - size is capped at ``_PAYLOAD_FILE_MAX_BYTES``;
+    - content must decode as strict UTF-8 and is returned VERBATIM (no strip).
+
+    Error details name ``param_name`` but never dump file content.
+    """
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
+        return None, f"{param_name} must be a non-empty string path"
+    path = Path(raw_path)
+    if ".." in path.parts:
+        return None, f"{param_name}: path traversal ('..' component) is not allowed"
+    try:
+        expanded = path.expanduser()
+        if expanded.is_symlink():
+            return None, f"{param_name}: symlinks are not allowed ({raw_path})"
+        resolved = expanded.resolve(strict=True)
+        if not resolved.is_file():
+            return None, (f"{param_name}: payload source must be a regular "
+                          f"file ({raw_path})")
+        size = resolved.stat().st_size
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    if size > _PAYLOAD_FILE_MAX_BYTES:
+        return None, (f"{param_name}: payload file exceeds the "
+                      f"{_PAYLOAD_FILE_MAX_BYTES}-byte limit")
+    try:
+        data = resolved.read_bytes()
+    except OSError as e:
+        return None, f"{param_name}: file not found or unreadable ({raw_path}): {e}"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, f"{param_name}: file is not valid UTF-8"
+
+
 def answer_form(params: dict | None = None, **kwargs) -> str:
     params = params or {}
     session_id = params.get("session_id") or kwargs.get("session_id")
@@ -191,6 +240,27 @@ def answer_form(params: dict | None = None, **kwargs) -> str:
     if err:
         return json.dumps({"status": "error", "detail": err,
                            **_answer_guidance("error")})
+    answers_file = params.get("answers_file") if "answers_file" in params else kwargs.get("answers_file")
+    if not escalate and not answers and answers_file is not None:
+        # TGATE-03 escape hatch (D-07/D-08/D-09): explicit non-empty answers
+        # win; otherwise read the file synchronously BEFORE any HTTP call.
+        # Errors are structured (guidance tail preserved) — never a silent
+        # escalate, never a POST (T-16-04..T-16-06).
+        content, ferr = _read_payload_file(answers_file, "answers_file")
+        if ferr is not None:
+            return json.dumps({"status": "error", "detail": ferr,
+                               **_answer_guidance("error")})
+        try:
+            parsed = json.loads(content)
+        except ValueError:
+            return json.dumps({"status": "error",
+                               "detail": "answers_file content is not valid JSON",
+                               **_answer_guidance("error")})
+        if not isinstance(parsed, dict) or not parsed:
+            return json.dumps({"status": "error",
+                               "detail": "answers_file must contain a non-empty JSON object",
+                               **_answer_guidance("error")})
+        answers = parsed
     if escalate or not answers:
         return json.dumps({
             "status": "escalate",
@@ -1440,6 +1510,16 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
     session_id = params.get("session_id") or kwargs.get("session_id")
     prompt = params.get("prompt", kwargs.get("prompt"))
+    prompt_file = params.get("prompt_file") if "prompt_file" in params else kwargs.get("prompt_file")
+    if prompt_file is not None and (not isinstance(prompt, str) or not prompt.strip()):
+        # TGATE-03 escape hatch (D-07/D-08/D-09): an explicit non-empty prompt
+        # wins; otherwise read the file synchronously BEFORE any herdr call.
+        # Whitespace-only file content still fails the existing guard below
+        # (byte-identical error style, zero herdr invocations).
+        content, ferr = _read_payload_file(prompt_file, "prompt_file")
+        if ferr is not None:
+            return json.dumps({"status": "error", "detail": ferr})
+        prompt = content
     if not isinstance(prompt, str) or not prompt.strip():
         return json.dumps({"status": "error",
                            "detail": "prompt must be a non-empty string"})
