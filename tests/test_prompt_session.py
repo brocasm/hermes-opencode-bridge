@@ -1329,6 +1329,45 @@ def test_prompt_file_symlink_swap_between_resolve_and_open_rejected(monkeypatch,
     assert fake.invocations == []
 
 
+def test_prompt_file_intermediate_swap_between_walk_and_open_rejected(monkeypatch, tmp_path):
+    # S-16-B: TOCTOU residual of WR-02 — the intermediate-component swap
+    # window. The per-component walk and resolve() run BEFORE the re-traversing
+    # os.open(), and O_NOFOLLOW only covers the FINAL component: an intermediate
+    # directory swapped to a symlink in that window could redirect the read.
+    # Simulated deterministically: the swap happens inside the Path.resolve
+    # hook (after the walk has passed, before the open in the pre-fix order).
+    # The read must NEVER follow the swapped intermediate — structured error
+    # naming prompt_file, zero herdr calls.
+    import pathlib
+    import shutil
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    payload = sub / "payload.txt"
+    payload.write_text("original", encoding="utf-8")
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "payload.txt").write_text("evil-redirected", encoding="utf-8")
+    real_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def resolve_then_swap(self, *a, **kw):
+        if not swapped["done"] and self == payload:
+            swapped["done"] = True
+            # Race: intermediate directory swapped to a symlink at resolve time.
+            shutil.rmtree(sub)
+            os.symlink(evil, sub)
+        return real_resolve(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(payload),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
 def test_prompt_file_size_cap_boundary_and_oversize(monkeypatch, tmp_path):
     # WR-03: the 1 MB cap is an advertised contract path (README: oversize
     # paths return a structured error with ZERO herdr calls). Boundary:

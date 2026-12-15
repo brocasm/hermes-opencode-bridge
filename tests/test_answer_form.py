@@ -233,6 +233,44 @@ def test_answers_file_rejects_symlinked_directory_component(monkeypatch, tmp_pat
     assert calls == []
 
 
+def test_answers_file_intermediate_swap_between_walk_and_open_rejected(monkeypatch, tmp_path):
+    # S-16-B: TOCTOU residual of WR-02 — the intermediate-component swap
+    # window (answers_file side). An intermediate directory swapped to a
+    # symlink between the validation walk and the re-traversing open must not
+    # redirect the read. Simulated deterministically inside the Path.resolve
+    # hook; structured error naming answers_file, ZERO POSTs.
+    import pathlib
+    import shutil
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    answers = sub / "answers.json"
+    answers.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "answers.json").write_text(json.dumps({"q": "evil"}), encoding="utf-8")
+    real_resolve = pathlib.Path.resolve
+    swapped = {"done": False}
+
+    def resolve_then_swap(self, *a, **kw):
+        if not swapped["done"] and self == answers:
+            swapped["done"] = True
+            # Race: intermediate directory swapped to a symlink at resolve time.
+            shutil.rmtree(sub)
+            os.symlink(evil, sub)
+        return real_resolve(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "resolve", resolve_then_swap)
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(answers)}))
+    assert out["status"] == "error"
+    assert "answers_file" in out["detail"]
+    assert calls == []
+
+
 def test_answers_file_size_cap_boundary_and_oversize(monkeypatch, tmp_path):
     # WR-03: the 1 MB cap is an advertised contract path for answers_file
     # too. Boundary: exactly-at-cap VALID JSON is accepted (one POST);
