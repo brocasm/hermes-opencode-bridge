@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: 15-01 complete (a03b26e RED + a1811ee GREEN) — prompt_session restored verbatim, ready for 15-02
-last_updated: "2026-12-15T09:52:00.000Z"
+stopped_at: 15-02 complete (03da79b RED + 6fcd1f7 GREEN + 70e16d7 RED + 4fd3c68 GREEN) — bounded settle window live, suite 398/16, ready for 15-03
+last_updated: "2026-12-15T09:58:00.000Z"
 last_activity: 2026-12-15
-last_activity_desc: Plan 15-01 executed — prompt_session restored byte-identical from installed tree (commits a03b26e, a1811ee), tool count 14, suite 385 passed / 16 skipped; SUMMARY written
+last_activity_desc: Plan 15-02 executed — bounded settle window in prompt_session (deadline-bounded herdr agent get polling, settle_timeout_ms bool-first validation default 3000, additive settled/seq_after/agent_status fields, session_id backfill, residual-race note), commits 03da79b/6fcd1f7/70e16d7/4fd3c68, suite 398 passed / 16 skipped; SUMMARY written
 state_head: e606eab92b57b7eb8aa96d6f07111cb3644a03d2
 progress:
   total_phases: 6

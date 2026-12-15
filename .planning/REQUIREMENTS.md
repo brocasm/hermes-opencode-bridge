@@ -68,7 +68,7 @@
 
 ### Prompt settle window (Phase 15, Gitea #15 — prefix recorded: `WAKE-14..19`)
 
-- [ ] **WAKE-14**: After `sent: true` in herdr mode, `prompt_session` polls `state_change_seq` (via `herdr agent get`) until it exceeds `state_change_seq_before` or the bounded timeout expires.
+- [x] **WAKE-14**: After `sent: true` in herdr mode, `prompt_session` polls `state_change_seq` (via `herdr agent get`) until it exceeds `state_change_seq_before` or the bounded timeout expires.
 - [ ] **WAKE-15**: The response carries `state_change_seq_before`, `state_change_seq_after`, the observed `agent_status`, and a boolean `settled`.
 - [ ] **WAKE-16**: When a fresh `outcome: null` child exists at return time, its `id`/`agent`/`title` are included (best-effort via the bridge session enumeration); absence is reported as inconclusive, never as "no delegation".
 - [ ] **WAKE-17**: Timeout returns the same payload with `settled: false` and a reason; it never raises and never blocks past the configured bound (default ≤3s; caller-controlled opt-in parameter, default small).
@@ -148,7 +148,7 @@ v1.1 exclusions (anti-features, locked):
 | DOE-06 | Phase 14 | Complete |
 | DOE-07 | Phase 14 | Complete |
 | DOE-08 | Phase 14 | Complete |
-| WAKE-14 | Phase 15 | Pending |
+| WAKE-14 | Phase 15 | Complete |
 | WAKE-15 | Phase 15 | Pending |
 | WAKE-16 | Phase 15 | Pending |
 | WAKE-17 | Phase 15 | Pending |
