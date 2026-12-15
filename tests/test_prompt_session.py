@@ -37,12 +37,15 @@ class FakeHerdr:
 
     def __init__(self, agents=(), get_seq=7, get_rc=0, prompt_rc=0,
                  prompt_stderr="", post_get_seq=None, post_get_rc=0,
-                 get_agent_session=None):
+                 get_agent_session=None, events=None):
         self.agents = list(agents)
         self.get_seq = get_seq
         self.get_rc = get_rc
         self.prompt_rc = prompt_rc
         self.prompt_stderr = prompt_stderr
+        # 15-03: optional shared event log ("get"/"prompt") for the
+        # scan-ordering proof; default None keeps existing behaviour.
+        self.events = events
         # Settle-window configuration (15-02): the pre-prompt snapshot keeps
         # get_rc/get_seq (plus optional typed get_agent_session); every
         # `agent get` AFTER the initial `agent prompt` is served from
@@ -72,6 +75,9 @@ class FakeHerdr:
 
     def run(self, argv, **kwargs):
         self.invocations.append(list(argv))
+        if self.events is not None and len(argv) > 2:
+            if argv[1] == "agent" and argv[2] in ("get", "prompt"):
+                self.events.append(argv[2])
         step = argv[1] if len(argv) > 1 else ""
         sub = argv[2] if len(argv) > 2 else ""
         if step == "agent" and sub == "list":
@@ -760,4 +766,108 @@ def test_child_scan_failure_does_not_affect_settled(monkeypatch):
     assert out["child_enumeration"] == "inconclusive"
     assert "fresh_children" not in out
     assert len(fake.prompt_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 15 plan 15-03 task 3: read-only request-log proof, scan ordering,
+# backfilled-session scan and no-session inconclusive (WAKE-18, D-05/D-07,
+# SPEC WAKE-18 acceptance — one prompt, N gets, one GET /session, zero writes).
+# ---------------------------------------------------------------------------
+
+def test_read_only_request_log_settle_window(monkeypatch):
+    # WAKE-18/D-07: one `herdr agent prompt` (verbatim, single argv token),
+    # every other herdr call a read, exactly one GET /session (no query
+    # string), zero POSTs, zero form/permission routes.
+    fake_http = _install_http(monkeypatch, FakeHttp())
+    # agent_session present → a session id IS resolvable, so the D-05 scan
+    # runs and the request log can prove it (the no-session short-circuit is
+    # pinned separately by test_no_session_id_marks_inconclusive_without_scan).
+    fake = _install(monkeypatch, FakeHerdr(get_seq=7,
+                                           get_agent_session={"value": "ses_target"}))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "go", "settle_timeout_ms": 500}))
+    assert out["status"] == "ok"
+    assert out["settled"] is True
+    assert len(fake.prompt_calls) == 1
+    argv = fake.prompt_calls[0]
+    assert argv[:4] == ["herdr", "agent", "prompt", "worker-1"]
+    assert argv[4] == "go" and len(argv) == 5
+    for call in fake.invocations:
+        assert call[1:3] in (["agent", "get"], ["agent", "prompt"]), \
+            f"non-read herdr invocation: {call!r}"
+    assert len(fake.get_calls) >= 1  # pre-prompt snapshot + settle polls
+    assert fake_http.get_paths == ["/session"]
+    assert fake_http.posts == []
+    assert not any("/form" in p or "/permission" in p
+                   for p in fake_http.get_paths), \
+        f"gate/form route requested: {fake_http.get_paths!r}"
+
+
+def test_child_scan_runs_once_after_settle_loop(monkeypatch):
+    # D-05: the single GET /session scan happens AFTER the settle loop on
+    # BOTH paths (settled and timeout) — combined event order proves the
+    # prompt precedes the scan and the scan is the last event (no scan
+    # during polling).
+    events = []
+    fake = _install(monkeypatch, FakeHerdr(
+        get_seq=7, get_agent_session={"value": "ses_target"}, events=events))
+    fake_http = _install_http(monkeypatch, FakeHttp(events=events))
+    settled_out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 500}))
+    assert settled_out["settled"] is True
+    assert events.count("scan") == 1
+    assert events[-1] == "scan", f"scan is not last: {events!r}"
+    assert "scan" not in events[:events.index("prompt")]
+    # Timeout path: same ordering guarantee.
+    events2 = []
+    fake2 = _install(monkeypatch, FakeHerdr(
+        get_seq=7, get_agent_session={"value": "ses_target"},
+        post_get_seq=[{"state_change_seq": 7, "agent_status": "busy"}],
+        events=events2))
+    fake_http2 = _install_http(monkeypatch, FakeHttp(events=events2))
+    timeout_out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 120}))
+    assert timeout_out["settled"] is False
+    assert timeout_out["reason"] == "settle_timeout"
+    assert events2.count("scan") == 1
+    assert events2[-1] == "scan", f"scan is not last: {events2!r}"
+    assert events2.index("prompt") < len(events2) - 1
+    assert fake_http.get_paths == ["/session"]
+    assert fake_http2.get_paths == ["/session"]
+    assert fake_http.posts == [] and fake_http2.posts == []
+
+
+def test_child_scan_uses_backfilled_session_id(monkeypatch):
+    # D-05 + Research Open Question 2: caller gave only agent_name; the
+    # scan matches the backfilled agent_session id.
+    _install(monkeypatch, FakeHerdr(
+        get_agent_session={"value": "ses_observed"}))
+    fake_http = _install_http(monkeypatch, FakeHttp(session_payload=[
+        {"id": "ses_child", "parentID": "ses_observed", "agent": "worker",
+         "title": "delegated", "outcome": None, "created": 10},
+    ]))
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 300}))
+    assert out["status"] == "ok"
+    assert out["session_id"] == "ses_observed"
+    assert out["fresh_children"] == [{"id": "ses_child", "agent": "worker",
+                                      "title": "delegated"}]
+    assert "child_enumeration" not in out
+    assert fake_http.get_paths == ["/session"]
+
+
+def test_no_session_id_marks_inconclusive_without_scan(monkeypatch):
+    # No session id resolvable (caller none + agent payloads expose no
+    # agent_session) → child_enumeration "inconclusive" and ZERO HTTP
+    # requests — the scan never runs without a parent id (never fabricate).
+    _install(monkeypatch, FakeHerdr())  # default: no agent_session anywhere
+    fake_http = _install_http(monkeypatch, FakeHttp())
+    out = json.loads(tools.prompt_session(
+        {"agent_name": "worker-1", "prompt": "hi", "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert out["child_enumeration"] == "inconclusive"
+    assert "fresh_children" not in out
+    assert fake_http.get_paths == []
+    assert fake_http.posts == []
+
 
