@@ -156,12 +156,13 @@ def test_schema_declares_prompt_session_contract():
     # required stay unchanged.
     schema = schemas.PROMPT_SESSION_SCHEMA
     assert schema["type"] == "object"
-    assert set(schema["properties"]) == {"agent_name", "session_id", "prompt",
-                                         "settle_timeout_ms"}
-    assert schema["required"] == ["prompt"]
-    assert schema["properties"]["prompt"]["type"] == "string"
+    props = schema["parameters"]["properties"]
+    assert set(props) == {"agent_name", "session_id", "prompt",
+                          "settle_timeout_ms"}
+    assert schema["parameters"]["required"] == ["prompt"]
+    assert props["prompt"]["type"] == "string"
     # The prompt is documented as the verbatim instruction (multi-line safe).
-    assert "verbatim" in schema["properties"]["prompt"]["description"]
+    assert "verbatim" in props["prompt"]["description"]
 
 
 def test_prompt_required_non_empty(monkeypatch):
@@ -433,7 +434,7 @@ def test_settle_timeout_ms_upper_clamp_rejects_before_herdr(monkeypatch):
 def test_settle_schema_exposes_default_3000():
     # D-02 additive schema: settle_timeout_ms integer default 3000 with a
     # non-empty description; existing properties and required unchanged.
-    props = schemas.PROMPT_SESSION_SCHEMA["properties"]
+    props = schemas.PROMPT_SESSION_SCHEMA["parameters"]["properties"]
     settle = props["settle_timeout_ms"]
     assert settle["type"] == "integer"
     assert settle["default"] == 3000
@@ -441,7 +442,7 @@ def test_settle_schema_exposes_default_3000():
     assert props["agent_name"]["type"] == "string"
     assert props["session_id"]["type"] == "string"
     assert props["prompt"]["type"] == "string"
-    assert schemas.PROMPT_SESSION_SCHEMA["required"] == ["prompt"]
+    assert schemas.PROMPT_SESSION_SCHEMA["parameters"]["required"] == ["prompt"]
 
 
 def test_settle_elapsed_within_bound(monkeypatch):
