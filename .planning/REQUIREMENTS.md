@@ -77,11 +77,11 @@
 
 ### Tool-call argument integrity (Phase 16, Gitea #16 — prefix recorded: `TGATE-01..05`)
 
-- [ ] **TGATE-01**: A tool_call to `prompt_session` carrying accented text over 500 chars reaches the agent prompt intact, with no scratch file involved (issue acceptance 1).
-- [ ] **TGATE-02**: A tool_call to `answer_form` with an accented `reason` consumes the form and `list_pending_forms` returns count 0 (issue acceptance 2).
+- [x] **TGATE-01**: A tool_call to `prompt_session` carrying accented text over 500 chars reaches the agent prompt intact, with no scratch file involved (issue acceptance 1).
+- [x] **TGATE-02**: A tool_call to `answer_form` with an accented `reason` consumes the form and `list_pending_forms` returns count 0 (issue acceptance 2).
 - [ ] **TGATE-03**: Either real string parameter schemas or a bridge-side file/stdin helper removes the need for the ad-hoc scratch-script workaround (issue acceptance 3).
 - [ ] **TGATE-04**: Skill `gsd-opencode-pilot` fallback section updated; the scratch-script workaround removed from the active procedure (issue acceptance 4).
-- [ ] **TGATE-05**: Faulty serialization layer identified with evidence (code location), and remedied in-repo or escalated cross-repo with that evidence; bridge-side remedy shipped regardless (issue acceptance 5 + DoR routing rule).
+- [x] **TGATE-05**: Faulty serialization layer identified with evidence (code location), and remedied in-repo or escalated cross-repo with that evidence; bridge-side remedy shipped regardless (issue acceptance 5 + DoR routing rule).
 
 ### Testing
 
@@ -162,8 +162,8 @@ v1.1 exclusions (anti-features, locked):
 | WAKE-17 | Phase 15 | Complete |
 | WAKE-18 | Phase 15 | Complete |
 | WAKE-19 | Phase 15 | Complete |
-| TGATE-01 | Phase 16 | Pending |
-| TGATE-02 | Phase 16 | Pending |
+| TGATE-01 | Phase 16 | Complete |
+| TGATE-02 | Phase 16 | Complete |
 | TGATE-03 | Phase 16 | Pending |
 | TGATE-04 | Phase 16 | Pending |
-| TGATE-05 | Phase 16 | Pending |
+| TGATE-05 | Phase 16 | Complete |
