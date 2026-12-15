@@ -1495,7 +1495,12 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     settled = False
     while True:
         try:
-            gr = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
+            # WR-01 / S-15-C: clamp the per-poll RPC timeout to the remaining
+            # settle window so a hung herdr can never block past the bound
+            # (WAKE-17); 0.05s floor keeps the subprocess timeout meaningful.
+            gr = _herdr_result(["herdr", "agent", "get", target],
+                               timeout=min(10.0, max(0.05,
+                                                     settle_deadline - time.time())))
             gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
             gseq = gagent.get("state_change_seq")
             last_seq = gseq
