@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 10
 current_phase_name: Watch Lifecycle Ops
 status: verifying
-stopped_at: 15-03 complete (d47290a RED + cdf65ff GREEN + fc8c4e2 edge) — fresh-child enumeration + read-only request log live, suite 409/16, ready for 15-04
-last_updated: "2026-12-15T10:30:00.000Z"
+stopped_at: 15-04 complete (071851f docs + 9d88933 test + 7e669c0 README + d1f3e34 COVERAGE + 8deec3c gates) — phase 15 docs/contract gates all green, suite 410/16, phase ready for verify/review
+last_updated: "2026-12-15T10:12:00.000Z"
 last_activity: 2026-12-15
-last_activity_desc: Plan 15-03 executed — fresh-child enumeration via one post-settle GET /session scan (pure _fresh_children helper, fresh_children [{id,agent,title}] array-always newest-first, child_enumeration inconclusive on absence/failure/no-session, D-07 read-only request-log proof), commits d47290a/cdf65ff/fc8c4e2, suite 409 passed / 16 skipped; SUMMARY written
+last_activity_desc: Plan 15-04 executed — prompt_session contract documented in plugin/README.md (full ## prompt_session section: parameters, bounded 250ms settle loop, additive fields, child enumeration/inconclusive, residual race, observability-only causality, read-only guarantee, herdr-only/api unchanged); root README 13→14 tools with prompt_session at item 8; COVERAGE ledger extended (session list + session prompt rows, additive); test_prompt_session_never_posts_to_rest_api pins zero-POST herdr-only contract; final gates captured (.gsd/tdd-evidence/15-04/t3-gates.txt): tool count 14, suite 410 passed/16 skipped, regression slice 242 green, repo boundary clean; commits 071851f/9d88933/7e669c0/d1f3e34/8deec3c; SUMMARY written
 state_head: e606eab92b57b7eb8aa96d6f07111cb3644a03d2
 progress:
   total_phases: 6
