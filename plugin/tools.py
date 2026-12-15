@@ -1360,7 +1360,8 @@ def _fresh_children(sessions, session_id):
     ``id`` is a non-empty str and not the parent itself. Returns
     ``[{"id", "agent", "title"}]`` (exactly those keys) sorted by ``created``
     descending with an id-descending tiebreak; ``created`` is sort-only
-    (non-numeric/bool → 0) and never appears in the output. A single fresh
+    (numeric strings parsed as float; non-numeric/bool → 0) and never appears
+    in the output. A single fresh
     child stays a one-element array (D-05 array-always).
     """
     if not session_id:
@@ -1384,8 +1385,16 @@ def _fresh_children(sessions, session_id):
         if not isinstance(sid, str) or not sid:
             continue
         created = entry.get("created")
-        if isinstance(created, bool) or not isinstance(created, (int, float)):
+        # IN-02: numeric strings are parsed for ordering ("10" → 10.0); bool
+        # is excluded (True is not a timestamp); anything non-numeric degrades
+        # to 0 (sort-only, never fabricated into the output).
+        if isinstance(created, bool):
             created = 0
+        elif not isinstance(created, (int, float)):
+            try:
+                created = float(created)
+            except (TypeError, ValueError):
+                created = 0
         rows.append((created, sid,
                      {"id": sid,
                       "agent": entry.get("agent"),
