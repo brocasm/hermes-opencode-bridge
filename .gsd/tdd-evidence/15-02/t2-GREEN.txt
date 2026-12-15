@@ -1,0 +1,13 @@
+CMD: env -u PYTHONPATH /usr/bin/python3 -m pytest tests/test_prompt_session.py -k settle -x -q  +  full suite + structural gates
+DATE: 2026-12-15T09:55:15Z
+--- settle selection:
+........                                                                 [100%]
+8 passed, 12 deselected in 1.16s
+EXIT: 0
+--- full suite:
+........................ss.............................................. [ 88%]
+................................................s                        [100%]
+393 passed, 16 skipped in 31.26s
+--- structural:
+2
+14

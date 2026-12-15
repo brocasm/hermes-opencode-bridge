@@ -140,10 +140,13 @@ def _install(monkeypatch, fake):
 
 
 def test_schema_declares_prompt_session_contract():
-    # D-01: PROMPT_SESSION_SCHEMA is ported verbatim from the installed tree.
+    # D-01: PROMPT_SESSION_SCHEMA is ported verbatim from the installed tree;
+    # 15-02 (D-02) adds settle_timeout_ms additively — existing properties and
+    # required stay unchanged.
     schema = schemas.PROMPT_SESSION_SCHEMA
     assert schema["type"] == "object"
-    assert set(schema["properties"]) == {"agent_name", "session_id", "prompt"}
+    assert set(schema["properties"]) == {"agent_name", "session_id", "prompt",
+                                         "settle_timeout_ms"}
     assert schema["required"] == ["prompt"]
     assert schema["properties"]["prompt"]["type"] == "string"
     # The prompt is documented as the verbatim instruction (multi-line safe).
@@ -258,16 +261,19 @@ def test_prompt_failure_returns_structured_error(monkeypatch):
 
 
 def test_success_response_contract_keys(monkeypatch):
-    # D-01: the installed 7-key contract is preserved exactly.
+    # D-01: the installed 7-key contract is preserved (15-02/D-03 adds
+    # state_change_seq_after, agent_status and settled additively).
     fake = _install(monkeypatch, FakeHerdr(get_seq=7))
-    raw = tools.prompt_session({"agent_name": "worker-1", "prompt": "go"})
+    raw = tools.prompt_session({"agent_name": "worker-1", "prompt": "go",
+                                "settle_timeout_ms": 500})
     out = json.loads(raw)  # response is parseable JSON
-    assert set(out) == {"status", "sent", "agent_name", "session_id",
-                        "state_change_seq_before", "mode", "note"}
+    assert {"status", "sent", "agent_name", "session_id",
+            "state_change_seq_before", "mode", "note"} <= set(out)
     assert out["state_change_seq_before"] == 7
     assert isinstance(out["note"], str) and out["note"]
-    # Pre-prompt snapshot is a single `herdr agent get` before the prompt.
-    assert len(fake.get_calls) == 1
+    # The pre-prompt snapshot is the FIRST `herdr agent get`, before the
+    # prompt; settle polling happens after the send.
+    assert fake.get_calls
     assert fake.invocations.index(fake.get_calls[0]) < \
         fake.invocations.index(fake.prompt_calls[0])
 
@@ -277,7 +283,8 @@ def test_pre_prompt_get_failure_leaves_before_none(monkeypatch):
     # the prompt still goes out and state_change_seq_before stays None.
     fake = _install(monkeypatch, FakeHerdr(get_rc=1))
     out = json.loads(tools.prompt_session({"agent_name": "worker-1",
-                                           "prompt": "go"}))
+                                           "prompt": "go",
+                                           "settle_timeout_ms": 100}))
     assert out["status"] == "ok"
     assert out["sent"] is True
     assert out["state_change_seq_before"] is None

@@ -1357,8 +1357,10 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
 
     Accepts agent_name (tab label == agent name) and/or session_id (resolved to
     the agent via `herdr agent list`). Returns
-    {status, sent, agent_name, session_id, state_change_seq_before,
-     mode} — fire-and-forget: pair with watch_session on done/blocked.
+    {status, sent, agent_name, session_id, state_change_seq_before, mode,
+     state_change_seq_after, agent_status, settled, reason?} — bounded settle
+    window: polls `herdr agent get` after the single prompt until the seq
+    strictly exceeds the pre-prompt value or settle_timeout_ms expires.
     """
     params = params or {}
     agent_name = params.get("agent_name") or kwargs.get("agent_name")
@@ -1377,6 +1379,19 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
         err = _validate_session_id(session_id)
         if err:
             return json.dumps({"status": "error", "detail": err})
+    # settle_timeout_ms: bool-first positive-int validation (Phase-14 IN-01)
+    # BEFORE any herdr call — invalid values never reach the CLI (D-02,
+    # SPEC unclassified-1, T-15-07).
+    raw_settle = params.get("settle_timeout_ms",
+                            kwargs.get("settle_timeout_ms", 3000))
+    if raw_settle is None:
+        settle_timeout_ms = 3000  # D-02 default bound
+    elif (isinstance(raw_settle, bool) or not isinstance(raw_settle, int)
+            or raw_settle < 1):
+        return json.dumps({"status": "error",
+                           "detail": "settle_timeout_ms must be a positive integer (ms)"})
+    else:
+        settle_timeout_ms = raw_settle
 
     # LAUNCH/RESUME EXCEPTION: herdr first. The API POST /session/{id}/prompt
     # historically failed to resume a session blocked on a running `shell`
@@ -1407,9 +1422,12 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
                            "detail": "cannot resolve an existing session for prompt"})
 
     before = None
+    observed_session_id = None
     try:
         info = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
-        before = (info.get("agent") or {}).get("state_change_seq")
+        gagent = info.get("agent") if isinstance(info.get("agent"), dict) else {}
+        before = gagent.get("state_change_seq")
+        observed_session_id = _session_id_from_agent(gagent)
     except Exception:
         pass
     try:
@@ -1417,16 +1435,54 @@ def prompt_session(params: dict | None = None, **kwargs) -> str:
     except Exception as e:
         return json.dumps({"status": "error", "agent_name": target,
                            "detail": f"herdr prompt failed: {e}"})
-    return json.dumps({
+    # Bounded settle window (D-02/D-04, WAKE-14): poll `herdr agent get`
+    # until state_change_seq strictly exceeds the pre-prompt value or the
+    # deadline expires. Poll failures never raise (D-04, SPEC unclassified-2);
+    # the deadline is checked before sleeping and the sleep is clamped to the
+    # remaining time (T-15-05). `before` None (pre-prompt get failed) can
+    # never settle (Research Pitfall 2).
+    settle_deadline = time.time() + settle_timeout_ms / 1000.0
+    last_seq = before
+    last_status = None
+    settled = False
+    while True:
+        try:
+            gr = _herdr_result(["herdr", "agent", "get", target], timeout=10.0)
+            gagent = gr.get("agent") if isinstance(gr.get("agent"), dict) else {}
+            gseq = gagent.get("state_change_seq")
+            last_seq = gseq
+            last_status = gagent.get("status") or gagent.get("agent_status")
+            if (before is not None and isinstance(gseq, int)
+                    and not isinstance(gseq, bool) and gseq > before):
+                settled = True
+                break
+        except Exception:
+            pass  # D-04: poll failure falls through to the timeout path
+        if settled or time.time() >= settle_deadline:
+            break
+        time.sleep(min(0.25, max(0.0, settle_deadline - time.time())))
+
+    response = {
         "status": "ok", "sent": True, "agent_name": target,
         "session_id": session_id, "state_change_seq_before": before,
         "mode": "herdr",
+        "state_change_seq_after": last_seq,
+        "agent_status": last_status,
+        "settled": settled,
         "note": "Launch/resume exception: herdr first (API /prompt cannot resume "
                 "a session blocked on a running shell tool; no proof of a fix in "
-                "opencode 2.5.1). Fire-and-forget: verify with herdr agent get "
-                "(state_change_seq bumped) and watch_session; a stale idle "
-                "snapshot right after prompt is expected.",
-    })
+                "opencode 2.5.1). Settle window: this call returns after the "
+                "dispatch became observable (state_change_seq strictly exceeded "
+                "the pre-prompt value) or after the bounded settle_timeout_ms "
+                "expired. Residual race: a child may still appear after the "
+                "window; callers must re-enumerate before re-prompting. "
+                "Settling proves dispatch observability only — any agent "
+                "activity bumps state_change_seq, so it is not prompt-specific "
+                "causality.",
+    }
+    if not settled:
+        response["reason"] = "settle_timeout"
+    return json.dumps(response)
 
 
 def close_session(params: dict | None = None, **kwargs) -> str:
