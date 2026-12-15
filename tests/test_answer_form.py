@@ -233,6 +233,76 @@ def test_answers_file_rejects_symlinked_directory_component(monkeypatch, tmp_pat
     assert calls == []
 
 
+def test_answers_file_size_cap_boundary_and_oversize(monkeypatch, tmp_path):
+    # WR-03: the 1 MB cap is an advertised contract path for answers_file
+    # too. Boundary: exactly-at-cap VALID JSON is accepted (one POST);
+    # cap+1 is a structured error naming answers_file + the limit with ZERO
+    # POSTs (the cap fires before json.loads).
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    cap = tools._PAYLOAD_FILE_MAX_BYTES
+    # Compute the JSON overhead from an empty template (the empty VALUE adds
+    # 0 chars, so template length = overhead) so the payload lands on
+    # EXACTLY cap bytes regardless of separator spacing.
+    overhead = len(json.dumps({"q": ""}, ensure_ascii=False).encode("utf-8"))
+    at_cap_payload = json.dumps({"q": "x" * (cap - overhead)},
+                                ensure_ascii=False)
+    assert len(at_cap_payload.encode("utf-8")) == cap
+    p = tmp_path / "at-cap.json"
+    p.write_text(at_cap_payload, encoding="utf-8")
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(p)}))
+    assert out["status"] == "ok"
+    assert len(calls) == 1
+    over = tmp_path / "over-cap.json"
+    over.write_bytes(b"a" * (cap + 1))
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(over)}))
+    assert out["status"] == "error"
+    assert "answers_file" in out["detail"]
+    assert "limit" in out["detail"]
+    assert len(calls) == 1  # oversize file: no POST
+
+
+def test_answers_file_non_utf8_returns_error_no_post(monkeypatch, tmp_path):
+    # WR-03: the strict-UTF-8 path is advertised for BOTH hatches but was
+    # previously tested only for prompt_file. Binary content hits the UTF-8
+    # guard BEFORE json.loads — structured error naming answers_file, ZERO
+    # POSTs, never a silent escalate.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    bad = tmp_path / "bad.bin"
+    bad.write_bytes(b"\xff\xfe bad")
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": str(bad)}))
+    assert out["status"] == "error"
+    assert "answers_file" in out["detail"]
+    assert "UTF-8" in out["detail"]
+    assert calls == []
+
+
+def test_answers_file_nul_byte_path_rejected_no_post(monkeypatch, tmp_path):
+    # WR-03: the NUL-byte path guard applies to answers_file — structured
+    # error naming answers_file BEFORE any filesystem access, ZERO POSTs.
+    calls, state = _mock_form_client(monkeypatch, pending=[
+        {"id": "form_1", "sessionID": "ses_1", "title": "Confirm",
+         "fields": [{"id": "q", "label": "Q"}]}])
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"q": "a"}), encoding="utf-8")
+    nul_path = str(good) + "\x00.json"
+    out = json.loads(tools.answer_form({"session_id": "ses_1",
+                                        "form_id": "form_1",
+                                        "answers_file": nul_path}))
+    assert out["status"] == "error"
+    assert "answers_file" in out["detail"]
+    assert calls == []
+
+
 def test_explicit_answers_wins_over_answers_file(monkeypatch, tmp_path):
     # D-08 precedence: explicit non-empty answers win; the file (even a
     # missing one) is never read.

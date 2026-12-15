@@ -1329,6 +1329,47 @@ def test_prompt_file_symlink_swap_between_resolve_and_open_rejected(monkeypatch,
     assert fake.invocations == []
 
 
+def test_prompt_file_size_cap_boundary_and_oversize(monkeypatch, tmp_path):
+    # WR-03: the 1 MB cap is an advertised contract path (README: oversize
+    # paths return a structured error with ZERO herdr calls). Boundary:
+    # exactly-at-cap is ACCEPTED (payload delivered verbatim); cap+1 is a
+    # structured error naming prompt_file + the limit, with no herdr call.
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    at_cap = tmp_path / "at-cap.txt"
+    at_cap.write_bytes(b"a" * tools._PAYLOAD_FILE_MAX_BYTES)
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(at_cap),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "ok"
+    assert len(fake.prompt_calls) == 1
+    assert fake.prompt_calls[0][4] == "a" * tools._PAYLOAD_FILE_MAX_BYTES
+    over = tmp_path / "over-cap.txt"
+    over.write_bytes(b"a" * (tools._PAYLOAD_FILE_MAX_BYTES + 1))
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": str(over),
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert "limit" in out["detail"]
+    assert len(fake.prompt_calls) == 1  # oversize file: no herdr call
+
+
+def test_prompt_file_nul_byte_path_rejected_no_herdr(monkeypatch, tmp_path):
+    # WR-03: the NUL-byte path guard is an advertised contract path — a path
+    # containing \x00 is a structured error naming prompt_file BEFORE any
+    # filesystem access and any herdr call (zero invocations).
+    fake = _install(monkeypatch, FakeHerdr(agents=[]))
+    good = tmp_path / "good.txt"
+    good.write_text("payload", encoding="utf-8")
+    nul_path = str(good) + "\x00.txt"
+    out = json.loads(tools.prompt_session({"agent_name": "worker-1",
+                                           "prompt_file": nul_path,
+                                           "settle_timeout_ms": 200}))
+    assert out["status"] == "error"
+    assert "prompt_file" in out["detail"]
+    assert fake.invocations == []
+
+
 def test_prompt_explicit_wins_over_prompt_file(monkeypatch, tmp_path):
     # D-08 precedence: an explicit non-empty prompt wins and the file is
     # never read (a missing file must not matter).
