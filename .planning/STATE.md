@@ -5,10 +5,10 @@ milestone_name: Session Wake & Resume
 current_phase: 16
 current_phase_name: Tool-Call Argument Integrity
 status: executing
-stopped_at: "Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase"
-last_updated: "2026-12-15T15:09:03.595Z"
-last_activity: 2026-12-15
-last_activity_desc: Phase 16 execution started
+stopped_at: "Quick task 261216-062639 complete (issue #17 poll watchdog, commit 3d078e1); Phase 16 plan-phase still pending"
+last_updated: "2026-12-16T07:28:00.000Z"
+last_activity: 2026-12-16
+last_activity_desc: Quick task 261216-062639 executed — issue #17 poll watchdog
 state_head: 380fb3d689d3b1f0009946ab8872219da881c7db
 progress:
   total_phases: 8
@@ -183,6 +183,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 | 261212-byt | WR-01 hardening: reject bool timestamps in is_terminal | 2026-12-12 | 7e64432 | [261212-byt-wr-01-hardening-reject-bool-timestamps-i](./quick/261212-byt-wr-01-hardening-reject-bool-timestamps-i/) |
 | 261212-czy | Disposition 6 Phase-13 review findings: 4 fixed (WR-01/IN-01/IN-02/IN-03), 2 deferred (IN-04/IN-05), 0 open | 2026-12-12 | 07ae2d1 | [261212-czy-phase-13-review-disposition-wr-01-fixed-](./quick/261212-czy-phase-13-review-disposition-wr-01-fixed-/) |
 | 261215-211713 | Fix issue #8: permission settle window before wake (5s default, bounded by deadline; re-corroborate permission+forms) | 2026-12-15 | 795000a | [261215-211713-permission-settle](./quick/261215-211713-permission-settle/) |
+| 261216-062639 | Issue #17: silent GET-only status-poll watchdog mode on watch_session (poll=true; per-watch jittered interval, fingerprint, two-consecutive-poll gate confirmation, stagnation wake, cross-mode registry dedup; schema + README + 7 tests) | 2026-12-16 | 3d078e1 | [261216-062639-issue17-poll-watchdog](./quick/261216-062639-issue17-poll-watchdog/) |
 
 ## Deferred Items
 
@@ -192,6 +193,6 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 
 ## Session Continuity
 
-Last session: 2026-12-15T14:28:14.300Z
-Stopped at: Phase 16 CONTEXT.md committed (schema shape fix); next: plan-phase
+Last session: 2026-12-16T07:28:00.000Z
+Stopped at: Quick task 261216-062639 complete (issue #17 poll watchdog, commit 3d078e1); Phase 16 plan-phase still pending
 Resume file: .planning/phases/16-tool-call-argument-integrity/16-CONTEXT.md
