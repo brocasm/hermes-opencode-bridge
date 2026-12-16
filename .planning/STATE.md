@@ -183,6 +183,7 @@ Decisions are logged in PROJECT.md Key Decisions table. Recent decisions affecti
 | 261212-byt | WR-01 hardening: reject bool timestamps in is_terminal | 2026-12-12 | 7e64432 | [261212-byt-wr-01-hardening-reject-bool-timestamps-i](./quick/261212-byt-wr-01-hardening-reject-bool-timestamps-i/) |
 | 261212-czy | Disposition 6 Phase-13 review findings: 4 fixed (WR-01/IN-01/IN-02/IN-03), 2 deferred (IN-04/IN-05), 0 open | 2026-12-12 | 07ae2d1 | [261212-czy-phase-13-review-disposition-wr-01-fixed-](./quick/261212-czy-phase-13-review-disposition-wr-01-fixed-/) |
 | 261215-211713 | Fix issue #8: permission settle window before wake (5s default, bounded by deadline; re-corroborate permission+forms) | 2026-12-15 | 795000a | [261215-211713-permission-settle](./quick/261215-211713-permission-settle/) |
+| 261216-062639 | Issue #21: document permission settle contract in plugin/COVERAGE.md (issue #8 settle window + README contract) | 2026-12-16 | 31033fb | [261216-062639-issue21-settle-docs](./quick/261216-062639-issue21-settle-docs/) |
 
 ## Deferred Items
 
