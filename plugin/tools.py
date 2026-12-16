@@ -1,6 +1,7 @@
 """Tool handlers for hermes-opencode-bridge."""
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -490,6 +491,69 @@ def _session_id_from_agent(agent: dict) -> str | None:
 _WATCH_STATUSES = ("idle", "working", "blocked", "done", "unknown", "stale")
 _WATCH_DEFAULT_STATUSES = ["done", "blocked"]
 
+# Issue #17 — silent status-poll watchdog parameters (opencode mode only).
+# Defaults and clamps mirror watcher.py's POLL_* constants; the validation
+# lives HERE so a bad value is rejected with a plugin-authored error before
+# any argv or client work (WR-01 discipline, same shape as stale_after_ms).
+_POLL_BASE_DEFAULT = 15.0
+_POLL_JITTER_DEFAULT = 15.0
+_POLL_STAGNATION_DEFAULT = 1800000
+_POLL_BASE_MIN_S = 0.05
+_POLL_BASE_MAX_S = 3600.0
+_POLL_JITTER_MIN_S = 0.0
+_POLL_JITTER_MAX_S = 3600.0
+_POLL_STAGNATION_MIN_MS = 1000
+_POLL_STAGNATION_MAX_MS = 86400000
+_POLL_NOTE = ("poll mode: GET-only status watchdog — no LLM call, zero POSTs, "
+              "nothing auto-answered (AF-7)")
+
+
+def _validate_poll_params(params, kwargs):
+    """Validate the issue #17 poll params → ``(values, error_detail)``.
+
+    ``values`` is ``(poll, poll_base_s, poll_jitter_s, poll_stagnation_ms)``.
+    A bool, non-numeric, non-finite, or out-of-range value is rejected with a
+    plugin-authored detail naming the field; the caller returns status error
+    with NO argv and NO client work (WR-01 discipline). Defaults: poll OFF,
+    base 15.0 s, jitter 15.0 s, stagnation 1800000 ms.
+    """
+    poll = bool(params.get("poll", kwargs.get("poll", False)))
+    raw_base = params.get("poll_base_s", kwargs.get("poll_base_s"))
+    raw_jitter = params.get("poll_jitter_s", kwargs.get("poll_jitter_s"))
+    raw_stag = params.get("poll_stagnation_ms", kwargs.get("poll_stagnation_ms"))
+    if raw_base is None:
+        raw_base = _POLL_BASE_DEFAULT
+    if raw_jitter is None:
+        raw_jitter = _POLL_JITTER_DEFAULT
+    if raw_stag is None:
+        raw_stag = _POLL_STAGNATION_DEFAULT
+
+    def _num(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        return value
+
+    base = _num(raw_base)
+    if base is None or base < _POLL_BASE_MIN_S or base > _POLL_BASE_MAX_S:
+        return None, (f"poll_base_s must be a finite number between "
+                      f"{_POLL_BASE_MIN_S} and {_POLL_BASE_MAX_S}")
+    jitter = _num(raw_jitter)
+    if jitter is None or jitter < _POLL_JITTER_MIN_S or jitter > _POLL_JITTER_MAX_S:
+        return None, (f"poll_jitter_s must be a finite number between "
+                      f"{_POLL_JITTER_MIN_S} and {_POLL_JITTER_MAX_S}")
+    stag = _num(raw_stag)
+    if (stag is None or stag < _POLL_STAGNATION_MIN_MS
+            or stag > _POLL_STAGNATION_MAX_MS):
+        return None, (f"poll_stagnation_ms must be an integer between "
+                      f"{_POLL_STAGNATION_MIN_MS} and {_POLL_STAGNATION_MAX_MS}")
+    return (poll, base, jitter, int(stag)), None
+
 # WAKE-04 armed-return guidance (D-03): plugin-authored constants ONLY —
 # server-derived text is never interpolated into rearm/next_action (T-9-08).
 # The wake payload's own rearm is authoritative (it overrides this hint):
@@ -702,7 +766,36 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
     except Exception:
         timeout_ms = 1800000
 
+    # Issue #17: poll mode is a PER-CALL opt-in (default OFF). Validate the
+    # per-watch poll parameters BEFORE any branch/probe so a rejected value
+    # is a deterministic plugin-authored error with NO argv and NO client
+    # work (WR-01 discipline, same shape as stale_after_ms above).
+    poll_vals, poll_err = _validate_poll_params(params, kwargs)
+    if poll_err:
+        return json.dumps({"status": "error", "detail": poll_err})
+    poll, poll_base_s, poll_jitter_s, poll_stagnation_ms = poll_vals
+
+    # Issue #17: tree and loop_through_blocked are SSE-only modes — the poll
+    # watchdog has no tree closure and no blocked->done arc. Reject both as
+    # deterministic plugin-authored errors BEFORE any probe (same WR-01
+    # discipline as the stale/loop rejections in the herdr branch below).
+    if poll:
+        if tree:
+            return json.dumps({"status": "error",
+                               "detail": "tree is not supported in poll mode"})
+        if loop_through_blocked:
+            return json.dumps({"status": "error",
+                               "detail": "loop_through_blocked is not supported in poll mode"})
+
     if watch_mode == "herdr":
+        # Issue #17: the poll watchdog is OpenCode-native (it reads the
+        # OpenCode session list, pending forms/permissions) — reject the
+        # flag as the FIRST statement of the herdr branch, before the
+        # agent_name/PATH/reachability probes, so the rejection is
+        # deterministic and unit-testable on a host with no herdr (W-1).
+        if poll:
+            return json.dumps({"status": "error",
+                               "detail": "poll is only supported in watch_mode='opencode'"})
         # WAKE-11 (10-05): `stale` is an OpenCode-native liveness signal (the
         # watcher polls GET /session time.updated age); the herdr `agent wait`
         # vocabulary has no such status. Reject as the FIRST statement of the
@@ -814,6 +907,15 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
         argv = [sys.executable, str(Path(__file__).resolve()), "watch",
                 "--session-id", session_id,
                 "--watch-id", watch_id]
+        # Issue #17: the poll flags sit AFTER --watch-id and BEFORE --until
+        # (contractual flag order — the arm's mode is visible before its
+        # conditions), and ride ONLY when poll mode is on, so every non-poll
+        # arm keeps its previous argv byte-for-byte.
+        if poll:
+            argv += ["--poll",
+                     "--poll-base-s", str(poll_base_s),
+                     "--poll-jitter-s", str(poll_jitter_s),
+                     "--poll-stagnation-ms", str(poll_stagnation_ms)]
         if tree:
             argv.append("--tree")
         argv += ["--until", ",".join(until),
@@ -855,6 +957,13 @@ def watch_session(params: dict | None = None, **kwargs) -> str:
             "note": ("background waiter armed (token-free while waiting); pair with "
                      "notify-on-complete so the gateway wakes Hermes when it exits "
                      "(done/blocked, timeout, or error)"),
+            # Issue #17 additive echo: the poll keys ride ONLY on a poll arm
+            # (a non-poll arm's armed JSON keeps its exact previous key set —
+            # strictly additive contract, same discipline as stale_after_ms).
+            **({"poll": True, "poll_base_s": poll_base_s,
+                "poll_jitter_s": poll_jitter_s,
+                "poll_stagnation_ms": poll_stagnation_ms,
+                "note": _POLL_NOTE} if poll else {}),
         })
 
 

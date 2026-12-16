@@ -46,6 +46,7 @@ import argparse
 import json
 import math
 import os
+import random
 import re
 import sys
 import tempfile
@@ -155,6 +156,25 @@ PERMISSION_SETTLE_S = 5.0
 # (Pitfall 5): a quiet window polls for staleness without counting as a stream
 # error, and a stale tick never resets the SSE error counter.
 STALE_POLL_INTERVAL_S = 60.0
+# Issue #17 — silent status-poll watchdog mode. GET-only, token-free: the
+# watcher issues ONE session GET + ONE /session scan + the pending-form and
+# pending-permission lists per tick, NEVER a POST (AF-7: nothing is ever
+# auto-answered), and no LLM call exists in this process (verifiable from the
+# armed argv — the gateway background terminal runs this file alone). The
+# defaults below are PER-WATCH parameters (each watch carries its own copy in
+# its registry entry); they are fallbacks for the CLI/tool layer only, never
+# shared mutable state.
+POLL_BASE_INTERVAL_S = 15.0
+POLL_JITTER_S = 15.0
+POLL_STAGNATION_MS = 1800000
+# Clamps for the per-watch poll parameters (hard requirement, issue #17):
+# base 0.05..3600 s, jitter 0..3600 s, stagnation 1000..86400000 ms.
+_POLL_BASE_MIN_S = 0.05
+_POLL_BASE_MAX_S = 3600.0
+_POLL_JITTER_MIN_S = 0.0
+_POLL_JITTER_MAX_S = 3600.0
+_POLL_STAGNATION_MIN_MS = 1000
+_POLL_STAGNATION_MAX_MS = 86400000
 
 # WAKE-09 (10-07 / D-12+A2): bounded, GET-only replay of the durable session
 # log (GET /experimental/session/<id>/log?after=&follow=false — the
@@ -212,6 +232,29 @@ class _StaleTick(Exception):
         self.age_ms = age_ms
         self.last_updated = last_updated
         self.source = source
+
+
+# --- Issue #17 poll-mode clock seams -----------------------------------------
+# The poll loop reads time ONLY through these three seams (plus _now_ms for
+# wall-clock age), so tests drive a virtual clock with zero real sleeps.
+def _poll_monotonic():
+    """Monotonic seconds — the poll loop's deadline clock (injectable seam)."""
+    return time.monotonic()
+
+
+def _poll_sleep(seconds):
+    """Sleep between polls (injectable seam); the only place the loop waits."""
+    time.sleep(seconds)
+
+
+def _poll_interval(base_s, jitter_s):
+    """One jittered interval draw: ``base_s + uniform(0, jitter_s)``.
+
+    Per-watch bounded jitter (issue #17): every interval lands in
+    [base_s, base_s + jitter_s], so two watches armed with the same base
+    never lockstep. ``random.uniform`` is called through this seam only.
+    """
+    return base_s + random.uniform(_POLL_JITTER_MIN_S, jitter_s)
 
 # Machine-readable re-arm rule (D-03): exactly re-arm-fresh | drop.
 # `cancelled` (D-08, additive on exit 2): a displaced/replaced waiter is a
@@ -516,6 +559,38 @@ def _record_exit(watch_id, generation, status, code):
         })
     except Exception:
         pass
+
+
+def _live_sibling_watch(session_id, watch_id, mode):
+    """Issue #17 cross-mode dedup: the registry entry of a LIVE watch on the
+    same session id that uses the OTHER mode, or None.
+
+    "Live" means the entry's pid passes ``pid_alive`` (a dead waiter leaves no
+    dedup shadow). "Sibling" means a DIFFERENT watch_id — a same-watch_id arm
+    is a takeover, not a sibling (the generation displacement rules own that
+    case). An entry with no ``mode`` key is treated as ``"sse"`` (legacy arms
+    predate the key). Never raises: any registry error reads as "no sibling".
+    """
+    try:
+        reg = read_registry()
+        if not isinstance(reg, dict):
+            return None
+        for other_id, entry in reg.items():
+            if other_id == watch_id or not isinstance(entry, dict):
+                continue
+            if entry.get("session_id") != session_id:
+                continue
+            other_mode = entry.get("mode") or "sse"
+            if other_mode == mode:
+                continue
+            if entry.get("status") == "cancelled":
+                continue
+            if pid_alive(entry.get("pid")):
+                return entry
+        return None
+    except Exception:
+        return None
+
 
 
 # Flagged-edge pins (10-02 must_haves — the four allocated fallback edges,
@@ -1263,6 +1338,38 @@ def _pending_permission_state(client, session_id):
         except Exception:
             continue
     return (False, False)
+
+
+def _poll_pending_items(client, session_id, route):
+    """Issue #17: bounded GET of one pending-list route → ``(count, first_id)``.
+
+    Mirrors the ``_pending_form_state`` retry discipline (``_FORM_CHECK_ATTEMPTS``
+    attempts) but returns the pending COUNT and the first item's id for the
+    poll fingerprint, or ``None`` when every attempt failed — an unreadable
+    list is NEVER a fabricated 0 (T-10-49 discipline). READ-ONLY (AF-7): never
+    POSTs, never auto-answers; ``first_id`` is the raw id only — the caller
+    validates/bounds it before it reaches any payload key.
+    """
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return None
+    for _ in range(_FORM_CHECK_ATTEMPTS):
+        try:
+            resp = client.get(f"/session/{session_id}/{route}")
+            resp.raise_for_status()
+            payload = resp.json()
+            items = payload.get("data", []) if isinstance(payload, dict) else payload
+            if not isinstance(items, list):
+                continue
+            first_id = None
+            for item in items:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    first_id = item.get("id")
+                    break
+            return (len(items), first_id)
+        except Exception:
+            continue
+    return None
 
 
 # --- GATE-01 (10-06): safe-class permission policy + answer engine ----------
@@ -2022,8 +2129,309 @@ def _stale_exit(tick, arc, stale_after_ms):
                             stale_after_ms, arc)
 
 
+# --- Issue #17: silent status-poll watchdog mode -----------------------------
+# The SSE arm stays the default and is byte-for-byte unchanged; poll mode is an
+# ADDITIVE alternative transport for the same wake contract. Hard rules (PLAN
+# 261216-062639): the poll path is GET-only with ZERO POSTs (AF-7 — nothing is
+# ever auto-answered), no LLM call exists in this process, the SSE watch
+# behaviour is byte-identical when ``poll`` is not set, and cross-mode
+# deduplication goes through the shared registry so at most one wake fires per
+# transition per session id (SSE and poll watches never double-wake).
+
+# Bounded safe charset for a server-derived gate id riding on a payload key:
+# the generic id charset plus a length bound (T-9-02: never interpolate raw
+# server text; an unsafe/oversized id renders as None, never trimmed text).
+_POLL_GATE_ID_MAX = 128
+
+
+def _poll_validate_params(poll_base_s, poll_jitter_s, poll_stagnation_ms):
+    """Validate the per-watch poll parameters → ``(values, error)``.
+
+    Returns clamped ``(base_s, jitter_s, stagnation_ms)`` or ``(None, detail)``
+    when a value is a bool, non-numeric, non-finite, or out of range. The
+    detail names the offending field (plugin-authored text only). Clamps:
+    base 0.05..3600 s, jitter 0..3600 s, stagnation 1000..86400000 ms.
+    """
+    def _num(value, name):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        return value
+
+    base = _num(poll_base_s, "poll_base_s")
+    if base is None or base < _POLL_BASE_MIN_S or base > _POLL_BASE_MAX_S:
+        return None, (f"poll_base_s must be a finite number between "
+                      f"{_POLL_BASE_MIN_S} and {_POLL_BASE_MAX_S}")
+    jitter = _num(poll_jitter_s, "poll_jitter_s")
+    if jitter is None or jitter < _POLL_JITTER_MIN_S or jitter > _POLL_JITTER_MAX_S:
+        return None, (f"poll_jitter_s must be a finite number between "
+                      f"{_POLL_JITTER_MIN_S} and {_POLL_JITTER_MAX_S}")
+    if (isinstance(poll_stagnation_ms, bool)
+            or not isinstance(poll_stagnation_ms, (int, float))
+            or not math.isfinite(float(poll_stagnation_ms))
+            or poll_stagnation_ms < _POLL_STAGNATION_MIN_MS
+            or poll_stagnation_ms > _POLL_STAGNATION_MAX_MS):
+        return None, (f"poll_stagnation_ms must be an integer between "
+                      f"{_POLL_STAGNATION_MIN_MS} and {_POLL_STAGNATION_MAX_MS}")
+    return (base, jitter, int(poll_stagnation_ms)), None
+
+
+def _poll_gate_id(first_id):
+    """Bound a server-derived gate id for a payload key, or None.
+
+    Only a ``str`` inside the generic charset and ``_POLL_GATE_ID_MAX`` long
+    survives; anything else (missing, unsafe, oversized) renders as None —
+    never truncated server text (T-9-02).
+    """
+    if (isinstance(first_id, str) and first_id
+            and len(first_id) <= _POLL_GATE_ID_MAX
+            and _GENERIC_ID_RE.match(first_id)):
+        return first_id
+    return None
+
+
+def _poll_fingerprint(session, active_children, forms, permissions):
+    """Compact state fingerprint (flat 7 keys, clamped scalar values only).
+
+    ``outcome``, ``time_busy``, ``time_idle``, ``time_updated`` come from the
+    session row (None when absent/unusable — never fabricated);
+    ``active_children`` is the pure WAKE-12 count (None when the scan was
+    degraded); ``pending_forms``/``pending_permissions`` are the pending
+    counts from ``_poll_pending_items`` (None when unreadable — a failed
+    read is NEVER a fabricated 0, T-10-49). No server free text rides here:
+    every value is None or a scalar (bool/int/float/str).
+    """
+    t = session.get("time") if isinstance(session, dict) else None
+    t = t if isinstance(t, dict) else {}
+    outcome = session.get("outcome") if isinstance(session, dict) else None
+    if not isinstance(outcome, (str, int, float, bool)) or isinstance(outcome, bool):
+        outcome = None
+    return {
+        "outcome": outcome,
+        "time_busy": t.get("busy"),
+        "time_idle": t.get("idle"),
+        "time_updated": t.get("updated"),
+        "active_children": active_children,
+        "pending_forms": forms,
+        "pending_permissions": permissions,
+    }
+
+
+def _run_poll_watch(session_id, until, timeout_ms, watch_id=None,
+                    poll_base_s=None, poll_jitter_s=None,
+                    poll_stagnation_ms=None, state=None):
+    """Issue #17: block on a silent GET-only status-poll loop.
+
+    Mirrors ``_run_watch``'s arm order (validate ids → dedup check → registry
+    arm → displacement check → fail-fast session read), then polls until one
+    wake fires, the budget expires, or the watch is displaced/cancelled.
+    GET-only with ZERO POSTs (AF-7): the pending lists are read, never
+    answered. The wake vocabulary is the existing one — terminal outcome →
+    ``done`` (exit 0); a pending form/permission confirmed on TWO consecutive
+    readable polls → ``blocked`` (exit 0, informational only); a frozen
+    ``time.updated`` while busy with no active child past the stagnation
+    threshold → ``stale`` (exit 2, the existing stale result shape). Every
+    wake carries the additive ``poll`` tail (fingerprint + reason + count).
+    """
+    bad = _validate_session_id_generic(session_id)
+    if bad:
+        return 3, _mk_result("error", None, bad)
+    resolved_watch_id = _resolve_watch_id(session_id, watch_id)
+    if resolved_watch_id is None:
+        return 3, _mk_result("error", None, f"watch_id {watch_id!r} has invalid format")
+    watch_id = resolved_watch_id
+    until = list(until or ["done", "blocked"])
+
+    # Per-watch poll parameters (issue #17): validated + clamped BEFORE any
+    # registry write or request; a rejected value is a plugin-authored error.
+    params, param_err = _poll_validate_params(
+        poll_base_s if poll_base_s is not None else POLL_BASE_INTERVAL_S,
+        poll_jitter_s if poll_jitter_s is not None else POLL_JITTER_S,
+        poll_stagnation_ms if poll_stagnation_ms is not None else POLL_STAGNATION_MS)
+    if param_err:
+        return 3, _mk_result("error", None, param_err)
+    poll_base_s, poll_jitter_s, poll_stagnation_ms = params
+
+    # Cross-mode dedup (issue #17): a LIVE watch on the same session id in
+    # the OTHER mode owns the wake — this arm exits as a labeled non-event
+    # WITHOUT writing its registry entry (no double wake per transition).
+    # Checked BEFORE the arm write so the registry keeps the live sibling.
+    sibling = _live_sibling_watch(session_id, watch_id, "poll")
+    if sibling is not None:
+        return 2, _mk_result("cancelled", None,
+                             "live watch on this session (no action)")
+
+    # Persist the arm BEFORE any API interaction (D-01 discipline): one
+    # registry entry per watch_id, generation = previous + 1, carrying the
+    # mode and the per-watch poll parameters so a later reader can tell a
+    # poll watch from an SSE watch.
+    entry = write_registry_entry(watch_id, {
+        "pid": os.getpid(), "session_id": session_id,
+        "tree_root": session_id, "tree": False, "mode": "poll",
+        "poll_base_s": poll_base_s, "poll_jitter_s": poll_jitter_s,
+        "poll_stagnation_ms": poll_stagnation_ms, "until": list(until)})
+    generation = entry.get("generation")
+    if state is not None:
+        state["watch_id"] = watch_id
+        state["generation"] = generation
+    if _displaced(watch_id, generation):
+        return 2, _mk_result("cancelled", None,
+                             "watch cancelled or replaced (no action)")
+
+    deadline = _poll_monotonic() + max(timeout_ms, 1) / 1000.0
+    poll_count = 0
+    last_fp = None
+    gate_streak = 0          # consecutive readable polls carrying the SAME gate
+    gate_signature = None    # (gate_class, gate_id) of the current streak
+    frozen_since_ms = None   # wall-clock ms when the frozen condition was seen
+    with _client.build_client(timeout=15.0) as client:
+        # Fail fast on an unknown session id instead of polling forever
+        # (the _run_watch order: one GET before the loop starts).
+        try:
+            initial = _session_payload(client, session_id)
+        except Exception as e:
+            return 3, _mk_result("error", None, f"session {session_id} not reachable: {e}")
+        if initial is None:
+            return 3, _mk_result("error", None, f"session {session_id} not found")
+        while True:
+            # Displacement (WAKE-07/08) before ANY wake: a takeover or cancel
+            # exits as the labeled non-event, never a misleading wake.
+            if _displaced(watch_id, generation):
+                return 2, _mk_result("cancelled", None,
+                                     "watch cancelled or replaced (no action)")
+            # Cross-mode dedup re-checked before every wake: an SSE sibling
+            # armed between ticks suppresses this watch (issue #17).
+            if _live_sibling_watch(session_id, watch_id, "poll") is not None:
+                return 2, _mk_result("cancelled", None,
+                                     "live watch on this session (no action)")
+
+            session = None
+            degraded = False
+            try:
+                session = _session_payload(client, session_id)
+            except Exception:
+                degraded = True
+            if session is None and not degraded:
+                # 404/None after the arm: the session is gone — exit 3 error.
+                return 3, _mk_result("error", None, f"session {session_id} not found")
+            if degraded:
+                # Degraded tick: no wake, no fingerprint change emitted, and
+                # both streaks reset (an unreadable list never proves absence
+                # nor presence).
+                last_fp = None
+                gate_streak = 0
+                gate_signature = None
+                frozen_since_ms = None
+            else:
+                # One GET /session scan for the active-child count (WAKE-10
+                # mechanism reused); a degraded scan yields None, never 0.
+                try:
+                    members, coverage, sessions = _resolve_tree_members(client, session_id)
+                except Exception:
+                    members, coverage, sessions = set(), "degraded", None
+                if coverage != "full" or sessions is None:
+                    active_children = None
+                else:
+                    t = session.get("time") if isinstance(session, dict) else None
+                    t = t if isinstance(t, dict) else {}
+                    parent_idle = t.get("idle")
+                    children = _active_children(sessions, members, parent_idle)
+                    active_children = len(children)
+
+                forms = _poll_pending_items(client, session_id, "form")
+                permissions = _poll_pending_items(client, session_id, "permission")
+                # The fingerprint carries the COUNTS only (None when the list
+                # was unreadable); the (count, first_id) tuples stay local.
+                fp = _poll_fingerprint(
+                    session, active_children,
+                    forms[0] if forms is not None else None,
+                    permissions[0] if permissions is not None else None)
+
+                # Wake rule (a): terminal outcome → done (exit 0). The
+                # session_state strict rule is the single predicate.
+                if _session_done(session):
+                    outcome = session.get("outcome")
+                    outcome = (outcome if outcome in _session_state.TERMINAL_OUTCOMES
+                               else None)
+                    result = _mk_result("done", "done",
+                                        "session reached a terminal outcome",
+                                        outcome=outcome)
+                    result["poll"] = {"fingerprint": fp, "reason": "terminal",
+                                      "poll_count": poll_count + 1}
+                    return 0, result
+
+                # Wake rule (b): gate confirmation on TWO consecutive
+                # readable polls (a form wins over a permission).
+                forms_n = forms[0] if forms is not None else 0
+                perms_n = permissions[0] if permissions is not None else 0
+                if forms_n > 0:
+                    signature = ("form", _poll_gate_id(forms[1]))
+                elif perms_n > 0:
+                    signature = ("permission", _poll_gate_id(permissions[1]))
+                else:
+                    signature = None
+                if signature is not None and signature == gate_signature:
+                    gate_streak += 1
+                else:
+                    gate_signature = signature
+                    gate_streak = 1 if signature is not None else 0
+                if signature is not None and gate_streak >= 2:
+                    gate_class, gate_id = signature
+                    result = _mk_result("blocked", "blocked",
+                                        "pending gate confirmed on consecutive polls",
+                                        outcome=None, form_confirmed=True)
+                    result["gate"] = gate_class
+                    result["poll"] = {"fingerprint": fp, "reason": "gate",
+                                      "poll_count": poll_count + 1}
+                    if gate_id is not None:
+                        result["poll"]["gate_id"] = gate_id
+                        if gate_class == "permission":
+                            result["permission_id"] = gate_id
+                    return 0, result
+
+                # Wake rule (c): stagnation — busy with no active child and a
+                # frozen time.updated strictly past the per-watch threshold.
+                busy = fp["time_busy"]
+                updated = fp["time_updated"]
+                updated_num = (not isinstance(updated, bool)
+                               and isinstance(updated, (int, float)))
+                frozen = (bool(busy) and active_children == 0 and updated_num)
+                if frozen:
+                    if frozen_since_ms is None:
+                        frozen_since_ms = _now_ms()
+                    elif _now_ms() - frozen_since_ms > poll_stagnation_ms:
+                        age_ms = max(0, _now_ms() - int(updated))
+                        result = _stale_result(age_ms, int(updated), "updated",
+                                               poll_stagnation_ms, {})
+                        # Issue #17: the poll stagnation wake names its own
+                        # match (the SSE stale path keeps matched=None — that
+                        # shape is byte-for-byte unchanged).
+                        result["matched"] = "stale"
+                        result["poll"] = {"fingerprint": fp, "reason": "stagnation",
+                                          "poll_count": poll_count + 1}
+                        return 2, result
+                else:
+                    frozen_since_ms = None
+                last_fp = fp
+
+            # Quiet tick: sleep the per-watch jittered interval, clamped to
+            # the deadline; expiry exits 2 timeout (the existing shape).
+            interval = _poll_interval(poll_base_s, poll_jitter_s)
+            sleep_s = max(0.0, min(interval, deadline - _poll_monotonic()))
+            poll_count += 1
+            if sleep_s <= 0.0:
+                return 2, _timeout_result({})
+            _poll_sleep(sleep_s)
+
+
 def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None,
-        tree=False, stale_after_ms=None):
+        tree=False, stale_after_ms=None, poll=False, poll_base_s=None,
+        poll_jitter_s=None, poll_stagnation_ms=None):
     """Thin public wrapper (10-02): _run_core + generation-guarded exit record.
 
     Keeps the 10-01 signature and contract. The registry exit record moved
@@ -2051,10 +2459,20 @@ def run(session_id, until, timeout_ms, loop_through_blocked=False, watch_id=None
             return 3, _mk_result("error", None,
                                  "stale_after_ms must be an integer between 1000 and 86400000")
     state = {}
-    code, result = _run_core(session_id, until, timeout_ms,
-                             loop_through_blocked=loop_through_blocked,
-                             watch_id=watch_id, state=state, tree=tree,
-                             stale_after_ms=stale_after_ms)
+    if poll:
+        # Issue #17: the poll transport is a separate arm — no tree state, no
+        # SSE loop, no cursor. The generation-guarded exit record below still
+        # applies (the poll arm writes its generation into ``state``).
+        code, result = _run_poll_watch(session_id, until, timeout_ms,
+                                        watch_id=watch_id, state=state,
+                                        poll_base_s=poll_base_s,
+                                        poll_jitter_s=poll_jitter_s,
+                                        poll_stagnation_ms=poll_stagnation_ms)
+    else:
+        code, result = _run_core(session_id, until, timeout_ms,
+                                 loop_through_blocked=loop_through_blocked,
+                                 watch_id=watch_id, state=state, tree=tree,
+                                 stale_after_ms=stale_after_ms)
     _record_exit(_resolve_watch_id(session_id, watch_id),
                  state.get("generation"), result.get("status"), code)
     return code, result
@@ -2165,10 +2583,12 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
     # per watch_id (re-arm REPLACES it; generation increments, never copied
     # between different watch_ids) and a cursor carrying the session id and
     # the persisted type list. ``tree`` records the arm's mode so a later
-    # reader can tell a root-only watch from a tree watch.
+    # reader can tell a root-only watch from a tree watch. ``mode`` (issue
+    # #17, additive) labels the arm "sse" so a poll arm armed later can
+    # dedup against it via the shared registry.
     entry = write_registry_entry(watch_id, {"pid": os.getpid(), "session_id": session_id,
                                             "tree_root": session_id, "tree": tree,
-                                            "until": list(until)})
+                                            "mode": "sse", "until": list(until)})
     generation = entry.get("generation")
     if state is not None:
         state["watch_id"] = watch_id
@@ -2179,6 +2599,13 @@ def _run_watch(session_id, until, timeout_ms, loop_through_blocked=False,
     if _displaced(watch_id, generation):
         return 2, _arc_result(_mk_result("cancelled", None,
                                          "watch cancelled or replaced (no action)"), arc)
+    # Issue #17 cross-mode dedup: a LIVE poll watch on the same session id
+    # owns the wake — this SSE arm exits as a labeled non-event instead of
+    # double-waking the transition. Checked AFTER the arm write (the SSE arm
+    # keeps its registry entry; the poll sibling is the live one).
+    if _live_sibling_watch(session_id, watch_id, "sse") is not None:
+        return 2, _arc_result(_mk_result("cancelled", None,
+                                         "live watch on this session (no action)"), arc)
     cursor = read_cursor(watch_id)
     cursor["session_id"] = session_id
     cursor["types"] = sorted(until)
@@ -3085,6 +3512,14 @@ def _build_payload(result, session_id, until):
     # clamped to the plugin-authored enum sets by _catchup_tail, so a future
     # caller can never inject free text into them (T-10-40).
     payload["catchup"], payload["catchup_reason"] = _catchup_tail(result)
+    # --- Issue #17 additive tail: poll ---
+    # Appended LAST (after catchup/catchup_reason), only when the wake came
+    # from the poll transport. Values are plugin-authored or bounded scalars
+    # (the fingerprint carries clamped scalars only; gate_id is validated and
+    # bounded by _poll_gate_id) — server free text never rides here.
+    poll_tail = result.get("poll")
+    if poll_tail is not None:
+        payload["poll"] = poll_tail
     return payload
 
 
@@ -3115,12 +3550,32 @@ def main(argv=None):
                              "'stale'; age is now - time.updated (wall-clock epoch "
                              "ms) and a strictly greater age wakes with status "
                              "'stale' on exit 2 (opencode mode only)")
+    parser.add_argument("--poll", action="store_true",
+                        help="issue #17: silent status-poll mode — GET-only, "
+                             "token-free watchdog (no LLM call, zero POSTs); "
+                             "wake on terminal outcome, a gate confirmed on two "
+                             "consecutive polls, or stagnation past "
+                             "--poll-stagnation-ms")
+    parser.add_argument("--poll-base-s", type=float, default=POLL_BASE_INTERVAL_S,
+                        help="poll interval base in seconds (0.05..3600, default "
+                             "15.0); per-watch parameter")
+    parser.add_argument("--poll-jitter-s", type=float, default=POLL_JITTER_S,
+                        help="poll interval jitter in seconds (0..3600, default "
+                             "15.0); every interval lands in [base, base+jitter], "
+                             "drawn per tick")
+    parser.add_argument("--poll-stagnation-ms", type=int, default=POLL_STAGNATION_MS,
+                        help="stagnation threshold in ms (1000..86400000, default "
+                             "1800000 = 30 min): a frozen time.updated while busy "
+                             "with no active child past this age wakes 'stale'")
     args = parser.parse_args(argv)
     until = [u.strip() for u in str(args.until).split(",") if u.strip()]
     code, result = run(args.session_id, until, args.timeout_ms,
                        loop_through_blocked=args.loop_through_blocked,
                        watch_id=args.watch_id, tree=args.tree,
-                       stale_after_ms=args.stale_after_ms)
+                       stale_after_ms=args.stale_after_ms,
+                       poll=args.poll, poll_base_s=args.poll_base_s,
+                       poll_jitter_s=args.poll_jitter_s,
+                       poll_stagnation_ms=args.poll_stagnation_ms)
     # The generation-guarded exit record now lives inside run()/_record_exit
     # (moved out of main() by 10-02 so the guard lives in one place): a
     # displaced waiter never clobbers a newer arm's entry, an unresolvable id
