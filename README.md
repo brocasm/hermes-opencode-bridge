@@ -45,7 +45,7 @@ Tests (`tests/`) import from `plugin/` via `tests/conftest.py`.
 
 ## Test gates
 
-- **Offline suite** (default): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -q` — all live tests skip. Current: 410 passed, 16 skipped. The `.venv` is Python 3.14.9 (Hermes toolchain interpreter); see `plugin/README.md` § *Verifying the wake contract* for why the interpreter and `PYTHONPATH` must be pinned.
+- **Offline suite** (default): `env -u PYTHONPATH .venv/bin/python -m pytest tests/ -q` — all live tests skip. Current: 445 passed, 16 skipped. The `.venv` is Python 3.14.9 (Hermes toolchain interpreter); see `plugin/README.md` § *Verifying the wake contract* for why the interpreter and `PYTHONPATH` must be pinned.
 - **Live smoke test**: set `HERMES_REAL_SMOKE=1`, with `herdr` on PATH (`HERDR_ENV=1` optional — kept as a fast-path; herdr server reachability is probed at runtime):
   ```bash
   HERMES_REAL_SMOKE=1 python3 -m pytest tests/test_smoke_e2e.py -v
@@ -78,10 +78,10 @@ hermes-opencode-bridge/
 │   ├── client.py        # HTTP client + service discovery
 │   ├── config.py        # Configuration schema
 │   ├── schemas.py       # Pydantic models for tool args
-│   ├── tools.py         # Tool implementations (2449 lines)
+│   ├── tools.py         # Tool implementations (2627 lines)
 │   └── watcher.py       # Detached wake waiter (SSE + API fallback)
-├── tests/               # Offline test suite (410 passed, 16 skipped)
-├── .planning/           # GSD planning artifacts (8 phases complete)
+├── tests/               # Offline test suite (445 passed, 16 skipped)
+├── .planning/           # GSD planning artifacts (13 of 16 phases complete)
 ├── brainstorming/       # Design notes and concept maps
 └── pytest.ini           # Test markers: smoke, live
 ```
