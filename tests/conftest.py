@@ -36,3 +36,23 @@ def watches_dir(tmp_path, monkeypatch):
     # restored exactly like any other monkeypatch.
     monkeypatch.setattr(watcher, "WATCHES_DIR", p, raising=False)
     return p
+
+
+@pytest.fixture(autouse=True)
+def _pin_permission_settle_zero(monkeypatch):
+    """Pin the permission settle window (issue #8) to ~0 for EVERY test.
+
+    The production default is ``watcher.PERMISSION_SETTLE_S = 5.0`` with the
+    ``HERMES_PERMISSION_SETTLE_S`` env override. Every pre-existing test keeps
+    its timeout budget untouched: the constant is pinned to 0.0 and the env
+    override is removed so it can never leak in from the host shell.
+    ``raising=False`` keeps collection working before watcher defines the
+    constant (RED phase). New settle tests override the constant explicitly
+    AFTER this fixture runs (test-local monkeypatch wins, then restores).
+    """
+    try:
+        import watcher
+    except Exception:
+        return
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.0, raising=False)
+    monkeypatch.delenv("HERMES_PERMISSION_SETTLE_S", raising=False)

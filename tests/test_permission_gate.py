@@ -71,7 +71,9 @@ class _PGFakeClient:
                  permission_list_exc=None, permission_global_exc=None,
                  permission_session_exc=None,
                  permission_list_drain_after_first=None,
-                 permission_single_status_by_id=None):
+                 permission_single_status_by_id=None,
+                 permission_list_read_cap=None,
+                 forms_after_reads=None):
         self.session = session if session is not None else {
             "id": "ses_a", "time": {"created": 1}}
         self.frames = frames if frames is not None else []
@@ -110,6 +112,17 @@ class _PGFakeClient:
         # permission GET (e.g. 404 for resolved ids, 200 for pending ones), so the
         # answer-cap test can mix resolved and pending gates in one run.
         self.permission_single_status_by_id = dict(permission_single_status_by_id or {})
+        # Issue #8 (settle window): per-session permission list returns its
+        # items only on the first N reads; later reads see [] — the
+        # "gate resolved between the initial corroboration and the settle
+        # re-check" seam. None keeps every read serving the list.
+        self.permission_list_read_cap = permission_list_read_cap
+        # Issue #8 (settle window): the form endpoint serves [] on the first N
+        # reads, then its items — so the arm-time _check_api form read sees a
+        # confirmed-empty list (no arm-time wake) and only the settle re-check's
+        # read sees the pending form. None keeps every read serving the list.
+        self.forms_after_reads = forms_after_reads
+        self._form_reads = 0
         # Write captures (AF-7 / T-10-18 proof): every POST, and permission
         # reply POSTs only.
         self.posts = []
@@ -169,12 +182,19 @@ class _PGFakeClient:
             # sweep hit + `_first_pending_permission_request`) returning items,
             # then drain the WAKE-time corroboration read (and the re-sweep) to
             # [] — so the sweep sees the hit but the corroboration sees it gone.
+            if self.permission_list_read_cap is not None \
+                    and self._perm_list_reads[sid] > self.permission_list_read_cap:
+                return _PGResp(payload={"data": []})
             if sid in self.permission_list_drain_after_first \
                     and self._perm_list_reads[sid] > 2:
                 return _PGResp(payload={"data": []})
             return _PGResp(payload={"data": self.permissions_by_session.get(sid, [])})
         if path.endswith("/form"):
             sid = parts[1] if len(parts) >= 2 else ""
+            self._form_reads += 1
+            if self.forms_after_reads is not None \
+                    and self._form_reads <= self.forms_after_reads:
+                return _PGResp(payload={"data": []})
             return _PGResp(payload={
                 "data": self.forms_by_session.get(sid, self.forms)})
         # Tree scan: exact /session.
@@ -1365,17 +1385,21 @@ def test_tree_pre_arm_permission_corroborated_present_escalates_no_post(
 
 def test_wr04_pre_arm_present_corroborates_once_no_double_read(
         monkeypatch, capsys, watches_dir):
-    """WR-04 regression (phase-10 review): a pre-arm member permission the
-    pre-arm branch ALREADY corroborated "present" must not be corroborated a
-    second time by the wake-time block. The double read costs 4 GETs per
-    pre-arm escalation and opens a flap window where the second read can
-    return "empty" and suppress the just-confirmed-present gate.
+    """WR-04 regression (phase-10 review), UPDATED for issue #8's settle window:
+    a pre-arm member permission the pre-arm branch ALREADY corroborated
+    "present" is NOT re-corroborated by the wake-time fast-path block — but the
+    MANDATED issue #8 settle re-check runs exactly once before the wake
+    (hard requirement 3: "regardless of pre_arm_present"). The settle re-check
+    is the one extra corroboration; its "empty" outcome is authoritative
+    (a gate resolved during the settle window must not wake), which is the
+    deliberate replacement for WR-04's flap-suppression concern.
 
     Setup: the frame is created strictly below the arm boundary (pre-arm) and
     ONLY the global pending-list route carries the request, so the arm-time
     sweep (per-session route only) never fires first. The wake still fires
     (exit 0, blocked, permission_id per_1, zero POSTs); the global route is
-    read EXACTLY ONCE and the per-session list is not re-read at wake time.
+    read EXACTLY TWICE — the pre-arm corroboration plus the settle re-check —
+    and the wake-time fast-path block does not re-corroborate on its own.
     """
     import time
     now = int(time.time() * 1000)
@@ -1402,15 +1426,15 @@ def test_wr04_pre_arm_present_corroborates_once_no_double_read(
     assert payload["auto_answered"] is False
     assert payload["permission_id"] == "per_1"
     assert fake.permission_posts == [], "zero POSTs on the pre-arm path"
-    # WR-04: the global pending-list route is read exactly ONCE (the pre-arm
-    # corroboration); the wake-time block must not re-corroborate a gate the
-    # pre-arm branch already confirmed present.
-    assert fake.get_paths.count("/permission/request") == 1, (
-        "pre-arm gate corroborated twice: "
+    # WR-04 + issue #8: the global pending-list route is read exactly TWICE —
+    # the pre-arm corroboration (1) and the mandated settle re-check (1); the
+    # wake-time fast-path block must not add a third read of its own.
+    assert fake.get_paths.count("/permission/request") == 2, (
+        "pre-arm gate corroborated more than once beyond the settle re-check: "
         f"{fake.get_paths.count('/permission/request')} reads of /permission/request")
-    # per-session route: arm-time sweep (1) + pre-arm corroboration (1) = 2,
-    # never the wake-time re-read (3).
-    assert fake.get_paths.count("/session/ses_child/permission") == 2, (
+    # per-session route: arm-time sweep (1) + pre-arm corroboration (1) +
+    # settle re-check (1) = 3, never the wake-time fast-path re-read (4).
+    assert fake.get_paths.count("/session/ses_child/permission") == 3, (
         "per-session list re-read at wake time: "
         f"{fake.get_paths.count('/session/ses_child/permission')} reads")
 
@@ -1490,3 +1514,209 @@ def test_e29_root_only_transient_permissions_corroboration_zero_blocked_wakes(
     assert payload["status"] == "done"
     assert "gate" not in payload, "no gate key on root-only E-29 regression"
     assert fake.permission_posts == [], f"zero POSTs expected, got {fake.permission_posts!r}"
+
+
+# --- Issue #8: permission settle window before escalation wake ---------------
+# Each test pins a small settle value via monkeypatch (test-local override of
+# the conftest autouse 0.0 pin) and uses read-count/sequence seams instead of
+# wall-clock races where possible. Every settle path is GET-only.
+
+
+def test_settle_gate_resolves_during_window_no_wake_cursor_advances(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the gate resolves between the initial corroboration
+    and the settle re-check — NO blocked wake, the frame's cursor is advanced
+    anyway (no re-fire), and the watch keeps listening until the done frame.
+    """
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.02)
+    fake = _pg_mock(
+        monkeypatch,
+        frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                     action="shell",
+                                     resources=["rm -rf /x"]),
+                _pg_done_frame("ses_a")],
+        permissions_by_session={"ses_a": [
+            {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+             "resources": ["rm -rf /x"]}]})
+    # The per-session pending list stops carrying the request after the
+    # initial fast-path corroboration read (read 1); the settle re-check
+    # (read 2) sees it gone. The global route never carries it.
+    fake.permission_list_read_cap = 1
+    code = watcher.main(["--session-id", "ses_a", "--until", "done",
+                         "--timeout-ms", "3000"])
+    assert code == 0, f"expected exit 0 (done wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "done"
+    assert "gate" not in payload, "no gate tail when the settle saw the gate gone"
+    assert "permission_id" not in payload, "no permission_id on a suppressed settle"
+    # Zero POSTs: the safe-class engine never ran (unknown class) and the
+    # settle is GET-only.
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    # Cursor advanced past the permission frame (created 1796666807050), so
+    # the identical copy can never re-fire.
+    cursor = watcher.read_cursor("watch-ses_a")
+    assert int(cursor.get("last_created", 0)) >= 1796666807050
+
+
+def test_settle_still_present_wakes_once_with_own_rid(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the gate is STILL pending after the settle window —
+    exactly one blocked permission wake naming the frame's own rid, cursor
+    advanced, zero POSTs.
+    """
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.02)
+    request = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permissions_by_session={"ses_a": [request]})
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "3000"])
+    assert code == 0, f"expected exit 0 (blocked wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    cursor = watcher.read_cursor("watch-ses_a")
+    assert int(cursor.get("last_created", 0)) >= 1796666807050
+
+
+def test_settle_form_pending_wakes_blocked_form_path(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the permission gate is gone at the settle re-check
+    but a form is confirmed pending — blocked FORM wake (gate "form",
+    form_confirmed True, no permission_id), cursor advanced, zero POSTs.
+    """
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.02)
+    request = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(
+        monkeypatch,
+        frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                     action="shell",
+                                     resources=["rm -rf /x"])],
+        permissions_by_session={"ses_a": [request]},
+        forms_by_session={"ses_a": [{"id": "form_1"}]})
+    # Permission list drains after the initial corroboration read (read 1);
+    # the settle re-check (read 2) sees it gone while the form list serves
+    # its item — the form wins the settle outcome.
+    fake.permission_list_read_cap = 1
+    # The arm-time _check_api form read (read 1) must see a confirmed-empty
+    # list — no arm-time blocked wake — so the settle re-check's form read
+    # (read 2) is the first read that sees the pending form.
+    fake.forms_after_reads = 1
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "3000"])
+    assert code == 0, f"expected exit 0 (blocked form wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "form"
+    assert payload["form_confirmed"] is True
+    assert "permission_id" not in payload, "form wake carries no permission_id"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+    cursor = watcher.read_cursor("watch-ses_a")
+    assert int(cursor.get("last_created", 0)) >= 1796666807050
+
+
+def test_settle_unconfirmed_escalates_fail_closed_zero_posts(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the settle re-check finds the pending list UNREADABLE
+    (both routes raise) — fail-closed blocked permission wake, exit 0, zero
+    POSTs, no server text in the detail.
+    """
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.02)
+    import httpx as _httpx
+    marker = "settle-marker-SECRET"
+    request = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(
+        monkeypatch,
+        frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                     action="shell",
+                                     resources=["rm -rf /x"])],
+        permissions_by_session={"ses_a": [request]},
+        permission_list_exc=_httpx.ReadTimeout(marker))
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "3000"])
+    assert code == 0, f"expected exit 0 (fail-closed blocked wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "blocked"
+    assert payload["gate"] == "permission"
+    assert payload["auto_answered"] is False
+    assert payload["permission_id"] == "per_1"
+    assert marker not in json.dumps(payload), "no server text in the detail"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+
+
+def test_settle_deadline_expires_mid_window_no_blocked_wake(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the global budget expires mid-settle window —
+    timeout semantics (exit 2, status "timeout"), NEVER a blocked wake past
+    the deadline, zero POSTs.
+    """
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 30.0)
+    request = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permissions_by_session={"ses_a": [request]})
+    # --timeout-ms 300 is the whole budget: the settle sleep is clamped to
+    # the remaining budget, then the deadline check fires.
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "300"])
+    assert code == 2, f"expected exit 2 (timeout, not a late blocked wake), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "timeout"
+    assert "gate" not in payload, "no gate tail on the deadline path"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
+
+
+def test_settle_displaced_mid_window_cancelled_no_blocked_wake(
+        monkeypatch, capsys, watches_dir, permission_policy):
+    """Issue #8 settle: the watch is displaced (takeover replaces the
+    registry entry with a newer generation) mid-settle window — the exit is
+    the cancelled non-event (exit 2), never a blocked wake.
+    """
+    import time as _time
+    # A settle SHORTER than the remaining budget: the sleep elapses inside the
+    # window, the deadline check passes, and the displacement check (run right
+    # after) is what exits — proving mid-settle displacement wins over a late wake.
+    monkeypatch.setattr(watcher, "PERMISSION_SETTLE_S", 0.3)
+    request = {"id": "per_1", "sessionID": "ses_a", "action": "shell",
+               "resources": ["rm -rf /x"]}
+    fake = _pg_mock(monkeypatch,
+                    frames=[_pg_permission_frame("ses_a", request_id="per_1",
+                                                 action="shell",
+                                                 resources=["rm -rf /x"])],
+                    permissions_by_session={"ses_a": [request]})
+
+    # Displace the arm from inside the settle sleep: the client wrapper runs
+    # once per settle re-check read; at that point the registry entry has
+    # already been replaced by a "takeover" with generation+1.
+    real_get = fake.get
+
+    def _displacing_get(path, **kw):
+        if path.endswith("/permission") or path == "/permission/request":
+            _time.sleep(0.02)  # stand in for the settle sleep having elapsed
+            reg = watcher.read_registry()
+            entry = dict(reg.get("watch-ses_a", {}))
+            entry["generation"] = int(entry.get("generation", 0)) + 1
+            entry["pid"] = 424242  # the newer arm
+            reg["watch-ses_a"] = entry
+            watcher._atomic_write_json(watcher._registry_path(), reg)
+        return real_get(path, **kw)
+
+    fake.get = _displacing_get
+    code = watcher.main(["--session-id", "ses_a", "--until", "done,blocked",
+                         "--timeout-ms", "3000"])
+    assert code == 2, f"expected exit 2 (cancelled non-event), got {code}"
+    payload = _one_line(capsys)
+    assert payload["status"] == "cancelled"
+    assert "gate" not in payload, "no gate tail on the cancelled path"
+    assert fake.posts == [], f"zero POSTs expected, got {fake.posts!r}"
